@@ -79,6 +79,14 @@ impl Shared {
         usize::from(key[0]) & (SHARDS - 1)
     }
 
+    fn contains(&self, key: &[u8; 32]) -> bool {
+        let shard = Shared::shard_of(key);
+        self.shards[shard]
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(key)
+    }
+
     fn over_cap(&self, kind: Kind, extra: u64) -> bool {
         match kind {
             Kind::BcPack => self.bcpack_bytes.load(Relaxed).saturating_add(extra) > self.bcpack_cap,
@@ -206,11 +214,7 @@ impl Store {
     }
 
     pub(crate) fn contains(&self, key: &[u8; 32]) -> bool {
-        let shard = Shared::shard_of(key);
-        self.shared.shards[shard]
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(key)
+        self.shared.contains(key)
     }
 
     pub(crate) fn read_into(&self, key: &[u8; 32], out: &mut [u8]) -> Option<usize> {
@@ -248,12 +252,7 @@ impl Store {
         if len == 0 || self.shared.over_cap(kind, u64::from(len)) {
             return;
         }
-        let shard = Shared::shard_of(&key);
-        if self.shared.shards[shard]
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&key)
-        {
+        if self.shared.contains(&key) {
             return;
         }
         let job = WriteJob {
@@ -294,11 +293,22 @@ fn writer_loop(
         index_buf.clear();
         let mut published: Vec<([u8; 32], Kind, Entry)> = Vec::with_capacity(batch.len());
         let mut io_failed = false;
+        // The enqueue check can race earlier jobs. Only this writer publishes
+        // entries, and the shared byte counts exclude the current batch.
+        let (mut bcpack, mut zlib) = (0u64, 0u64);
         for job in batch.drain(..) {
             let len = job.payload.len() as u64;
-            if shared.over_cap(job.kind, len) {
+            let pending = match job.kind {
+                Kind::BcPack => &mut bcpack,
+                Kind::Zlib => &mut zlib,
+            };
+            if shared.over_cap(job.kind, *pending + len)
+                || published.iter().any(|(key, _, _)| *key == job.key)
+                || shared.contains(&job.key)
+            {
                 continue;
             }
+            *pending += len;
             let offset = data_offset;
             if data_file.write_all(&job.payload).is_err() {
                 io_failed = true;
@@ -512,6 +522,70 @@ mod tests {
             let mut buf = vec![0u8; payload.len()];
             assert_eq!(store.read_into(&key, &mut buf), None);
         }
+    }
+
+    // Fill the queue before running the writer so the batch boundaries don't
+    // depend on the scheduler. The original worker exits with an empty queue.
+    fn write_batch(dir: &Path, jobs: &[(u8, Kind, usize)]) {
+        let mut store = Store::open(dir, 8, 8).unwrap();
+        let (tx, rx) = mpsc::sync_channel(WRITE_QUEUE_CAP);
+        store.tx = tx;
+        for &(key, kind, len) in jobs {
+            store.put([key; 32], kind, &vec![key; len]);
+        }
+        drop(store.tx);
+        let append = |name: &str| {
+            OpenOptions::new()
+                .append(true)
+                .open(dir.join(name))
+                .unwrap()
+        };
+        writer_loop(rx, store.shared, append("data.bin"), append("index.bin"), 0);
+    }
+
+    #[test]
+    fn batch_respects_each_cap_and_keeps_smaller_jobs_that_fit() {
+        use Kind::{BcPack, Zlib};
+        let dir = tempfile::tempdir().unwrap();
+        write_batch(
+            dir.path(),
+            &[
+                (1, BcPack, 5),
+                (2, Zlib, 4),
+                (3, BcPack, 4),
+                (4, Zlib, 5),
+                (5, BcPack, 3),
+                (6, Zlib, 4),
+            ],
+        );
+        assert_eq!(
+            std::fs::metadata(dir.path().join("data.bin"))
+                .unwrap()
+                .len(),
+            16
+        );
+        let store = Store::open(dir.path(), 8, 8).unwrap();
+        for (key, len) in [(1, 5), (2, 4), (5, 3), (6, 4)] {
+            let mut buf = [0; 8];
+            assert_eq!(store.read_into(&[key; 32], &mut buf), Some(len));
+            assert_eq!(buf[..len], [key; 8][..len]);
+        }
+        assert!(!store.contains(&[3; 32]));
+        assert!(!store.contains(&[4; 32]));
+    }
+
+    #[test]
+    fn duplicate_jobs_write_once_even_across_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        write_batch(dir.path(), &[(1, Kind::Zlib, 1); WRITE_BATCH_MAX + 1]);
+        assert_eq!(
+            std::fs::metadata(dir.path().join("data.bin"))
+                .unwrap()
+                .len(),
+            1
+        );
+        let index = std::fs::metadata(dir.path().join("index.bin")).unwrap();
+        assert_eq!(index.len(), (INDEX_MAGIC.len() + RECORD_BYTES) as u64);
     }
 
     #[test]
