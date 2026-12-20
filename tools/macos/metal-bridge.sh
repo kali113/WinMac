@@ -625,7 +625,9 @@ static int native_lod_bias_on(void)
     if (v < 0) {
         if (@available(macOS 26.0, *)) {
             const char *e = getenv("WINMAC_METAL_NATIVE_LOD_BIAS");
-            v = (e && e[0]) ? (strcmp(e, "0") != 0) : (gpu_family >= 1010 ? 1 : 0);
+            // Metal exposes lodBias on macOS 26, but the sampler applies it only from Apple family 10.
+            // Keep the shader fallback on earlier GPUs even when native bias was requested.
+            v = gpu_family >= 1010 && (!e || !e[0] || strcmp(e, "0") != 0);
         } else {
             v = 0;
         }

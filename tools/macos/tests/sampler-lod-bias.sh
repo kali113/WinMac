@@ -28,7 +28,11 @@ static u64 f32_bits(float v) { uint32_t u = 0; memcpy(&u, &v, 4); return (u64)u;
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc != 3) return 2;
-        int expect_native = atoi(argv[2]);
+        int requested = atoi(argv[2]);
+        int expect_native = 0;
+        if (@available(macOS 26.0, *)) {
+            expect_native = requested && [MTLCreateSystemDefaultDevice() supportsFamily:MTLGPUFamilyApple10];
+        }
         void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
         if (!lib) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 3; }
         uint32_t (**calls)(void *) = dlsym(lib, "__wine_unix_call_funcs");
@@ -47,10 +51,6 @@ int main(int argc, char **argv) {
             fprintf(stderr, "host_flags native_lod_bias=%d != expected %d (host_flags=0x%llx)\n",
                 got_native, expect_native, ia.host_flags);
             return 6;
-        }
-        if (!expect_native) {
-            printf("sampler-lod-bias (off): PASS\n");
-            return 0;
         }
 
         // Create two samplers via entry 10: lod_bias=0.0 and lod_bias=+2.0.
@@ -116,14 +116,18 @@ int main(int argc, char **argv) {
         uint8_t px0[4] = {0}, px1[4] = {0};
         [out0 getBytes:px0 bytesPerRow:16 fromRegion:MTLRegionMake2D(1,1,1,1) mipmapLevel:0];
         [out1 getBytes:px1 bytesPerRow:16 fromRegion:MTLRegionMake2D(1,1,1,1) mipmapLevel:0];
-        if (px0[0] != 255 || px0[2] != 0 || px1[0] != 0 || px1[2] != 255) {
+        // This shader samples directly, without the converter's software bias.
+        // Both samplers must select mip 0 when the bridge leaves bias to the shader.
+        if (px0[0] != 255 || px0[2] != 0 ||
+            px1[0] != (expect_native ? 0 : 255) || px1[2] != (expect_native ? 255 : 0)) {
             fprintf(stderr, "unexpected mip sample: bias0=(%u,%u,%u) bias2=(%u,%u,%u)\n",
                 px0[0], px0[1], px0[2], px1[0], px1[1], px1[2]);
             return 8;
         }
         struct release_args r0 = { .handle = s0.handle }, r1 = { .handle = s1.handle };
         calls[5](&r0); calls[5](&r1);
-        printf("sampler-lod-bias (on): PASS (bias0=RED mip0, bias+2=BLUE mip2)\n");
+        printf("sampler-lod-bias: PASS (requested=%d native=%d bias0=RED mip0 bias+2=%s)\n",
+            requested, got_native, expect_native ? "BLUE mip2" : "RED mip0");
         return 0;
     }
 }
@@ -133,6 +137,9 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/test.m" -o "$TMP/test"
 
+unset WINMAC_METAL_NATIVE_LOD_BIAS
+MTL_DEBUG_LAYER=1 WINMAC_METAL_NO_CACHE=1 \
+    "$TMP/test" "$TMP/out/arm64-unix/winmac_metal.dylib" 1
 MTL_DEBUG_LAYER=1 WINMAC_METAL_NATIVE_LOD_BIAS=1 WINMAC_METAL_NO_CACHE=1 \
     "$TMP/test" "$TMP/out/arm64-unix/winmac_metal.dylib" 1
 MTL_DEBUG_LAYER=1 WINMAC_METAL_NATIVE_LOD_BIAS=0 WINMAC_METAL_NO_CACHE=1 \
