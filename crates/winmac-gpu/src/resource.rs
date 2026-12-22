@@ -3291,6 +3291,11 @@ static RESOURCE_FUNCTIONS: Table<32> = {
 /// `format`, console layout `layout` (1 linear), one mip.
 #[cfg(all(test, windows))]
 pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) -> This {
+    test_texture_with_flags(width, height, format, layout, 0)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn test_texture_with_flags(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
     let heap = HeapProperties {
         kind: 1,
         cpu_pages: 0,
@@ -3309,7 +3314,7 @@ pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) ->
         sample_count: 1,
         sample_quality: 0,
         layout,
-        flags: 0,
+        flags,
     };
     let mut out = std::ptr::null();
     let hr = create_committed(
