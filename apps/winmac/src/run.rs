@@ -816,7 +816,7 @@ pub fn run(
     // (`WINMAC_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
-    // Two hot functions of the title replaced by quicker ones that do the same (`WINMAC_PATH_TABLE=1`,
+    // Hot functions of the title replaced by quicker ones that do the same (`WINMAC_PATH_TABLE=1`,
     // `WINMAC_MIXER_FILTER=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe {
