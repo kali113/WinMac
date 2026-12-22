@@ -30,6 +30,8 @@ pub(crate) mod texture;
 // `WINMAC_WIRE_OVERLAY`: overhead wires drawn again at output resolution after the upscale.
 #[cfg(windows)]
 pub(crate) mod wire_overlay;
+#[cfg(all(test, windows, winmac_dxc_metal))]
+mod frame_cost;
 #[cfg(all(test, windows))]
 mod tests;
 
