@@ -66,6 +66,7 @@ use std::sync::atomic::{
 use std::sync::{Mutex, OnceLock, RwLock};
 
 use super::VIEW_TAG;
+use crate::spread::{Counts, Line};
 
 /// The switch's forms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,12 +148,13 @@ pub struct Marks {
 pub const MARKS_LEN: usize = 32;
 const _: () = assert!(size_of::<Marks>() == MARKS_LEN);
 
-static MARKS: Marks = Marks {
+/// (Alone on its cache line: a hundred thousand stores a frame read it.)
+static MARKS: Line<Marks> = Line(Marks {
     start: AtomicU64::new(0),
     len: AtomicU64::new(0),
     slots: AtomicPtr::new(std::ptr::null_mut()),
     chunks: AtomicPtr::new(std::ptr::null_mut()),
-};
+});
 
 /// Slots a byte of the map of chunks stands for (4 KiB of records).
 const CHUNK: usize = 128;
@@ -164,7 +166,7 @@ const COPY: u8 = 2;
 
 /// Where the stores' cells are, for `descriptor_sites::apply`.
 pub fn marks_address() -> usize {
-    std::ptr::from_ref(&MARKS) as usize
+    std::ptr::from_ref(&MARKS.0) as usize
 }
 
 /// The title's image (base, size), how many of its stores were patched and
@@ -368,9 +370,9 @@ pub(crate) fn take(start: u64) -> Vec<(u32, u32)> {
             }
         }
     }
-    COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
-    COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
-    COUNTS[TAKINGS].fetch_add(1, Relaxed);
+    COUNTS.add(TOLD_BY_STORE, by[0]);
+    COUNTS.add(TOLD_BY_COPY, by[1]);
+    COUNTS.add(TAKINGS, 1);
     runs
 }
 
@@ -386,13 +388,13 @@ pub(crate) fn put_back(start: u64, first: u32, count: u32) {
         let _ = a.slots[slot].compare_exchange(0, STORE, AcqRel, Relaxed);
         a.chunks[slot / CHUNK].store(1, Release);
     }
-    COUNTS[PUT_BACK].fetch_add(u64::from(count), Relaxed);
+    COUNTS.add(PUT_BACK, u64::from(count));
 }
 
 /// A sync looked at slots told of the heap: `changed` of them had another
 /// record than the host slot was made from.
 pub(crate) fn changed(changed: usize) {
-    COUNTS[TOLD_CHANGED].fetch_add(changed as u64, Relaxed);
+    COUNTS.add(TOLD_CHANGED, changed as u64);
 }
 
 /// A look at slots `first..last` of a written page of the heap at `start`
@@ -406,7 +408,7 @@ pub(crate) fn looked(start: u64, first: u32, last: u32, stale: &[u32], is_view: 
     let Some(a) = adopted.as_ref().filter(|a| a.start == start) else {
         return;
     };
-    COUNTS[PAGES].fetch_add(1, Relaxed);
+    COUNTS.add(PAGES, 1);
     let mut found = [0u64; 5];
     for &index in stale {
         let Some(slot) = a.slots.get(index as usize) else {
@@ -426,7 +428,7 @@ pub(crate) fn looked(start: u64, first: u32, last: u32, stale: &[u32], is_view: 
         }
     }
     for (kind, n) in found.into_iter().enumerate() {
-        COUNTS[FOUND_BY_STORE + kind].fetch_add(n, Relaxed);
+        COUNTS.add(FOUND_BY_STORE + kind, n);
     }
     // The rest of the page's marks: of slots made already (by a draw, or
     // rewritten with the record they had).
@@ -436,7 +438,7 @@ pub(crate) fn looked(start: u64, first: u32, last: u32, stale: &[u32], is_view: 
             same += 1;
         }
     }
-    COUNTS[TOLD_SAME].fetch_add(same, Relaxed);
+    COUNTS.add(TOLD_SAME, same);
 }
 
 /// The `check` form, after a sync before a submission has looked at the
@@ -444,7 +446,7 @@ pub(crate) fn looked(start: u64, first: u32, last: u32, stale: &[u32], is_view: 
 /// the watch did not give. Counted and cleared.
 pub(crate) fn clear_rest(start: u64) {
     let rest: u64 = take_quietly(start);
-    COUNTS[TOLD_ELSEWHERE].fetch_add(rest, Relaxed);
+    COUNTS.add(TOLD_ELSEWHERE, rest);
 }
 
 /// [`take`] without its counts: how many marks were cleared.
@@ -574,7 +576,7 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
         let start = MARKS.start.load(Relaxed);
         let (lo, hi) = ((to as u64).max(start), (to as u64).saturating_add(n as u64).min(start + len));
         if lo < hi {
-            COUNTS[COPIES].fetch_add(1, Relaxed);
+            COUNTS.add(COPIES, 1);
             // Every slot the copy wrote a byte of (not only
             // those whose first word it wrote: a copy that starts inside a
             // record's first word and writes the rest of it would go
@@ -611,7 +613,7 @@ const FOUND_OTHER_TOLD: usize = 10;
 const TOLD_SAME: usize = 11;
 const TOLD_ELSEWHERE: usize = 12;
 const COPIES: usize = 13;
-static COUNTS: [AtomicU64; 14] = [const { AtomicU64::new(0) }; 14];
+static COUNTS: Counts<14> = Counts::new();
 
 /// Since the start: view records nothing told of, by the place that last
 /// faulted on their block; the title's imports bound to our copies.
@@ -627,7 +629,7 @@ pub(crate) fn log(frames: f64) {
     if mode == Mode::Off {
         return;
     }
-    let c: [f64; 14] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+    let c: [f64; 14] = std::array::from_fn(|i| COUNTS.take(i) as f64 / frames);
     let [patched, sites] = [2, 3].map(|i| IMAGE[i].load(Relaxed));
     let told = ADOPTED.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(|a| a.told);
     let writers = {
@@ -952,8 +954,8 @@ pub(crate) mod tests {
         let start = 0x7000_0000u64;
         assert!(adopt_as(start, 4096, Mode::Check, true));
         let _guard = AdoptedGuard(start);
-        for count in &COUNTS {
-            count.store(0, Relaxed);
+        for i in 0..14 {
+            COUNTS.take(i);
         }
         let missed_before = MISSED_ALL.load(Relaxed);
         // On the page of slots 2048..4096: 2050 by a store, 2051 by a
@@ -969,7 +971,7 @@ pub(crate) mod tests {
         faulted((start + 2052 * 32) as usize, 0x1_4000_1234);
         let views = [2050, 2051, 2052];
         looked(start, 2048, 4096, &[2050, 2051, 2052, 2053, 2055], |i| views.contains(&i));
-        let c = |i: usize| COUNTS[i].load(Relaxed);
+        let c = |i: usize| COUNTS.now(i);
         assert_eq!((c(PAGES), c(FOUND_BY_STORE), c(FOUND_BY_COPY), c(FOUND_UNTOLD)), (1, 1, 1, 1));
         assert_eq!((c(FOUND_OTHER), c(FOUND_OTHER_TOLD), c(TOLD_SAME)), (1, 1, 1));
         assert_eq!(MISSED_ALL.load(Relaxed), missed_before + 1);
@@ -1035,10 +1037,10 @@ pub(crate) mod tests {
         // The first sync of a run asks the watch: done with here.
         ask_again();
         sync_heaps();
-        for count in &COUNTS {
-            count.store(0, Relaxed);
+        for i in 0..14 {
+            COUNTS.take(i);
         }
-        let c = |i: usize| COUNTS[i].load(Relaxed);
+        let c = |i: usize| COUNTS.now(i);
         write(5, 0);
         write(6, 1);
         write(700, 2);

@@ -20,6 +20,8 @@ pub(crate) mod pages;
 pub(crate) mod poolheap;
 #[cfg(windows)]
 pub(crate) mod queue;
+#[cfg(windows)]
+pub(crate) mod quick;
 // `WINMAC_METAL_RT`: Metal acceleration structures beside the console's.
 #[cfg(windows)]
 pub(crate) mod rt;
