@@ -799,6 +799,7 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
     } else {
         THREAD_PRIORITY_NORMAL
     };
+    let base = winmac_gpu::thread_order::given(base);
     let mut current = base;
     let _ = set_worker_priority(base, burst);
     let mut input = Vec::new();

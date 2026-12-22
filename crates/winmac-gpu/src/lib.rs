@@ -292,6 +292,9 @@ mod sync_census;
 mod switch;
 #[cfg(windows)]
 mod tdr;
+// Which of the title's threads macOS runs first (`WINMAC_THREAD_ORDER`); its rules are plain std, so their tests run
+// everywhere.
+pub mod thread_order;
 mod wait_probe;
 mod whole_changed;
 mod hot_pages;

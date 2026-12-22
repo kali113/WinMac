@@ -607,7 +607,8 @@ fn work(kind: usize) {
         // SAFETY: a plain call on our own thread.
         unsafe {
             use windows::Win32::System::Threading::*;
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            let level = crate::thread_order::given(THREAD_PRIORITY_BELOW_NORMAL.0);
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(level));
         }
     }
     let (lock, work) = &QUEUES[kind];
