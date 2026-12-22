@@ -816,6 +816,9 @@ pub fn run(
     // (`WINMAC_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
+    // The emptying of a path search's table, quicker (`WINMAC_PATH_TABLE=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::path_table::install(image.base(), image.info().size_of_image as usize) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::handle_table::install(image.base()) };
