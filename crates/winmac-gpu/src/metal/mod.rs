@@ -32,6 +32,9 @@ pub(crate) mod texture;
 pub(crate) mod wire_overlay;
 #[cfg(all(test, windows, winmac_dxc_metal))]
 mod frame_cost;
+// `WINMAC_RAIN_LAYER`: falling rain goes over the picture after the upscale.
+#[cfg(windows)]
+pub(crate) mod rain_layer;
 #[cfg(all(test, windows))]
 mod tests;
 
