@@ -126,6 +126,18 @@ static int mtl4_mesh_war_mode(void)
     return on;
 }
 
+// WINMAC_MTL4_CLAMP_BARRIER=1: a barrier in the open compute encoder orders a batch of clamped arguments before the
+// indirect dispatches that run from them. Without it the encoder ends after every batch and another begins.
+static int mtl4_clamp_barrier_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_MTL4_CLAMP_BARRIER");
+        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+    }
+    return on;
+}
+
 static int mtl4_rt_split_n(void)
 {
     static int n = -1;
