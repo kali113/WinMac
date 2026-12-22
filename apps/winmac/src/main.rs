@@ -33,6 +33,8 @@ mod tables;
 mod translate;
 mod handle_table;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod mixer_filter;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod path_table;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod title_code;
