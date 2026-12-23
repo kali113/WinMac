@@ -1390,6 +1390,43 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
     found.map(|p| (p, is_single))
 }
 
+/// mac: [`translate`], and whether it says the same of every range inside the place's (until [`move_epoch`] moves): so
+/// for a wrap, and for a span only where spans take their wraps' lookups over ([`canonical_spans_on`]). `None` too where
+/// no one buffer holds all of `[va, va + len)`.
+pub(crate) fn place_of(va: u64, len: u64) -> Option<(Place, bool)> {
+    if !canonical_spans_on() {
+        let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = find(&map, va as usize).filter(|p| p.left as u64 >= len) {
+            collect(p.handle);
+            return Some((p, true));
+        }
+    }
+    let (p, whole) = translate_checked(va, len)?;
+    (p.left as u64 >= len).then_some((p, whole && canonical_spans_on()))
+}
+
+/// Which wrap or span has id `id`, for a test's message.
+#[cfg(test)]
+pub(crate) fn wrap_named(id: u64) -> String {
+    let wraps = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    let of = |start: usize, w: &Wrap| (w.wrap_id == id).then(|| format!("at {start:#x}, {:#x} bytes, for the GPU at {:#x}", w.len, w.gpu));
+    let found = wraps.iter().find_map(|(&start, w)| of(start, w)).or_else(|| spans.iter().find_map(|(&(start, _), w)| of(start, w)));
+    found.unwrap_or_else(|| "which went".into())
+}
+
+/// The title's address, inside `memory`, of what a wrap or span has at GPU address `gpu` (other tests' wraps are not
+/// all of real memory, and may claim the same address).
+#[cfg(test)]
+pub(crate) fn title_address_of(gpu: u64, memory: &std::ops::Range<u64>) -> Option<u64> {
+    let of = |start: usize, w: &Wrap| {
+        (gpu >= w.gpu && gpu - w.gpu < w.len as u64).then(|| start as u64 + (gpu - w.gpu)).filter(|at| memory.contains(at))
+    };
+    let wraps = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    wraps.iter().find_map(|(&start, w)| of(start, w)).or_else(|| spans.iter().find_map(|(&(start, _), w)| of(start, w)))
+}
+
 /// A span holding `[va, va + len)`: one made already, else one made now
 /// over the run of adjacent wraps from the one holding `va` (`None` where a
 /// gap breaks the run, or Metal refuses it). Returns `(place, is_owned)`.
@@ -1928,6 +1965,8 @@ pub(crate) struct Pins {
     /// True if any `translate` / `translate_root_view` missed or crossed a gap
     /// during this `collecting` scope.
     pub(crate) had_miss: bool,
+    /// mac: tells these pins from every other set there was ([`pins_serial`]); 0 until it is asked for.
+    serial: u64,
 }
 
 impl Pins {
@@ -1947,6 +1986,12 @@ impl Pins {
         if !duplicates.is_empty() {
             unpin_handles(duplicates);
         }
+    }
+
+    /// Whether these hold all that `other` holds.
+    #[cfg(test)]
+    pub(crate) fn hold_all_of(&self, other: &Pins) -> bool {
+        self.handles.is_superset(&other.handles)
     }
 }
 
@@ -2030,6 +2075,21 @@ fn note_miss() {
 /// the lookup).
 pub(crate) fn pin(handle: super::Handle) {
     collect(handle);
+}
+
+/// mac: a number of the pins collected on this thread now ([`collecting_into`]) that no other pins have or had: a handle
+/// pinned into them need not be pinned again while it is the same (they only lose handles all at once, with their
+/// number). 0 where none are collected.
+pub(crate) fn pins_serial() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    SINK.with(|s| {
+        s.borrow_mut().as_mut().map_or(0, |pins| {
+            if pins.serial == 0 {
+                pins.serial = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+            }
+            pins.serial
+        })
+    })
 }
 
 fn collect(handle: super::Handle) {
