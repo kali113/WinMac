@@ -40,6 +40,8 @@ use crate::queue::Written;
 use winmac_shader::emit::root::{ParamKind, Visibility};
 use winmac_shader::native::RootType;
 
+pub(crate) mod plan;
+
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
 /// written by the title between recording and submission are seen.
@@ -410,6 +412,9 @@ pub(crate) struct Recording {
     arg_buf: Vec<u8>,
     // Cleared for each user-data block. Retain only the allocation across recordings.
     arg_places: Vec<(u64, Option<crate::metal::memory::Place>)>,
+    /// The slots of the view heap and of the sampler heap, each with its record's address, that the stages bound so far
+    /// read and the title wrote since ([`Recording::collect_tables`]).
+    changed_slots: [Vec<(u32, u64)>; 2],
     stage_args: Vec<(RenderStage, Vec<u8>, ArgFixes)>,
     /// `WINMAC_WIRE_OVERLAY`: the open pass's wire draws, drawn again when it ends.
     pass_wires: Vec<crate::metal::wire_overlay::Capture>,
@@ -427,6 +432,10 @@ pub(crate) struct Recording {
     stencil: u32,
     index: Option<(u64, u32, u32)>,
     pass: Option<PassKey>,
+    /// Whether the open pass is for the targets set now: none were set since a draw found it so.
+    pass_kept: bool,
+    /// The draws and dispatches recorded since the last [`Recording::count`].
+    counted: (u64, u64),
     /// Thread counts of the dispatch being bound (`DispatchX` counted in threads).
     thread_counts: [u32; 3],
     /// The title's vertex buffers by slot (pipelines with input layouts).
@@ -474,6 +483,7 @@ impl Default for Recording {
             reach_writes: Vec::new(),
             arg_buf: Vec::new(),
             arg_places: Vec::new(),
+            changed_slots: Default::default(),
             stage_args: Vec::new(),
             pass_wires: Vec::new(),
             pass_rain: Vec::new(),
@@ -488,6 +498,8 @@ impl Default for Recording {
             stencil: 0,
             index: None,
             pass: None,
+            pass_kept: false,
+            counted: (0, 0),
             thread_counts: [0; 3],
             vertex: [None; 16],
             twin_uses: std::collections::HashMap::new(),
@@ -702,6 +714,7 @@ impl Recording {
     }
 
     fn end_pass(&mut self) {
+        self.pass_kept = false;
         if self.pass.take().is_some() {
             if std::mem::take(&mut self.pass_writes) {
                 self.current.stream.end_pass_written();
@@ -930,11 +943,15 @@ impl Recording {
     /// Applies depth/stencil descriptor uses collected by `arguments()`.
     fn apply_pending_twin_uses(&mut self) {
         use crate::metal::texture::{DEPTH, TWIN};
-        let pending = std::mem::take(&mut self.pending_twin_uses);
-        for (t, uav) in pending {
+        if self.pending_twin_uses.is_empty() {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.pending_twin_uses);
+        for (t, uav) in pending.drain(..) {
             let side = if uav { TWIN } else { DEPTH };
             self.use_depth_twin(&t, side, uav);
         }
+        self.pending_twin_uses = pending;
     }
 
     /// Refreshes active bindless `ResourceDescriptorHeap` RTAS entries in the
@@ -1011,333 +1028,169 @@ impl Recording {
         arg_fixes: &mut ArgFixes,
     ) -> bool {
         use crate::metal::stream::ArgFix;
+        use plan::{Address, Step, User};
         out.clear();
         arg_fixes.clear();
-        let (shader, visibility) = &p.stages[stage];
-        let Some(translated) = shader.translated() else { return false };
-        let t = &translated.host;
+        let Some(plan) = p.plans[stage].get_or_init(|| plan::StagePlan::new(p, stage)) else { return false };
+        let shader = &*p.stages[stage].0;
         // `WINMAC_METAL_RT=only`: a program that walks the console's structures, with no replacement or
         // translated host ray query (table-bound structure slot or bindless heap query), has nothing to
         // walk: dropped and counted.
-        let has_table_structure = t.root_srvs.iter().any(|s| crate::shader_replace::structure_view(t, *s).is_some());
-        if drop_unreplaced_walk(
-            compute,
-            crate::mac_switches::metal_rt_only(),
-            walks_cached(&shader.hash),
-            has_table_structure,
-            p.heap_ray_queries,
-        ) {
+        if plan.walks {
             crate::metal::rt::walk_dropped(&shader.hash);
             return false;
         }
-        let binding = &p.layout.stages[stage];
         let roots_i = usize::from(compute);
-        if out.capacity() < 192 {
-            out.reserve(192 - out.len());
-        }
-        let seen = |v: Visibility| v == *visibility || v == Visibility::All;
-        for (index, param) in p.layout.root.params.iter().enumerate() {
-            // Each stage's container carries `layout.root.for_stage(*visibility)`,
-            // so its top-level argument buffer holds only parameters visible to
-            // this stage (or all stages), in order from offset 0.
-            if !seen(param.visibility) {
-                continue;
-            }
-            let index = index as u32;
-            match param.kind {
-                ParamKind::Constants { dwords } => {
+        out.reserve(plan.room);
+        for step in &plan.steps {
+            let address = match step {
+                Step::Constants { dwords, user } => {
                     let base = out.len();
-                    let values = append_constants(out, dwords);
-                    if binding.user_data.is_some_and(|(at, _)| at == index) {
-                        self.arg_places.clear();
-                        for u in &t.user_data {
-                            let root_addr = if u.root == RootType::Descriptor
-                                && matches!(
-                                    u.dword,
-                                    winmac_shader::emit::ROOT_SRV_VIEW
-                                        | winmac_shader::emit::ROOT_UAV_VIEW
-                                        | winmac_shader::emit::ROOT_VIEW_OFFSET
-                                )
-                                && let Some(Root::View(address)) = self.roots[roots_i].get(usize::from(u.slot))
-                                && *address != 0
-                            {
-                                Some(*address)
-                            } else {
-                                None
-                            };
-                            let cached_place = if let Some(address) = root_addr {
-                                if let Some(&(_, p)) = self
-                                    .arg_places
-                                    .iter()
-                                    .find(|&&(a, _)| a == address)
-                                {
-                                    Some(p)
-                                } else {
-                                    crate::metal::pages::name_holding(address, 1);
-                                    let p = self.translate_root_view_cached(address);
-                                    self.arg_places.push((address, p));
-                                    Some(p)
+                    let values = append_constants(out, *dwords);
+                    self.arg_places.clear();
+                    for user in user {
+                        let u = match user {
+                            &User::Constants { slot, dword, index, count } => {
+                                let to = &mut values[index as usize..(index + count) as usize];
+                                let from = match self.roots[roots_i].get(usize::from(slot)) {
+                                    Some(Root::Constants(c)) => c.get(dword as usize..).unwrap_or_default(),
+                                    _ => &[],
+                                };
+                                for (k, v) in to.iter_mut().enumerate() {
+                                    *v = from.get(k).copied().unwrap_or(0).to_le_bytes();
                                 }
+                                continue;
+                            }
+                            User::Entry(u) => u,
+                        };
+                        let root_addr = if u.root == RootType::Descriptor
+                            && matches!(
+                                u.dword,
+                                winmac_shader::emit::ROOT_SRV_VIEW | winmac_shader::emit::ROOT_UAV_VIEW | winmac_shader::emit::ROOT_VIEW_OFFSET
+                            )
+                            && let Some(Root::View(address)) = self.roots[roots_i].get(usize::from(u.slot))
+                            && *address != 0
+                        {
+                            Some(*address)
+                        } else {
+                            None
+                        };
+                        let cached_place = if let Some(address) = root_addr {
+                            if let Some(&(_, p)) = self.arg_places.iter().find(|&&(a, _)| a == address) {
+                                Some(p)
                             } else {
-                                None
-                            };
-                            let value = match cached_place {
-                                Some(place) => self.root_view_value(u.dword, place),
-                                None => self.user_value(compute, u.slot, u.root, u.dword),
-                            };
-                            if let Some(v) = values.get_mut(u.index as usize) {
-                                let Some(val) = value else { return false };
-                                *v = val.to_le_bytes();
-                                if let Some(address) = root_addr {
-                                    let byte = base + u.index as usize * 4;
-                                    if u.dword == winmac_shader::emit::ROOT_VIEW_OFFSET {
-                                        arg_fixes.push(ArgFix::WrapOffset { byte, va: address });
-                                    } else if u.dword == winmac_shader::emit::ROOT_SRV_VIEW
-                                        || u.dword == winmac_shader::emit::ROOT_UAV_VIEW
-                                    {
-                                        if let Some(first) = self.view_twin().and_then(|tw| tw.pair_first()) {
-                                            arg_fixes.push(ArgFix::PairIndex {
-                                                byte,
-                                                va: address,
-                                                first,
-                                                uav: u.dword == winmac_shader::emit::ROOT_UAV_VIEW,
-                                            });
-                                        }
-                                    }
+                                crate::metal::pages::name_holding(address, 1);
+                                let p = self.translate_root_view_cached(address);
+                                self.arg_places.push((address, p));
+                                Some(p)
+                            }
+                        } else {
+                            None
+                        };
+                        let value = match cached_place {
+                            Some(place) => self.root_view_value(u.dword, place),
+                            None => self.user_value(compute, u.slot, u.root, u.dword),
+                        };
+                        if let Some(v) = values.get_mut(u.index as usize) {
+                            let Some(val) = value else { return false };
+                            *v = val.to_le_bytes();
+                            if let Some(address) = root_addr {
+                                let byte = base + u.index as usize * 4;
+                                if u.dword == winmac_shader::emit::ROOT_VIEW_OFFSET {
+                                    arg_fixes.push(ArgFix::WrapOffset { byte, va: address });
+                                } else if let Some(first) = self.view_twin().and_then(|tw| tw.pair_first()) {
+                                    arg_fixes.push(ArgFix::PairIndex {
+                                        byte,
+                                        va: address,
+                                        first,
+                                        uav: u.dword == winmac_shader::emit::ROOT_UAV_VIEW,
+                                    });
                                 }
                             }
                         }
                     }
+                    continue;
                 }
-                _ => {
-                    let title_slot = binding
-                        .root_cbvs
-                        .iter()
-                        .chain(&binding.root_srvs)
-                        .chain(&binding.root_uavs)
-                        .find(|(_, at)| *at == index)
-                        .map(|(slot, _)| *slot);
-                    // The view-stride table (root SRV t255): the view heap
-                    // twin's, as the D3D12 path binds its host heap's.
-                    let strides = matches!(param.kind, ParamKind::Srv) && title_slot == Some(winmac_shader::emit::VIEW_STRIDES);
-                    // A replacement shader's table lists and shifts (root SRVs t252 and t253,
-                    // `crate::shader_replace`): the fixed buffers, dword i holding i, and zeros.
-                    let lists = match title_slot {
-                        Some(crate::shader_replace::SLOT_TABLES) if matches!(param.kind, ParamKind::Srv) => {
-                            Some(crate::shader_replace::lists().map_or(0, |l| l.0))
-                        }
-                        Some(crate::shader_replace::SLOT_SHIFTS) if matches!(param.kind, ParamKind::Srv) => {
-                            Some(crate::shader_replace::lists().map_or(0, |l| l.1))
-                        }
-                        _ => None,
-                    };
-                    // A replacement's structure slot (root SRVs t248 to t251): the header of the Metal top
-                    // level built at the address the title's structure view names (`crate::metal::rt::traced`).
-                    // And its positions' views (root UAVs u248 to u251: that top level's instance array; u254: the
-                    // positions' pool; u252: the ray counters).
-                    let positions = title_slot.filter(|_| matches!(param.kind, ParamKind::Uav)).and_then(|s| crate::shader_replace::positions_view(t, s));
-                    let traced_view = match positions {
-                        Some(crate::shader_replace::Positions::Instances(slot, dword)) => Some((slot, dword)),
-                        Some(_) => None,
-                        None => title_slot.filter(|_| matches!(param.kind, ParamKind::Srv)).and_then(|s| crate::shader_replace::structure_view(t, s)),
-                    };
-                    let structure = match traced_view {
-                        Some((slot, dword)) => {
-                            let s_k = title_slot.map_or(0, |s| s - crate::shader_replace::SLOT_RTAS);
-                            let title = match self.roots[roots_i].get(usize::from(slot)) {
-                                Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4)
-                                    .as_deref()
-                                    .and_then(crate::descriptor::host::structure_location),
-                                _ => None,
-                            };
-                            let empty = positions.is_none() && crate::metal::rt::empty_program(&shader.hash);
-                            let Some((header, array, kept)) = crate::metal::rt::traced(title, s_k, empty) else { return false };
-                            // `WINMAC_RAY_QUERIES=1`: said once a program, at its first dispatch that traces.
-                            if positions.is_none() && crate::mac_switches::ray_queries() {
-                                crate::metal::rt::query_bound(&shader.hash, slot, dword, title.is_some());
+                Step::Address(address) => *address,
+            };
+            let mut fix = None;
+            let gpu = match address {
+                Address::View { slot, kind } => match self.roots[roots_i].get(usize::from(slot)) {
+                    Some(&Root::View(address)) if address != 0 => {
+                        let (fallback, cap): (u64, u64) = if kind == ParamKind::Cbv { (1 << 16, 1 << 16) } else { (1 << 20, 256 << 20) };
+                        let len = crate::shadow::buffer_holding(address, 1)
+                            .map_or(fallback, |(start, len)| (start + len - address).clamp(4, cap));
+                        crate::metal::pages::name_holding(address, len);
+                        // Resolved again at submission (below, `fix`).
+                        fix = Some((address, len));
+                        match self.translate_cached(address, len) {
+                            Some(p) => {
+                                if (p.left as u64) < len {
+                                    root_view_note(&shader.hash, 1, address, len, p.left as u64);
+                                }
+                                p.gpu
                             }
-                            self.current.structures.extend(kept);
-                            Some(if positions.is_some() { array } else { header })
-                        }
-                        None => match positions {
-                            Some(crate::shader_replace::Positions::Pool) => Some(crate::metal::rt::positions_views().map_or(0, |v| v.0)),
-                            Some(crate::shader_replace::Positions::Counts) => Some(crate::metal::rt::positions_views().map_or(0, |v| v.1)),
-                            _ => None,
-                        },
-                    };
-                    let mut fix = None;
-                    let slot_addr = title_slot.map(|s| match self.roots[roots_i].get(usize::from(s)) {
-                        Some(Root::View(a)) => Some(*a),
-                        _ => None,
-                    });
-                    let gpu = match slot_addr {
-                        _ if strides => self.view_twin().and_then(|t| t.strides()).unwrap_or(0),
-                        _ if lists.is_some() => lists.unwrap_or(0),
-                        _ if structure.is_some() => structure.unwrap_or(0),
-                        Some(Some(address)) if address != 0 => {
-                            let fallback: u64 = if matches!(param.kind, ParamKind::Cbv) { 1 << 16 } else { 1 << 20 };
-                            let cap: u64 = if matches!(param.kind, ParamKind::Cbv) { 1 << 16 } else { 256 << 20 };
-                            let len = crate::shadow::buffer_holding(address, 1)
-                                .map_or(fallback, |(start, len)| (start + len - address).clamp(4, cap));
-                            crate::metal::pages::name_holding(address, len);
-                            // Resolved again at submission (below, `fix`).
-                            fix = Some((address, len));
-                            match self.translate_cached(address, len) {
-                                Some(p) => {
-                                    if (p.left as u64) < len {
-                                        root_view_note(&shader.hash, 1, address, len, p.left as u64);
-                                    }
-                                    p.gpu
-                                }
-                                None => {
-                                    root_view_note(&shader.hash, 0, address, len, 0);
-                                    crate::metal::pages::no_memory(matches!(param.kind, ParamKind::Uav)).unwrap_or(0)
-                                }
+                            None => {
+                                root_view_note(&shader.hash, 0, address, len, 0);
+                                crate::metal::pages::no_memory(kind == ParamKind::Uav).unwrap_or(0)
                             }
                         }
-                        // A null root view (address 0, or never set): ours,
-                        // as above, rather than GPU address 0.
-                        Some(_) => {
-                            root_view_note(&shader.hash, 2, 0, 0, 0);
-                            crate::metal::pages::no_memory(matches!(param.kind, ParamKind::Uav)).unwrap_or(0)
-                        }
-                        // Title memory: the page table, the written-pages
-                        // bitmap and the view addresses (`crate::metal::pages`).
-                        None => {
-                            let memory = self.view_twin().and_then(|t| t.memory());
-                            let ours = if binding.memory == Some(index) {
-                                memory.map(|(table, _)| table)
-                            } else if binding.memory_dirty == Some(index) {
-                                crate::metal::pages::bitmap()
-                            } else if binding.view_addresses == Some(index) {
-                                memory.map(|(_, addresses)| addresses)
-                            } else if p.layout.marks.is_some_and(|(marks, _)| marks == index) {
-                                self.view_twin().and_then(|t| t.marks())
-                            } else if p.layout.marks.is_some_and(|(_, writes)| writes == index) {
-                                crate::metal::pages::view_writes()
-                            } else {
-                                None
-                            };
-                            ours.unwrap_or(0)
-                        }
-                    };
-                    // 8-byte entries at 8-byte offsets, as the converter
-                    // lays them out after an odd count of constants.
-                    out.resize(out.len().next_multiple_of(8), 0);
-                    if let Some((va, len)) = fix {
-                        arg_fixes.push(ArgFix::Gpu { byte: out.len(), va, len });
                     }
-                    out.extend(gpu.to_le_bytes());
+                    // A null root view (address 0, or never set): ours, as above, rather than GPU address 0.
+                    _ => {
+                        root_view_note(&shader.hash, 2, 0, 0, 0);
+                        crate::metal::pages::no_memory(kind == ParamKind::Uav).unwrap_or(0)
+                    }
+                },
+                Address::Strides => self.view_twin().and_then(|t| t.strides()).unwrap_or(0),
+                Address::Lists => crate::shader_replace::lists().map_or(0, |l| l.0),
+                Address::Shifts => crate::shader_replace::lists().map_or(0, |l| l.1),
+                Address::Structure { k, slot, dword, array } => {
+                    let title = match self.roots[roots_i].get(usize::from(slot)) {
+                        Some(&Root::Table(table)) => crate::descriptor::view(table + u64::from(dword) * 4)
+                            .as_deref()
+                            .and_then(crate::descriptor::host::structure_location),
+                        _ => None,
+                    };
+                    let empty = !array && crate::metal::rt::empty_program(&shader.hash);
+                    let Some((header, instances, kept)) = crate::metal::rt::traced(title, k, empty) else { return false };
+                    // `WINMAC_RAY_QUERIES=1`: said once a program, at its first dispatch that traces.
+                    if !array && crate::mac_switches::ray_queries() {
+                        crate::metal::rt::query_bound(&shader.hash, slot, dword, title.is_some());
+                    }
+                    self.current.structures.extend(kept);
+                    if array { instances } else { header }
                 }
+                Address::Pool => crate::metal::rt::positions_views().map_or(0, |v| v.0),
+                Address::Counts => crate::metal::rt::positions_views().map_or(0, |v| v.1),
+                Address::PageTable => self.view_twin().and_then(|t| t.memory()).map_or(0, |(table, _)| table),
+                Address::Bitmap => crate::metal::pages::bitmap().unwrap_or(0),
+                Address::ViewAddresses => self.view_twin().and_then(|t| t.memory()).map_or(0, |(_, addresses)| addresses),
+                Address::Marks => self.view_twin().and_then(|t| t.marks()).unwrap_or(0),
+                Address::ViewWrites => crate::metal::pages::view_writes().unwrap_or(0),
+                Address::Nothing => 0,
+            };
+            // 8-byte entries at 8-byte offsets, as the converter lays them out after an odd count of constants.
+            if !out.len().is_multiple_of(8) {
+                out.resize(out.len().next_multiple_of(8), 0);
             }
+            if let Some((va, len)) = fix {
+                arg_fixes.push(ArgFix::Gpu { byte: out.len(), va, len });
+            }
+            out.extend_from_slice(&gpu.to_le_bytes());
         }
-        // The stage's static samplers' table, after its parameters
-        // (`descriptor::metal::static_sampler_table`).
-        if p.layout.root.samplers.iter().any(|s| seen(s.visibility)) {
+        // The stage's static samplers' table, after its parameters (`descriptor::metal::static_sampler_table`).
+        if plan.samplers {
             out.resize(out.len().next_multiple_of(8), 0);
             out.extend(p.static_samplers.get(stage).copied().unwrap_or(0).to_le_bytes());
         }
-        // Each table the stage reads: batch-mirror any newly written slots
-        // (sharing one `BUILDING` read lock, `WrapCacheGuard`, stripe lock,
-        // `VIEWS` read lock, and `USES` update) and record depth-twin uses.
-        let mut last_slot: Option<(u8, u64, u64, u64, u64, &'static crate::descriptor::metal::MetalHeap)> = None;
-        let mut dirty_twin: Option<&'static crate::descriptor::metal::MetalHeap> = None;
-        let mut dirty_stack = [(0u32, 0u64); 32];
-        let mut dirty_len = 0usize;
-        let mut dirty_heap: Vec<(u32, u64)> = Vec::new();
-        for u in translated.used.iter().filter(|u| u.root == RootType::Table) {
-            let resolved = match last_slot {
-                Some((s, handle, start, end, step, twin)) if s == u.slot => Some((handle, start, end, step, twin)),
-                _ => {
-                    let found = self.roots[roots_i].get(usize::from(u.slot)).and_then(|r| {
-                        let Root::Table(handle) = *r else { return None };
-                        for span in self.heap_spans.into_iter().flatten() {
-                            if handle >= span.0 && handle < span.1 {
-                                return Some((handle, span.0, span.1, span.2, span.3));
-                            }
-                        }
-                        None
-                    });
-                    if let Some((h, st, en, sp, tw)) = found {
-                        last_slot = Some((u.slot, h, st, en, sp, tw));
-                    }
-                    found
-                }
-            };
-            if let Some((handle, start, end, step, twin)) = resolved {
-                let at = handle + u64::from(u.table_offset_dwords) * 4;
-                if at >= start && at < end {
-                    let index = ((at - start) / step) as u32;
-                    if twin.needs_mirror(index, at) {
-                        if dirty_twin.is_some_and(|dt| !std::ptr::eq(dt, twin)) {
-                            let prev = dirty_twin.unwrap();
-                            if !dirty_heap.is_empty() {
-                                prev.sync_indices(&mut dirty_heap);
-                                for &(idx, _) in &dirty_heap {
-                                    if let Some(dt) = prev.depth_at(idx) {
-                                        self.pending_twin_uses.push(dt);
-                                    }
-                                    if let Some(res) = prev.texback_at(idx) {
-                                        self.note_texback(res);
-                                    }
-                                }
-                                dirty_heap.clear();
-                            } else {
-                                prev.sync_indices(&mut dirty_stack[..dirty_len]);
-                                for &(idx, _) in &dirty_stack[..dirty_len] {
-                                    if let Some(dt) = prev.depth_at(idx) {
-                                        self.pending_twin_uses.push(dt);
-                                    }
-                                    if let Some(res) = prev.texback_at(idx) {
-                                        self.note_texback(res);
-                                    }
-                                }
-                            }
-                            dirty_len = 0;
-                        }
-                        dirty_twin = Some(twin);
-                        if !dirty_heap.is_empty() {
-                            dirty_heap.push((index, at));
-                        } else if dirty_len < dirty_stack.len() {
-                            dirty_stack[dirty_len] = (index, at);
-                            dirty_len += 1;
-                        } else {
-                            dirty_heap.extend_from_slice(&dirty_stack);
-                            dirty_heap.push((index, at));
-                        }
-                    } else {
-                        if let Some(dt) = twin.depth_at(index) {
-                            self.pending_twin_uses.push(dt);
-                        }
-                        if let Some(res) = twin.texback_at(index) {
-                            self.note_texback(res);
-                        }
-                    }
-                }
-            }
+        if stage == 0 {
+            // (Those of a draw that was dropped before its last stage.)
+            self.changed_slots.iter_mut().for_each(Vec::clear);
         }
-        if let Some(twin) = dirty_twin {
-            if !dirty_heap.is_empty() {
-                twin.sync_indices(&mut dirty_heap);
-                for &(idx, _) in &dirty_heap {
-                    if let Some(dt) = twin.depth_at(idx) {
-                        self.pending_twin_uses.push(dt);
-                    }
-                    if let Some(res) = twin.texback_at(idx) {
-                        self.note_texback(res);
-                    }
-                }
-            } else if dirty_len > 0 {
-                twin.sync_indices(&mut dirty_stack[..dirty_len]);
-                for &(idx, _) in &dirty_stack[..dirty_len] {
-                    if let Some(dt) = twin.depth_at(idx) {
-                        self.pending_twin_uses.push(dt);
-                    }
-                    if let Some(res) = twin.texback_at(idx) {
-                        self.note_texback(res);
-                    }
-                }
-            }
+        self.collect_tables(&plan.tables, roots_i);
+        if stage + 1 == p.stages.len() {
+            self.sync_changed_slots();
         }
         // `WINMAC_METAL_VIEW_BYTES=<hash>:<root parameter>:<byte offset>` (a diagnostic): what a program's buffer
         // view holds in title memory.
@@ -1363,10 +1216,11 @@ impl Recording {
             }
         }
         // A replaced program (`WINMAC_SHADER_REPLACE`): the views its tables hold, said once.
-        if t.root_srvs.contains(&crate::shader_replace::SLOT_TABLES) && crate::shader_replace::logs_views(&shader.hash) {
-            let views: Vec<String> = translated
-                .used
-                .iter()
+        if plan.counts_bind() && crate::shader_replace::logs_views(&shader.hash) {
+            let views: Vec<String> = shader
+                .translated()
+                .into_iter()
+                .flat_map(|t| &t.used)
                 .filter(|u| u.root == RootType::Table)
                 .filter_map(|u| {
                     let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(u.slot)) else { return None };
@@ -1391,6 +1245,77 @@ impl Recording {
             );
         }
         true
+    }
+
+    /// Collects those of the slots `tables` (each the root parameter of a table and a byte offset in it) that the title
+    /// wrote since they were last brought up to date, for [`Recording::sync_changed_slots`], and notes the depth textures
+    /// and texture copies the others show.
+    fn collect_tables(&mut self, tables: &[(u8, u64)], roots_i: usize) {
+        let mut table = None;
+        for &(slot, offset) in tables {
+            // The slots of a table follow each other.
+            let span = match table {
+                Some((s, span)) if s == slot => span,
+                _ => {
+                    let span = self.roots[roots_i].get(usize::from(slot)).and_then(|r| {
+                        let Root::Table(handle) = *r else { return None };
+                        let holds = |s: &(u64, u64, u64, _)| handle >= s.0 && handle < s.1;
+                        (0..2).find_map(|kind| self.heap_spans[kind].filter(holds).map(|span| (handle, kind, span)))
+                    });
+                    table = Some((slot, span));
+                    span
+                }
+            };
+            let Some((handle, kind, (start, end, step, twin))) = span else { continue };
+            let at = handle + offset;
+            if at >= end {
+                continue;
+            }
+            let index = ((at - start) / step) as u32;
+            if twin.needs_mirror(index, at) {
+                self.changed_slots[kind].push((index, at));
+            } else {
+                self.note_attached(twin, index);
+            }
+        }
+    }
+
+    /// Brings the slots collected for all stages up to date, and notes what they show now.
+    fn sync_changed_slots(&mut self) {
+        for kind in 0..2 {
+            if self.changed_slots[kind].is_empty() {
+                continue;
+            }
+            let Some((_, _, _, twin)) = self.heap_spans[kind] else { continue };
+            let mut changed = std::mem::take(&mut self.changed_slots[kind]);
+            twin.sync_indices(&mut changed);
+            for &(index, _) in &changed {
+                self.note_attached(twin, index);
+            }
+            changed.clear();
+            self.changed_slots[kind] = changed;
+        }
+    }
+
+    /// Has the draws and dispatches recorded counted: every thread's go to the same two places, so not each on its own.
+    fn count(&mut self) {
+        let (draws, dispatches) = std::mem::take(&mut self.counted);
+        super::count_recorded(draws, dispatches);
+    }
+
+    /// Notes the depth texture slot `index` of `twin` shows, and the texture it writes whose texels go back to title
+    /// memory, for the draw or dispatch being bound; few slots show either.
+    #[inline]
+    fn note_attached(&mut self, twin: &crate::descriptor::metal::MetalHeap, index: u32) {
+        if !twin.attached(index) {
+            return;
+        }
+        if let Some(dt) = twin.depth_at(index) {
+            self.pending_twin_uses.push(dt);
+        }
+        if let Some(res) = twin.texback_at(index) {
+            self.note_texback(res);
+        }
     }
 
     fn root_view_value(&self, dword: u32, place: Option<crate::metal::memory::Place>) -> Option<u32> {
@@ -1451,8 +1376,17 @@ impl Recording {
 
     /// Opens the render pass the targets need, unless it is open.
     fn pass(&mut self) -> bool {
+        if self.pass_kept {
+            self.apply_pending_twin_uses();
+            // A twin sync can end the open pass.
+            if self.pass_kept {
+                return true;
+            }
+        }
         let mut no_target_size = (0, 0);
-        if self.colors.iter().all(|c| c.is_none()) && self.depth.is_none() {
+        // (A pass with no target is as large as the draw's viewport.)
+        let targetless = self.colors.iter().all(|c| c.is_none()) && self.depth.is_none();
+        if targetless {
             no_target_size = self
                 .viewports
                 .first()
@@ -1475,6 +1409,7 @@ impl Recording {
             self.apply_pending_twin_uses();
             // A twin sync can end the open pass.
             if self.pass == Some(key) {
+                self.pass_kept = !targetless;
                 return true;
             }
         }
@@ -1647,6 +1582,7 @@ impl Recording {
             depth: depth.as_ref().map(|&(d, ..)| Attachment { load: 0, ..d }),
             stencil: depth.as_ref().and_then(|&(_, _, s)| s).map(|(s, _)| Attachment { load: 0, ..s }),
         };
+        self.pass_kept = !targetless;
         self.reset_pass_state();
         true
     }
@@ -2132,6 +2068,7 @@ fn list_uploads(this: This) -> Vec<Arc<super::Upload>> {
 extern "system" fn close(this: This) -> crate::object::HRESULT {
     let uploads = list_uploads(this);
     let done = with_state(this, |r| {
+        r.count();
         r.close_with(uploads);
         r.done.clone()
     });
@@ -2153,7 +2090,9 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
         let stage_args = std::mem::take(&mut r.stage_args);
         let mut arg_places = std::mem::take(&mut r.arg_places);
         arg_places.clear();
-        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, ..Default::default() };
+        let changed_slots = std::mem::take(&mut r.changed_slots);
+        r.count();
+        *r = Recording { pipeline: pipeline as usize, arg_buf, arg_places, stage_args, changed_slots, ..Default::default() };
     });
     if crate::mask_count::on() {
         crate::mask_count::reset(this, pipeline);
@@ -2351,6 +2290,7 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
     with_state(this, |r| {
         r.colors = colors;
         r.depth = depth;
+        r.pass_kept = false;
     });
 }
 
@@ -2371,9 +2311,9 @@ impl Recording {
 }
 
 extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, first_instance: u32) {
-    super::count_draw();
     super::count_masked(this);
     with(this, |r| {
+        r.counted.0 += 1;
         if r.topology == RECTANGLE_LIST
             && crate::pipeline::metal_pipeline(r.pipeline as This).is_some_and(|p| !p.rect_inputs.is_empty())
         {
@@ -2403,9 +2343,9 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
 }
 
 extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) {
-    super::count_draw();
     super::count_masked(this);
     with(this, |r| {
+        r.counted.0 += 1;
         let Ok(geometry) = r.geometry_draw() else {
             return;
         };
@@ -2442,9 +2382,9 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
 }
 
 extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
-    super::count_draw();
     super::count_masked(this);
     with(this, |r| {
+        r.counted.0 += 1;
         if let Some(p) = r.bind_draw().filter(|p| p.mesh) {
             let emit = |s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads);
             emit(&mut r.current.stream);
@@ -2823,12 +2763,12 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
 }
 
 extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
-    super::count_dispatch();
+    with_state(this, |r| r.counted.1 += 1);
     dispatch_with(this, [x, y, z], 0);
 }
 
 extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
-    super::count_dispatch();
+    with_state(this, |r| r.counted.1 += 1);
     dispatch_with(this, [x, y, z], flags);
 }
 
@@ -4048,8 +3988,8 @@ impl Recording {
 }
 
 extern "system" fn execute_indirect(this: This, signature: This, max: u32, records: This, offset: u64, count: This, count_offset: u64) {
-    super::count_draw();
     with(this, |r| {
+        r.counted.0 += 1;
         let _ = r.indirect(this, signature, max, (records, offset), (count, count_offset));
     });
 }
