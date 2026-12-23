@@ -115,6 +115,9 @@ macro_rules! call {
     }};
 }
 
+// (After the macro, which it uses.)
+mod draws;
+
 #[repr(C)]
 struct HeapProperties {
     kind: u32,
@@ -616,28 +619,9 @@ fn thread_cpu() -> Duration {
     Duration::from_nanos((v(user) + v(kernel)) * 100)
 }
 
-#[test]
-#[ignore = "a benchmark: run alone, in release"]
-fn list_calls() {
-    if crate::host::host().is_none() {
-        return; // no host GPU here
-    }
-    let threads = env("LIST_BENCH_THREADS", 5);
-    let draws = env("LIST_BENCH_DRAWS", 1600);
-    let frames = env("LIST_BENCH_FRAMES", 10);
+/// The benchmark's graphics pipeline of a vertex and a pixel shader.
+fn graphics_pipeline(vertex: &[u8], pixel: &[u8]) -> This {
     let device = crate::device::device();
-
-    let (views_heap, view_cpu, view_gpu) = heap(0, THREAD_VIEWS * (threads + 1), true);
-    let (samplers_heap, sampler_cpu, sampler_gpu) = heap(1, 16, true);
-    let (_staging, staging_cpu, _) = heap(0, 16, false);
-    let (_targets, rtv_cpu, _) = heap(2, threads, false);
-    let (_depths, dsv_cpu, _) = heap(3, threads, false);
-
-    let shaders = [
-        gfx10::vertex_container(),
-        gfx10::pixel_container(),
-        gfx10::compute_container(),
-    ];
     let names = [c"POSITION", c"NORMAL", c"TEXCOORD"];
     let elements: Vec<InputElement> = [(RGB32F, 0), (RGB32F, 12), (RG32F, 24)]
         .iter()
@@ -654,8 +638,8 @@ fn list_calls() {
         .collect();
     let mut s = Stream::default();
     s.push(0, &0u64.to_le_bytes(), true);
-    s.push(1, &pointer(shaders[0].as_ptr(), shaders[0].len()), true);
-    s.push(2, &pointer(shaders[1].as_ptr(), shaders[1].len()), true);
+    s.push(1, &pointer(vertex.as_ptr(), vertex.len()), true);
+    s.push(2, &pointer(pixel.as_ptr(), pixel.len()), true);
     s.push(10, &words(&[3, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0]), false);
     let keep = [1, 1, 1, 8];
     let mut depth = vec![1, 1, 2, 0, 0xffff];
@@ -680,6 +664,32 @@ fn list_calls() {
         &mut graphics
     );
     assert_eq!(hr, S_OK, "the graphics pipeline");
+    graphics
+}
+
+#[test]
+#[ignore = "a benchmark: run alone, in release"]
+fn list_calls() {
+    if crate::host::host().is_none() {
+        return; // no host GPU here
+    }
+    let threads = env("LIST_BENCH_THREADS", 5);
+    let draws = env("LIST_BENCH_DRAWS", 1600);
+    let frames = env("LIST_BENCH_FRAMES", 10);
+    let device = crate::device::device();
+
+    let (views_heap, view_cpu, view_gpu) = heap(0, THREAD_VIEWS * (threads + 1), true);
+    let (samplers_heap, sampler_cpu, sampler_gpu) = heap(1, 16, true);
+    let (_staging, staging_cpu, _) = heap(0, 16, false);
+    let (_targets, rtv_cpu, _) = heap(2, threads, false);
+    let (_depths, dsv_cpu, _) = heap(3, threads, false);
+
+    let shaders = [
+        gfx10::vertex_container(0),
+        gfx10::pixel_container(0..0, 0..0),
+        gfx10::compute_container(),
+    ];
+    let graphics = graphics_pipeline(&shaders[0], &shaders[1]);
     let desc = ComputeDesc {
         root: std::ptr::null(),
         code: shaders[2].as_ptr(),
