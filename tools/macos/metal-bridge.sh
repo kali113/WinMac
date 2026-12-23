@@ -371,6 +371,7 @@ static int ct_on(void)
     return on;
 }
 
+#include "fault-priority.h"
 #include "frame-pace.h"
 #include "fg-spacing.h"
 
@@ -698,6 +699,7 @@ static NTSTATUS init(void *p)
         if (!device) {
             device = MTLCreateSystemDefaultDevice();
             queue = [device newCommandQueueWithMaxCommandBufferCount:256];
+            fault_priority();
             event = [device newSharedEvent];
             fence = [device newFence];
             MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
