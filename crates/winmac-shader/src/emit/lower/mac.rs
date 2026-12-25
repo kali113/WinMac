@@ -257,6 +257,10 @@ pub(crate) struct Mac {
     /// Bounds checks of group-shared memory that always hold are left out
     /// (`Module::prove_bounds`, `emit::Options::lds_bounds_elision`).
     pub lds_bounds: bool,
+    /// One ballot handed across the halves for every read of the same
+    /// condition in a block ([`super::exchange`],
+    /// `emit::Options::wave64_ballot_reuse`).
+    pub ballot_reuse: bool,
     /// With `atomic_locks`, 64-bit image `umax` and `umin` with no old value asked for are the host's
     /// (`emit::Options::atomic_native`).
     pub atomic_native: bool,
