@@ -13,6 +13,7 @@ use crate::structure::Map;
 /// unless `emit::Options::shader_clean` asks for them.
 pub(crate) mod opt;
 /// Mac: a vertex program that completes rectangle lists itself.
+pub(crate) mod mesh_memory;
 pub(crate) mod rect_corners;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

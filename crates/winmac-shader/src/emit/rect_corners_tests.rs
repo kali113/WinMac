@@ -108,7 +108,7 @@ pub(super) fn after(m: &Module, vertex: Option<usize>, outputs: &[SigElement], w
     }
 }
 
-fn element(name: &str, kind: u8, comp: u8, row: u32, cols: u8) -> SigElement {
+pub(super) fn element(name: &str, kind: u8, comp: u8, row: u32, cols: u8) -> SigElement {
     SigElement { name: name.into(), index: 0, kind, comp, interp: 0, row: Some(row), col: 0, cols, usage: 0, half: false }
 }
 
@@ -161,16 +161,16 @@ fn translated(words: &[u32], rects: bool, clean: u32, mac: Mac) -> Vec<u8> {
     made.unwrap().dxil
 }
 
-const fn vop1(op: u32, dst: u32, src: u32) -> u32 {
+pub(super) const fn vop1(op: u32, dst: u32, src: u32) -> u32 {
     0x7E00_0000 | dst << 17 | op << 9 | src
 }
-const fn vop2(op: u32, dst: u32, a: u32, b: u32) -> u32 {
+pub(super) const fn vop2(op: u32, dst: u32, a: u32, b: u32) -> u32 {
     op << 25 | dst << 17 | b << 9 | a
 }
-const fn v(n: u32) -> u32 {
+pub(super) const fn v(n: u32) -> u32 {
     256 + n
 }
-const fn k(n: u32) -> u32 {
+pub(super) const fn k(n: u32) -> u32 {
     128 + n
 }
 
@@ -224,16 +224,16 @@ fn console_programs_give_the_geometry_programs_vertices() {
 }
 
 /// A made-up vertex program under construction: registers of two kinds, joined at every join.
-struct Made {
-    s: Shader,
-    rng: u64,
-    at: usize,
-    ints: Vec<V>,
-    floats: Vec<V>,
+pub(super) struct Made {
+    pub s: Shader,
+    pub rng: u64,
+    pub at: usize,
+    pub ints: Vec<V>,
+    pub floats: Vec<V>,
 }
 
 impl Made {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         let _rects = super::shader::RectScope::new(true);
         let mut s = Shader::new(false);
         s.outputs = outputs();
@@ -256,21 +256,21 @@ impl Made {
         self.s.op(self.at, "loadInput.i32", Attr::ReadNone, i32t, 4, &args)
     }
 
-    fn next(&mut self, n: u64) -> usize {
+    pub fn next(&mut self, n: u64) -> usize {
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         ((self.rng >> 11) % n) as usize
     }
 
-    fn any(&mut self, float: bool) -> V {
+    pub fn any(&mut self, float: bool) -> V {
         let n = if float { self.floats.len() } else { self.ints.len() } as u64;
         let i = self.next(n);
         if float { self.floats[i] } else { self.ints[i] }
     }
 
     /// Sets a register to something made of others, now and then a read of memory at an address made of them.
-    fn step(&mut self) {
+    pub fn step(&mut self) {
         let float = self.next(2) == 0;
         let (a, b, at, how) = (self.any(float), self.any(float), self.at, self.next(5));
         let v = if float {
@@ -285,7 +285,7 @@ impl Made {
         if float { self.floats[into] = v } else { self.ints[into] = v }
     }
 
-    fn condition(&mut self) -> V {
+    pub fn condition(&mut self) -> V {
         let (a, b) = (self.any(false), self.any(false));
         let mask = self.s.m.i32(1);
         let a = self.s.m.bin(self.at, Bin::And, a, mask);
@@ -311,7 +311,7 @@ impl Made {
     }
 
     /// Steps, with branches and loops of up to seven rounds between them, one in another `depth` deep.
-    fn code(&mut self, depth: u32) {
+    pub fn code(&mut self, depth: u32) {
         for _ in 0..2 + self.next(3) {
             match self.next(4) {
                 0 if depth > 0 => {

@@ -563,6 +563,11 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
     }
 }
 
+/// Field `n` of the structure `x`, as [`run`] has it.
+pub(crate) fn field(seed: u64, x: u64, n: u32) -> u64 {
+    small(seed, hash(seed, &[5, x, u64::from(n)]))
+}
+
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
