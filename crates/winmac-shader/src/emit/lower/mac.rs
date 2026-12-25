@@ -210,6 +210,9 @@ pub(crate) struct Mac {
     /// Shorter exact f16 roundings ([`super::f16_lean`],
     /// `emit::Options::f16_lean`).
     pub f16_lean: bool,
+    /// Built-in fractional constants of 16-bit sources as 16-bit numbers in
+    /// every instruction ([`Lower::typed_operand`], `emit::Options::f16_const`).
+    pub f16_const: bool,
     /// Quad permutations that are a swap, a broadcast or the identity as
     /// one quad operation or none ([`super::quad_swap`],
     /// `emit::Options::quad_swap`). Exact.
@@ -669,6 +672,17 @@ impl Lower<'_> {
 }
 
 impl Lower<'_> {
+    /// Source `op` of an instruction whose sources are 16-bit or 32-bit ones (`half`: this is a 16-bit one). A
+    /// built-in fractional constant has its source's type, so in a 16-bit source 1.0 is 0x3C00 ([`Mac::f16_const`]);
+    /// without the switch it is the 32-bit number here, whose low half is 0.
+    pub(super) fn typed_operand(&mut self, inst: &Inst, op: &Operand, half: bool) -> Result<V, Why> {
+        if half && self.x.mac.f16_const {
+            self.f16_operand(inst, op)
+        } else {
+            self.operand(inst, op)
+        }
+    }
+
     /// The minimum of the 2x2 texels a bilinear sample at `point` weighs, in
     /// channel `channel` (`Mac::min_gather`): one
     /// gather and three minimums. `args` holds the gather's view and sampler.

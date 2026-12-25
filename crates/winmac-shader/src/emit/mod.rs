@@ -915,6 +915,14 @@ pub struct Options {
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
     /// Mac.
     pub f16_lean: bool,
+    /// A built-in fractional constant (0.5, 1.0, 2.0, 4.0, their negatives,
+    /// 1/2pi) in a 16-bit source of `v_pack_b32_f16`, `v_fma_mix_f32`,
+    /// `v_fma_mixlo_f16` or `v_fma_mixhi_f16` is the 16-bit number, as on the
+    /// console and as in every other 16-bit instruction here
+    /// (`lower::Mac::f16_const`; `WINMAC_F16_CONST=1`). Off: the 32-bit
+    /// number, whose low half is 0 for all but 1/2pi. A correction, so it
+    /// changes results. The shader cache keys on it.
+    pub f16_const: bool,
     /// Quad permutations of pixel and mesh programs (DPP `quad_perm`,
     /// `ds_swizzle_b32` within the quad) as one `QuadOp` where the pattern
     /// swaps lanes across X, Y or the diagonal, one `QuadReadLaneAt` where
@@ -1805,6 +1813,7 @@ fn emit_form_with(
             native_f16_rne: options.native_f16_rne,
             native_f16: options.native_f16,
             f16_lean: options.f16_lean,
+            f16_const: options.f16_const,
             quad_swap: options.quad_swap,
             bvh_miss: options.bvh_miss,
             bvh_branch: options.bvh_branch,

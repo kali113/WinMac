@@ -348,6 +348,22 @@ pub(crate) fn f16_lean() -> bool {
     })
 }
 
+/// Whether a built-in fractional constant in a 16-bit source of `v_pack_b32_f16` and `v_fma_mix*` is the 16-bit
+/// number (`winmac_shader::emit::Options::f16_const`): only with `WINMAC_F16_CONST=1`. A correction that changes the
+/// picture where a program has such a constant, and the picture was tuned without it.
+pub(crate) fn f16_const() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_F16_CONST").ok().as_deref(), false);
+        if on {
+            tracing::info!(
+                "WINMAC_F16_CONST=1: built-in constants of 16-bit sources are 16-bit numbers in v_pack_b32_f16 and v_fma_mix too"
+            );
+        }
+        on
+    })
+}
+
 /// Whether f16 additions, subtractions, multiplications and multiply-adds use
 /// native binary16 arithmetic (`winmac_shader::emit::Options::native_f16`,
 /// `lower::native16`): only with `WINMAC_NATIVE_F16=1`.

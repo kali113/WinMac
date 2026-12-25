@@ -78,9 +78,25 @@ fn forms() -> (Vec<Form>, Vec<Form>) {
     (halves, fulls)
 }
 
-/// The settings a constant is read by its source's type with.
-fn typed() -> Mac {
-    Mac::default()
+/// The switch on, alone and beside the 16-bit switches the launchers set.
+fn typed() -> [Mac; 2] {
+    [Mac::default(), launcher()].map(|mac| Mac { f16_const: true, ..mac })
+}
+
+fn launcher() -> Mac {
+    Mac {
+        f16_host: true,
+        f16_lean: true,
+        native_f16: true,
+        fast_math: true,
+        dxil_fast_math: true,
+        ..Mac::default()
+    }
+}
+
+/// [`reads_as`] with every one of `macs`.
+fn always(form: &dyn Fn(u32) -> Vec<u32>, code: u32, value: u32, macs: [Mac; 2]) -> bool {
+    macs.into_iter().all(|mac| reads_as(form, code, value, mac))
 }
 
 #[test]
@@ -93,12 +109,11 @@ fn the_test_programs_are_what_their_comments_say() {
 }
 
 #[test]
-#[ignore = "fails until the lowering reads the constant by its source's type (the next commit)"]
 fn a_built_in_constant_of_a_16_bit_source_is_the_16_bit_number() {
     let wrong: Vec<String> = forms()
         .0
         .iter()
-        .flat_map(|form| CODES.filter(|&k| !reads_as(form, k, half(k), typed())).map(|k| text(&form(k))))
+        .flat_map(|form| CODES.filter(|&k| !always(form, k, half(k), typed())).map(|k| text(&form(k))))
         .collect();
     assert!(wrong.is_empty(), "{} constants read as something else:\n{}", wrong.len(), wrong.join("\n"));
 }
@@ -107,7 +122,41 @@ fn a_built_in_constant_of_a_16_bit_source_is_the_16_bit_number() {
 fn a_built_in_constant_of_a_32_bit_source_is_the_32_bit_number() {
     for form in forms().1 {
         for k in CODES {
-            assert!(reads_as(&form, k, full(k), typed()), "{}", text(&form(k)));
+            assert!(always(&form, k, full(k), typed()), "{}", text(&form(k)));
+        }
+    }
+}
+
+/// Off, every constant is the 32-bit number, as before the switch, whatever the source.
+#[test]
+fn without_the_switch_the_constants_are_as_they_were() {
+    let (halves, fulls) = forms();
+    for form in halves.iter().chain(&fulls) {
+        for k in CODES {
+            assert!(always(form, k, full(k), [Mac::default(), launcher()]), "{}", text(&form(k)));
+        }
+    }
+}
+
+/// The constant is in the low half and the upper one, which op_sel can name, is 0: as `half_src` has it for the other
+/// 16-bit instructions.
+#[test]
+fn the_upper_half_of_a_built_in_constant_is_zero() {
+    for k in CODES {
+        assert_eq!(half(k) >> 16, 0);
+        assert!(always(&|k| pack(V1, k, 2), k, half(k), typed()), "{}", text(&pack(V1, k, 2)));
+    }
+}
+
+/// Registers and built-in integers mean the same in a source of either size, so the switch leaves them.
+#[test]
+fn the_switch_leaves_registers_and_integers_alone() {
+    for form in forms().0 {
+        for k in [V1, V2, 128, 129, 192, 193, 208] {
+            let program = form(k);
+            for (on, off) in typed().into_iter().zip([Mac::default(), launcher()]) {
+                assert_eq!(lowered(&program, on).dxil, lowered(&program, off).dxil, "{}", text(&program));
+            }
         }
     }
 }
