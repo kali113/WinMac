@@ -34,13 +34,33 @@ static float hdr_live_headroom(void)
 static NSString *const HDR_PICTURE_MATHS = @
     "struct HdrPicture {\n"
     "    float cap;\n"
+    "    float tone, peak;\n"
     "};\n"
     "static float3 hdr_light(float3 c) {\n"
     "    float3 p = pow(saturate(c), 1.0 / 78.84375);\n"
     "    return hdr_pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);\n"
     "}\n"
+    "static float hdr_code(float y) {\n"
+    "    float p = pow(max(y, 1e-9), 0.1593017578125);\n"
+    "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
+    "}\n"
+    "static float hdr_uncode(float e) {\n"
+    "    float p = pow(e, 1.0 / 78.84375);\n"
+    "    return pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);\n"
+    "}\n"
+    // The roll-off of ITU-R BT.2390: as it is up to a knee, then a curve that brings `from` to `to`.
+    "static float hdr_roll(float y, float from, float to) {\n"
+    "    if (from <= to) return y;\n"
+    "    float whole = hdr_code(from), top = hdr_code(to) / whole, knee = 1.5 * top - 0.5;\n"
+    "    float e = min(hdr_code(y) / whole, 1.0);\n"
+    "    if (e <= knee) return y;\n"
+    "    float t = (e - knee) / (1.0 - knee), t2 = t * t, t3 = t2 * t;\n"
+    "    e = (2.0 * t3 - 3.0 * t2 + 1.0) * knee + (t3 - 2.0 * t2 + t) * (1.0 - knee) + (3.0 * t2 - 2.0 * t3) * top;\n"
+    "    return min(hdr_uncode(e * whole), to);\n"
+    "}\n"
     "static float3 hdr_fit(float3 y, constant HdrPicture &h) {\n"
     "    float m = max(y.r, max(y.g, y.b)), to = m;\n"
+    "    if (h.tone > 0.0) to = hdr_roll(to, h.tone, h.peak);\n"
     "    if (h.cap > 0.0) to = min(to, h.cap);\n"
     "    return to < m ? y * (to / m) : y;\n"
     "}\n";
@@ -101,9 +121,9 @@ static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRend
                               __strong id<MTLRenderPipelineState> *linear)
 {
     if (!pq || !hdr_on()) return NO;
-    if (hdr_option(HDR_CAP) == 0) return NO;
     // Nothing is asked of the screen while nothing needs it.
-    float headroom = hdr_live_headroom();
+    BOOL live = hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0;
+    float headroom = live ? hdr_live_headroom() : 0;
     BOOL picture = hdr_picture_now(h, headroom, HDR_REFERENCE_WHITE, hdr_title_peak());
     if (!picture || !hdr_picture_ready()) return NO;
     *nearest = hdr_picture_pipelines[0];
@@ -114,11 +134,13 @@ static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRend
     static int lines;
     struct hdr_picture now = *h;
     now.cap = now.cap > 0;
+    now.peak = 0;
     if (lines < 40 && (!lines || memcmp(&said, &now, sizeof(now)) || fabsf(headroom - said_headroom) > 0.1f * said_headroom)) {
         lines++;
         said = now;
         said_headroom = headroom;
-        fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits\n", headroom, h->cap * 10000);
+        fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits, tone mapping %.0f to %.0f nits\n",
+                headroom, h->cap * 10000, h->tone * 10000, h->peak * 10000);
     }
     return YES;
 }
