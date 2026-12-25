@@ -154,11 +154,11 @@ struct OptionRow: View {
                     .accessibilityHint("Explains this option")
             } else { words(reason) }
             if s.settings.values[option.id] != nil {
-                Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { s.settings.choose(nil, for: option.id); select?() } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            picker.frame(width: 230, alignment: .trailing).disabled(reason != nil)
+            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing)
         }
         .padding(.horizontal, 16).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
@@ -184,11 +184,19 @@ struct OptionRow: View {
             }
         }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+
+/// The menu of an option, the same wherever the option is shown.
+struct OptionPicker: View {
+    @ObservedObject var s: Session
+    let option: Option
+    var changed: () -> Void = {}
+
+    var body: some View { picker.disabled(s.settings.inactiveReason(option.id) != nil) }
 
     private func set(_ value: String?) {
-        s.settings.values[option.id] = value
-        if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) { s.settings.values["WINMAC_OUTPUT"] = nil }
-        select?()
+        s.settings.choose(value, for: option.id)
+        changed()
     }
 
     private var picker: some View {

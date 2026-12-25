@@ -391,6 +391,13 @@ struct Settings: Codable {
         values["WINMAC_CONSOLE"] == "series-x" || !["2560x1440", "3840x2160"].contains(size)
     }
 
+    /// Sets an option from its menu, or with nil goes back to its default. An output size that the console then no
+    /// longer has goes back to its default too.
+    mutating func choose(_ value: String?, for id: String) {
+        values[id] = value
+        if let size = values["WINMAC_OUTPUT"], !supportsOutput(size) { values["WINMAC_OUTPUT"] = nil }
+    }
+
     var hardwareRays: Bool { values["RAYS"] == "1" }
 
     /// The Upscaler menu says what will run: without the optional FSR 4 component, MetalFX temporal upscales

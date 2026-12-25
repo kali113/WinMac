@@ -592,6 +592,9 @@ struct LauncherTests {
         // Both 16:10 sizes run on Series S too; the 16:9 sizes above 1920 × 1080 are Series X sizes.
         var sx = Settings(); precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("1728x1080") && !sx.supportsOutput("2560x1440"))
         sx.values["WINMAC_CONSOLE"] = "series-x"; precondition(sx.supportsOutput("2304x1440") && sx.supportsOutput("2560x1440"))
+        // Going back to Series S, also with the arrow beside the menu, gives up a size that only Series X has.
+        sx.choose("3840x2160", for: "WINMAC_OUTPUT"); precondition(sx.values["WINMAC_OUTPUT"] == "3840x2160")
+        sx.choose(nil, for: "WINMAC_CONSOLE"); precondition(sx.values["WINMAC_OUTPUT"] == nil && sx.values["WINMAC_CONSOLE"] == nil)
         let percentages = renderQuality.choices.map(\.0).filter { $0.hasSuffix("%") }
         precondition(percentages == (44...66).reversed().filter { $0 != 58 }.map { "\($0)%" })
         for override in ["quality", "44%", "50%", "57%", "60%", "66%"] {
