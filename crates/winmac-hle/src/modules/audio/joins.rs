@@ -104,11 +104,13 @@ struct Piece {
     /// Frames of these that go in the second input buffer.
     second_input: usize,
     skip_subframes: u32,
+    /// The overlap buffer's device address.
+    overlap: u32,
 }
 
 impl Piece {
     fn of(frames: Range<usize>) -> Self {
-        Self { frames, second_input: 0, skip_subframes: 0 }
+        Self { frames, second_input: 0, skip_subframes: 0, overlap: 0 }
     }
 }
 
@@ -130,6 +132,7 @@ fn play(data: &[u8], piece: &Piece) -> Vec<i16> {
     context.set(5, input.apu);
     context.set(6, input.apu + (first * xma::PACKET_BYTES) as u32);
     context.set(7, ring.apu);
+    context.set(8, piece.overlap);
     xma.enable_with(0, |_| {});
 
     let mut heard = Vec::new();
@@ -273,4 +276,71 @@ fn a_second_context_started_at_the_join_is_heard() {
         );
         assert_eq!(cold.len() - heard.len(), skip_subframes as usize * xma::SUBFRAME_SAMPLES);
     }
+}
+
+/// With `WINMAC_XMA_CARRY=1` every way to join is exact, whether the title passes the overlap buffer on or copies
+/// it, and a voice that is not gone on from loses its tail and nothing else.
+#[test]
+fn a_carried_overlap_joins_exactly_in_every_way() {
+    let _serial = lock(&super::tests::CONTEXT_TESTS);
+    carry::tests::FORCED.set(Some(true));
+    let data = stream();
+    let whole = whole(&data);
+    const HALF: usize = 0x200;
+    let buffers = Memory::new(2 * HALF, 0x100);
+    let bytes = || {
+        // SAFETY: allocated with this size; nothing plays between two pieces.
+        unsafe { std::slice::from_raw_parts(buffers.host, 2 * HALF) }.to_vec()
+    };
+    let first = Piece { overlap: buffers.apu, ..Piece::of(0..JOIN) };
+    // A title clears the buffer for a new sound.
+    // SAFETY: as above.
+    let clear = || unsafe { buffers.host.write_bytes(0, 2 * HALF) };
+    let first_ends_at_the_join = || {
+        clear();
+        let heard = play(&data, &first);
+        assert_eq!(heard, whole[..JOIN * FRAME], "no tail");
+        heard
+    };
+
+    for (way, start, skip_subframes, copied) in [
+        ("at the join, the same buffer", JOIN, 0, false),
+        ("at the join, a copy", JOIN, 0, true),
+        ("a frame early, the same buffer", JOIN - 1, 4, false),
+        ("a frame early, a copy", JOIN - 1, 4, true),
+    ] {
+        let mut heard = first_ends_at_the_join();
+        let mut overlap = buffers.apu;
+        if copied {
+            // SAFETY: the two halves.
+            unsafe { std::ptr::copy_nonoverlapping(buffers.host, buffers.host.add(HALF), HALF) };
+            overlap += HALF as u32;
+        }
+        let went_on = carry::went_on();
+        heard.extend(play(&data, &Piece { skip_subframes, overlap, ..Piece::of(start..FRAMES) }));
+        assert_eq!(carry::went_on(), went_on + 1, "{way}");
+        assert_eq!(heard, whole, "{way}");
+        println!("carried, {way}: exact");
+    }
+    let two_inputs = Piece { second_input: FRAMES - JOIN, overlap: buffers.apu, ..Piece::of(0..FRAMES) };
+    clear();
+    assert_eq!(play(&data, &two_inputs), whole, "one context, two inputs");
+
+    // A new sound over a buffer that was not cleared takes the old sound's last half frame into its first frame.
+    let stale = play(&data, &Piece { overlap: buffers.apu, ..Piece::of(0..FRAMES) });
+    let off = fault(&stale, &whole);
+    println!("carried, a new sound over an old buffer: {off:?}");
+    assert!(off.span.unwrap().1 < FRAME, "nothing past the first frame");
+
+    // Without a buffer, or with the switch off, all is as before and the buffer is left alone.
+    let as_before = FRAMES * FRAME + FRAME / 2;
+    assert_eq!(play(&data, &Piece::of(0..FRAMES)).len(), as_before);
+    // SAFETY: as above.
+    unsafe { buffers.host.write_bytes(0x55, 2 * HALF) };
+    carry::tests::FORCED.set(Some(false));
+    let off = Piece { overlap: buffers.apu, ..Piece::of(0..FRAMES) };
+    assert_eq!(play(&data, &off), play(&data, &Piece::of(0..FRAMES)));
+    assert!(bytes()[..carry::MARK_BYTES].iter().all(|&b| b == 0x55));
+    carry::tests::FORCED.set(None);
+    carry::forget_all();
 }
