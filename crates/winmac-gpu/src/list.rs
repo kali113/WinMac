@@ -1720,8 +1720,14 @@ extern "system" fn depth_order(this: This, first: u64, second: u64) {
 /// `WINMAC_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`), counted per list
 /// with the draws under it with `WINMAC_MASK_COUNT=1` (`crate::mask_count`),
 /// and masks that leave samples out counted with `WINMAC_SYNC_CENSUS=1`.
+/// `WINMAC_LOD_FADE_ONCE=1` leaves out the draws of one mask of each
+/// complementary pair on native Metal (`crate::lod_fade`).
 #[inline(never)]
 extern "system" fn sample_mask_x(this: This, mask: u64) {
+    #[cfg(windows)]
+    if crate::lod_fade::on() && crate::metal::on() {
+        metal::set_sample_mask(this, mask);
+    }
     if crate::mask_count::on() {
         crate::mask_count::mask(this, mask);
     }
@@ -2553,6 +2559,71 @@ mod tests {
             assert!(lines[1].contains("0x470 0.0 calls/frame, 0 values"), "{}", lines[1]);
             assert!(lines[1].contains("1.0 of 1.0 draws/frame under non-full masks, 0.0 before"), "{}", lines[1]);
             assert!(lines[1].ends_with(&format!("{}/- 1.0", &updated[..16])), "{}", lines[1]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_fade_between_levels_of_detail_draws_one_of_them() {
+        const TEST: &str = "list::tests::a_fade_between_levels_of_detail_draws_one_of_them";
+        const CHILD: &str = "WINMAC_TEST_LOD_FADE_CHILD";
+        let Some(enabled) = std::env::var_os(CHILD) else {
+            // The backend and the switch are cached for the process.
+            for enabled in ["1", "0"] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, enabled)
+                    .env("WINMAC_GPU", "metal")
+                    .env("WINMAC_LOD_FADE_ONCE", enabled)
+                    .env("WINMAC_METAL_DLL", "?:\\no-metal-bridge.dll")
+                    .output()
+                    .unwrap();
+                assert!(
+                    child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+                    "WINMAC_LOD_FADE_ONCE={enabled}: {}\n{}",
+                    String::from_utf8_lossy(&child.stdout),
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        };
+        let on = enabled != "0";
+        let null: This = std::ptr::null();
+        let newer = guid(0x5405c344, 0xd457, 0x444e, [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39]);
+        let mut device = null;
+        assert_eq!(crate::device::create(null.cast(), &crate::device::CHECKED_VERSION, &newer, &mut device), S_OK);
+        let mut allocator = null;
+        assert_eq!(create_allocator(device, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        let list = || {
+            let mut out = null;
+            assert_eq!(create_list(device, 0, 0, allocator, null, &LIST_IIDS[1], &mut out), S_OK);
+            out
+        };
+        let (a, b) = (list(), list());
+        let mask = slot::<extern "system" fn(This, u64)>(a, 0x470);
+        let reset = slot::<extern "system" fn(This, This, This) -> HRESULT>(a, 10 * 8);
+        let reset_x = slot::<extern "system" fn(This, This, This, u32) -> HRESULT>(a, newer_slot(137) * 8);
+
+        // The two levels of a fade at its half, then at a quarter; a list starts with a full mask.
+        const HALF: u64 = 0xffff_0000_0000_ffff;
+        const QUARTER: u64 = 0xffff;
+        assert!(!metal::left_out(a, false));
+        for (level, out) in [(HALF, false), (!HALF, true), (QUARTER, true), (!QUARTER, false), (u64::MAX, false)] {
+            mask(a, level);
+            assert_eq!(metal::left_out(a, false), on && out, "{level:#018x}");
+            assert!(!metal::left_out(a, true), "a program that writes memory always draws: {level:#018x}");
+            assert!(!metal::left_out(b, false), "another list keeps its own mask");
+        }
+        // The next recording starts with a full mask again.
+        mask(a, QUARTER);
+        assert_eq!(reset(a, allocator, null), S_OK);
+        assert!(!metal::left_out(a, false));
+        mask(a, QUARTER);
+        assert_eq!(reset_x(a, allocator, null, 0), S_OK);
+        assert!(!metal::left_out(a, false));
+
+        for o in [a, b, allocator] {
+            slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         }
     }
 
