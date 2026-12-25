@@ -562,6 +562,8 @@ static int fg_pass_capture_mtl4(
 
 #include "fg-settle.h"
 #include "fg-scene.h"
+#include "hdr-picture.h"
+#include "hdr-hud.h"
 
 static BOOL fg_project_encode_mtl4(
     id<MTL4CommandBuffer> cb_fg4, id<MTL4ArgumentTable> at_c, id<MTLBuffer> ubuf, size_t *uused,
@@ -705,6 +707,10 @@ static BOOL present_mtl4_body_impl(
     id<MTL4ArgumentTable> at_v = (id<MTL4ArgumentTable>)mtl4_at_pres_v;
     id<MTL4ArgumentTable> at_f = (id<MTL4ArgumentTable>)mtl4_at_pres_f;
     u64 frame_id = a->frame;
+    // The title's HDR10 picture fitted to the screen, where that is asked (hdr-picture.h). Else what layer-hud.h made.
+    struct hdr_picture tune;
+    id<MTLRenderPipelineState> linear_pipe = present_linear_pipeline, over_pipe = overlay_pipeline;
+    const BOOL tuned = pipeline && hdr_picture_asked(a->pq != 0, &tune, &pipeline, &linear_pipe, &over_pipe);
 
     id<MTLTexture> src = a->texture ? OBJ(a->texture) : nil;
     int filter = pipeline ? present_filter() : 0;
@@ -720,6 +726,7 @@ static BOOL present_mtl4_body_impl(
     // The scene was taken before its HUD went over it: fg_curr_color has it, fg_scene_cover the HUD's alpha (fg-scene.h).
     BOOL layered = split && fg_scene_shown;
     fg_scene_next(src, a->pq != 0);
+    hdr_hud_next(src, a->pq != 0);
     fg_composite_target = nil;
     if (mfx_fg_enabled) fg_ui_note_present(src, split || a->overlay);
 
@@ -1273,14 +1280,15 @@ static BOOL present_mtl4_body_impl(
             [at_f setTexture:disp_cur_c.gpuResourceID atIndex:2];
             [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &linear, sizeof(linear), disp_i_retain, &disp_i_unres) atIndex:0];
         } else {
-            [ienc setRenderPipelineState:(filter == 1 && present_linear_pipeline) ? present_linear_pipeline : pipeline];
+            [ienc setRenderPipelineState:(filter == 1 && linear_pipe) ? linear_pipe : pipeline];
         }
+        if (tuned) [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &tune, sizeof(tune), disp_i_retain, &disp_i_unres) atIndex:3];
         [at_f setTexture:(iscaled ?: disp_out_c).gpuResourceID atIndex:0];
         [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (a->overlay && overlay_pipeline) {
             id<MTLTexture> ov = OBJ(a->overlay);
             if (ov) [disp_i_retain addObject:ov];
-            [ienc setRenderPipelineState:overlay_pipeline];
+            [ienc setRenderPipelineState:over_pipe];
             [at_f setTexture:ov.gpuResourceID atIndex:0];
             [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }
@@ -1425,13 +1433,14 @@ static BOOL present_mtl4_body_impl(
     [renc setArgumentTable:at_v atStages:MTLRenderStageVertex];
     [renc setArgumentTable:at_f atStages:MTLRenderStageFragment];
     if (pipeline) {
-        [renc setRenderPipelineState:(filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline];
+        [renc setRenderPipelineState:(filter == 1 && linear_pipe && !scaled) ? linear_pipe : pipeline];
+        if (tuned) [at_f setAddress:mtl4_pres_push(rubuf, &ruused, &tune, sizeof(tune), real_retain, &real_unres) atIndex:3];
         [at_f setTexture:(scaled ?: plane).gpuResourceID atIndex:0];
         [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (a->overlay && overlay_pipeline) {
             id<MTLTexture> ov = OBJ(a->overlay);
             if (ov) [real_retain addObject:ov];
-            [renc setRenderPipelineState:overlay_pipeline];
+            [renc setRenderPipelineState:over_pipe];
             [at_f setTexture:ov.gpuResourceID atIndex:0];
             [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         }

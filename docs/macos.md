@@ -887,6 +887,8 @@ Under Wine, linking mesh and pixel outputs is on by default, and a mesh pipeline
 
 On Series S the title presents two planes: plane 0 is a 1920x1080 overlay and plane 1 the 3840x2160 picture. The window shows the plane whose first resource has the most pixels, and `WINMAC_PRESENT_PLANE=<n>` picks another one. With `WINMAC_PRESENT_COMPOSITE=1` the other plane is also blended over the shown one by a compute pass (`winmac-gpu/src/composite.rs`), scaled to it and using its alpha as straight alpha. Both are off by default; the launcher sets `WINMAC_PRESENT_PLANE=0` and `WINMAC_PRESENT_COMPOSITE=1` for the Series S profile, so the world's plane is shown with the subtitles drawn over it.
 
+The log has a `presented planes` line at the first picture and whenever something in it changes. `colour_spaces` are the planes' `DXGI_COLOR_SPACE_TYPE`s (0 SDR, 12 HDR10) and `picture` says what goes to the screen: `the title's own HDR10`, `SDR, converted for the HDR10 layer` (`WINMAC_HDR=1`, but no plane is HDR10) or `SDR`.
+
 `WINMAC_PRESENT_MAX=1280x720` caps the host presentation pass and DXGI swap chain at 720p. Smaller pictures keep their size. The cap preserves the aspect ratio and applies after the title's rendering and upscaling.
 
 ### Host textures on Macs with 8 or 16 GB

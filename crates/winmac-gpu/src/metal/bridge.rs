@@ -351,6 +351,7 @@ pub(crate) struct PresentArgs {
 
 /// `hdr_display`'s (entry 30): what HDR10 output can show, in nits; `on` 0 for
 /// SDR (`WINMAC_HDR` unset, or no screen with headroom). Decided once in the library.
+/// Given with `on` over 0 it sets an option of the picture instead (`crate::hdr::ask`).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct DisplayArgs {
