@@ -259,6 +259,8 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         .filter(|&i| {
             match s.opts[i].def.target {
                 super::Target::DualSense(Control::Limiter) => Observer::Limiter.ready(),
+                // Without HDR10 output they would change nothing.
+                super::Target::Hdr(_) => winmac_gpu::hdr::display_info().is_some(),
                 super::Target::TestSpeaker
                 | super::Target::DualSense(Control::Speaker | Control::Scanner | Control::SpeakerLevel) => Observer::Speaker.ready(),
                 _ => true,
@@ -911,6 +913,28 @@ mod page_tests {
                     assert!(!poll(&mut s, close, native));
                 }
                 assert!(!poll(&mut s, 0, native));
+            }
+        }
+    }
+
+    #[test]
+    fn hdr_rows_show_only_with_hdr_and_their_words_fit() {
+        // No HDR10 output in a test: the Picture page is as it was.
+        let s = State {
+            path: std::path::PathBuf::new(),
+            file: file::File::parse(""),
+            opts: SETTINGS.iter().map(|def| Opt { def, wanted: None }).collect(),
+            menu: Menu::default(),
+            drawn: true,
+        };
+        let hdr = |def: &crate::settings::Setting| matches!(def.target, crate::settings::Target::Hdr(_));
+        assert!(on_page(&s, 0).iter().all(|&i| !hdr(s.opts[i].def)));
+        let rows: Vec<_> = SETTINGS.iter().filter(|def| hdr(def)).collect();
+        assert_eq!(rows.len(), 9);
+        for def in rows {
+            assert!(wrap(def.about, (COLUMNS - 2) as usize).len() <= ABOUT_ROWS, "{}", def.about);
+            for (index, c) in def.choices.iter().enumerate() {
+                assert_eq!(parse(def, c.text), Some(Some(index)));
             }
         }
     }
