@@ -649,6 +649,11 @@ fn metal_prebuilt_tag() -> String {
             }
         }
     }
+    // `WINMAC_SHADER_FORMS`: by what it says, not where it is; nothing without it.
+    if let Some(forms) = crate::shader_forms::key() {
+        h.update(b"shader forms");
+        h.update(&forms);
+    }
     h.finalize().to_hex()[..32].to_owned()
 }
 

@@ -239,6 +239,17 @@ pub fn shader_warmup_key() -> &'static [u8; 32] {
     shader_cache::translation_build(shader_cache::runtime_options())
 }
 
+/// mac: another translation for a compute program where it was timed as faster (`WINMAC_SHADER_FORMS`).
+/// Plain text and options, so its tests run everywhere.
+#[cfg(any(windows, target_os = "macos", test))]
+mod shader_forms;
+
+/// What `WINMAC_SHADER_FORMS` adds to the key of a warm-up; `None` without it.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn shader_forms_key() -> Option<[u8; 32]> {
+    shader_forms::key()
+}
+
 /// mac: replacement shaders in place of a named program's
 /// translation (`WINMAC_SHADER_REPLACE`).
 #[cfg(any(windows, target_os = "macos", test))]

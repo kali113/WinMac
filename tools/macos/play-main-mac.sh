@@ -11,6 +11,8 @@ _banner_dir=$(dirname "$0")
 case "$exe" in /*) exe="Z:$(printf '%s' "$exe" | tr '/' '\\')" ;; esac
 # The BCPack tables file (WINMAC_BCPACK_TABLES, docs/tuning.md) the same way.
 case "${WINMAC_BCPACK_TABLES:-}" in /*) WINMAC_BCPACK_TABLES="Z:$(printf '%s' "$WINMAC_BCPACK_TABLES" | tr '/' '\\')"; export WINMAC_BCPACK_TABLES ;; esac
+# And the table of shader forms (WINMAC_SHADER_FORMS).
+case "${WINMAC_SHADER_FORMS:-}" in /*) WINMAC_SHADER_FORMS="Z:$(printf '%s' "$WINMAC_SHADER_FORMS" | tr '/' '\\')"; export WINMAC_SHADER_FORMS ;; esac
 d() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
 # CrossOver Wine's msync: events and waits through Mach semaphores in the process instead of a round trip to the
 # wineserver each. The title wakes its job threads thousands of times a frame: walking the city on a 16 GB M5 its
@@ -328,6 +330,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
     fg_family=$("$(dirname "$0")/../../target/$fg_dir/gpu-family" 2> /dev/null) && break
     fg_family=0
   done
+  # A table of shader forms holds for one GPU family (WINMAC_SHADER_FORMS); 0 means the family is not known.
+  export WINMAC_APPLE_FAMILY="$fg_family"
   if [ "$fg_family" = 1010 ]; then d WINMAC_METALFX_FG_SPACING 1; else d WINMAC_METALFX_FG_SPACING 0; fi
   # 64-bit image maxima and minima (the title's hair and alpha prepasses) as Metal's own texture atomics, which Apple
   # family 9 and later have, in place of locks in the shader. A thread at a held lock spins up to 4 million times: in a
