@@ -6,6 +6,7 @@ Only logged rows count. By default mixed encoders charge their work to the first
 Use --unmixed-only with WINMAC_METAL_GPU_TIMES=1 to keep only single-pipeline rows.
 Use --by-dispatches to find high-frequency kernels independently of total time.
 Use --frame-marker with the exact name of a program dispatched once per rendered frame.
+Use --stats with WINMAC_METAL_PIPELINE_STATS=20 to print registers, spilled bytes and instructions beside each program.
 Use --skip-last to inspect an earlier slowdown after the game has recovered.
 """
 import argparse
@@ -14,11 +15,13 @@ from collections import Counter, deque
 from pathlib import Path
 
 
-def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed_only=False, by_dispatches=False):
+def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed_only=False, by_dispatches=False,
+            stats=False):
     reports = deque(maxlen=count + skip_last)
     shaders = {}
     binaries = {}
     groups = {}
+    compiled = {}
     # Synthetic pipeline IDs from metal-bridge.sh. GT_ACCEL covers all
     # acceleration structure commands in the encoder, including refits.
     names = {
@@ -42,6 +45,10 @@ def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed
                         groups[handle] = shape[1]
                 key = (shader, binaries.get(handle), groups.get(handle)) if details else shader
                 reports[-1].append((key, float(ms), int(mixed), int(calls)))
+        elif "program stats fnv " in line:
+            match = re.search(r"program stats fnv ([0-9a-f]{16}): (\S+) registers, (\S+) spilled bytes, (\S+) instructions", line)
+            if match:
+                compiled[match[1]] = match.groups()[1:]
         elif "dxil " in line and " fnv " in line:
             match = re.search(r"compute pipeline (0x\w+) dxil (\d+) bytes fnv ([0-9a-f]{16})", line)
             if match:
@@ -99,7 +106,9 @@ def measure(lines, count, details=False, frame_marker=None, skip_last=0, unmixed
         if details:
             shader, binary, group = key
             fnv, size = binary or ("-", "-")
-            label = f"{fnv:16} {size:>7} {group or '-':>10}  {names.get(shader, shader)}"
+            registers, spilled, instructions = compiled.get(fnv, ("-", "-", "-"))
+            columns = f"{registers:>9} {spilled:>7} {instructions:>12}  " if stats else ""
+            label = f"{fnv:16} {size:>7} {group or '-':>10}  {columns}{names.get(shader, shader)}"
         else:
             label = names.get(key, key)
         per_frame = f"{duration / frames:9.4f} " if frames else ""
@@ -113,6 +122,8 @@ if __name__ == "__main__":
     parser.add_argument("--skip-last", type=int, default=0, help="exclude this many recent GPU reports")
     parser.add_argument("--frame-marker", help="exact program name dispatched once per frame")
     parser.add_argument("--details", action="store_true", help="split by DXIL binary and show threadgroup sizes")
+    parser.add_argument("--stats", action="store_true",
+                        help="add registers, spilled bytes and instructions (WINMAC_METAL_PIPELINE_STATS); implies --details")
     parser.add_argument("--unmixed-only", action="store_true", help="exclude rows containing mixed encoders")
     parser.add_argument("--by-dispatches", action="store_true", help="rank by dispatch count instead of duration")
     parser.add_argument("--top", type=int, default=15)
@@ -120,6 +131,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if min(args.reports, args.top) < 1:
         parser.error("reports and top must be positive")
+    args.details |= args.stats
     if args.skip_last < 0:
         parser.error("skip-last must be nonnegative")
     for path in args.logs:
@@ -128,10 +140,12 @@ if __name__ == "__main__":
                 suffix = f" before the latest {args.skip_last}" if args.skip_last else ""
                 print(path.name, "last", args.reports, "reports" + suffix)
                 columns = "DXIL FNV           bytes    threads  " if args.details else ""
+                if args.stats:
+                    columns += "registers spilled instructions  "
                 prefix = " ms/frame " if args.frame_marker else ""
                 print(f"{prefix} total ms ms/dispatch dispatches   mixed reports  {columns}program")
                 rows = measure(log, args.reports, args.details, args.frame_marker, args.skip_last,
-                               args.unmixed_only, args.by_dispatches)
+                               args.unmixed_only, args.by_dispatches, args.stats)
                 for _, row in zip(range(args.top), rows):
                     print(row)
         except (ValueError, OSError) as error:
