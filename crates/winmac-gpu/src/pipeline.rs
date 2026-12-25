@@ -1444,6 +1444,9 @@ fn read_stream(
     // pipelines get no depth write.
     #[cfg(any(windows, target_os = "macos"))]
     no_depth_write::apply(&shaders, &mut graphics);
+    // The depth bias of draws into 16-bit depth with stencil (`WINMAC_DEPTH16_BIAS`, off by default).
+    #[cfg(any(windows, target_os = "macos"))]
+    depth16_bias::apply(&mut graphics);
     (shaders, graphics)
 }
 
@@ -1466,6 +1469,8 @@ static FUNCTIONS: Table<24> = {
 
 #[cfg(windows)]
 mod builder;
+#[cfg(any(windows, target_os = "macos"))]
+mod depth16_bias;
 #[cfg(target_os = "macos")]
 pub(crate) mod d3d12_types;
 #[cfg(any(windows, target_os = "macos"))]
