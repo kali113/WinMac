@@ -1,0 +1,124 @@
+// The title's HDR10 picture fitted to the screen it is on (WINMAC_HDR=1 and the options of hdr-options.h, all off unless
+// set). One pass, the present's own: with nothing asked the pipelines and shaders of layer-hud.h are used, as before.
+// Metal 4 presenter only (mtl4-fx.h). Included once, by mtl4-fx.h.
+#pragma once
+#include "hdr-options.h"
+
+// The brightest the window's screen shows now over SDR white (`maximumExtendedDynamicRangeColorComponentValue`). It moves
+// while the title runs: with the screen's brightness, the room's light, the battery, and from 1.0 upward in the first
+// moments after an HDR layer appears. AppKit is asked on the main thread, at most four times a second and never waited for.
+static float hdr_live_headroom(void)
+{
+    static _Atomic float said;
+    static _Atomic int asking;
+    static u64 asked, last;
+    static float eased;
+    u64 now = now_ns();
+    if ((!asked || now - asked > 250000000ull) && !atomic_exchange(&asking, 1)) {
+        asked = now;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSView *view = (__bridge NSView *)metal_view;
+            NSScreen *screen = [view isKindOfClass:[NSView class]] ? view.window.screen : nil;
+            if (!screen) screen = NSScreen.mainScreen;
+            if (screen) atomic_store(&said, (float)screen.maximumExtendedDynamicRangeColorComponentValue);
+            atomic_store(&asking, 0);
+        });
+    }
+    eased = hdr_ease(eased, atomic_load(&said), last ? (now - last) * 1e-9 : 0);
+    last = now;
+    return eased;
+}
+
+// After OUT_COLOUR_SOURCE with HDR_OUT 0, whose hdr_pow and hdr_pq it uses. `y`: BT.2020 light, 1.0 at 10000 nits. Every step
+// takes one factor for the three channels, or keeps their hue in another way, so no colour turns into another.
+static NSString *const HDR_PICTURE_MATHS = @
+    "struct HdrPicture {\n"
+    "    float cap;\n"
+    "};\n"
+    "static float3 hdr_light(float3 c) {\n"
+    "    float3 p = pow(saturate(c), 1.0 / 78.84375);\n"
+    "    return hdr_pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125);\n"
+    "}\n"
+    "static float3 hdr_fit(float3 y, constant HdrPicture &h) {\n"
+    "    float m = max(y.r, max(y.g, y.b)), to = m;\n"
+    "    if (h.cap > 0.0) to = min(to, h.cap);\n"
+    "    return to < m ? y * (to / m) : y;\n"
+    "}\n";
+
+static NSString *const HDR_PICTURE_SOURCE = @
+    "static float4 hdr_shown(float3 c, constant HdrPicture &h) {\n"
+    "    return float4(hdr_pq(hdr_fit(hdr_light(c), h)), 1);\n"
+    "}\n"
+    "fragment float4 hdr_present_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
+    "                                     constant HdrPicture &h [[buffer(3)]]) {\n"
+    "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
+    "    return hdr_shown(plane.read(min(uint2(v.uv * float2(size)), size - 1)).rgb, h);\n"
+    "}\n"
+    "fragment float4 hdr_present_linear_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
+    "                                            constant HdrPicture &h [[buffer(3)]]) {\n"
+    "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
+    "    return hdr_shown(plane.sample(s, v.uv).rgb, h);\n"
+    "}\n"
+    ;
+
+// The pipelines of HDR_PICTURE_SOURCE, made at their first use: nearest, linear.
+static id<MTLRenderPipelineState> hdr_picture_pipelines[2];
+static BOOL hdr_picture_ready(void)
+{
+    static int made; // 1 made, -1 failed
+    if (made) return made > 0;
+    NSError *e = nil;
+    id<MTLLibrary> library = hdr_library([[PRESENT_SOURCE stringByAppendingString:HDR_PICTURE_MATHS]
+                                          stringByAppendingString:HDR_PICTURE_SOURCE], 0, &e);
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    d.vertexFunction = [library newFunctionWithName:@"present_vertex"];
+    d.colorAttachments[0].pixelFormat = hdr_present_format();
+    static NSString *const names[] = { @"hdr_present_fragment", @"hdr_present_linear_fragment" };
+    made = library ? 1 : -1;
+    for (int i = 0; i < 2 && made > 0; i++) {
+        d.fragmentFunction = [library newFunctionWithName:names[i]];
+        hdr_picture_pipelines[i] = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+        if (!hdr_picture_pipelines[i]) made = -1;
+    }
+    if (made < 0)
+        fprintf(stderr, "winmac_metal: HDR picture: no pipelines, shown as the title made it: %s\n", e.localizedDescription.UTF8String ?: "?");
+    return made > 0;
+}
+
+// The nits the title was told it may draw (hdr.rs): the screen's, or WINMAC_HDR_MAX_NITS.
+static float hdr_title_peak(void)
+{
+    static float nits;
+    if (nits > 0) return nits;
+    const char *e = getenv("WINMAC_HDR_MAX_NITS");
+    float asked = e ? strtof(e, NULL) : 0;
+    return nits = asked > 0 && isfinite(asked) ? fminf(fmaxf(asked, 200.0f), 10000.0f) : (float)(hdr_headroom() * HDR_REFERENCE_WHITE);
+}
+
+// Before a present of the title's HDR10 plane (`pq`): puts the pipelines for what is asked in `nearest`, `linear` and
+// returns YES, with the constants for fragment buffer 3 in `h`. NO: nothing asked, or an SDR picture; all as it was.
+static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRenderPipelineState> *nearest,
+                              __strong id<MTLRenderPipelineState> *linear)
+{
+    if (!pq || !hdr_on()) return NO;
+    if (hdr_option(HDR_CAP) == 0) return NO;
+    // Nothing is asked of the screen while nothing needs it.
+    float headroom = hdr_live_headroom();
+    BOOL picture = hdr_picture_now(h, headroom, HDR_REFERENCE_WHITE, hdr_title_peak());
+    if (!picture || !hdr_picture_ready()) return NO;
+    *nearest = hdr_picture_pipelines[0];
+    *linear = hdr_picture_pipelines[1];
+    // For the log: what is asked, at the start and at each change of the headroom by a tenth, 40 lines at most.
+    static struct hdr_picture said;
+    static float said_headroom;
+    static int lines;
+    struct hdr_picture now = *h;
+    now.cap = now.cap > 0;
+    if (lines < 40 && (!lines || memcmp(&said, &now, sizeof(now)) || fabsf(headroom - said_headroom) > 0.1f * said_headroom)) {
+        lines++;
+        said = now;
+        said_headroom = headroom;
+        fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits\n", headroom, h->cap * 10000);
+    }
+    return YES;
+}
