@@ -1,0 +1,82 @@
+# Builds the launcher the way the release does (SDK 15), then opens it on macOS 27 and tries the right-hand panel.
+name: Launcher check
+
+on:
+  push:
+    branches: [ci/mac-check]
+    paths: ['.github/workflows/launcher.yml', 'launcher/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launcher-check
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: main, name: main }
+          - { ref: fix/launcher-controls, name: fix }
+          - { ref: feat/launcher-polish, name: polish }
+    name: build ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; git log -1 --format='%H %s'
+      # The same command as the project's own check.
+      - name: Build and test the app as a release
+        run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.name }}
+          path: target/release-assets/*.zip
+          retention-days: 3
+
+  show:
+    needs: build
+    if: always()
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [main, fix, polish]
+    name: open ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-${{ matrix.name }}
+          path: zip
+      - name: Machine
+        run: |
+          sw_vers; xcodebuild -version
+          system_profiler SPDisplaysDataType | head -40
+          defaults write -g AppleInterfaceStyle Dark
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
+      - name: Open the app and try it
+        run: |
+          mkdir -p shots
+          ditto -x -k zip/*.zip app
+          app=app/WinMac/WinMac.app
+          xcrun vtool -show-build "$app/Contents/MacOS/WinMac"
+          swiftc -O launcher/drive.swift -o drive
+          open "$app"
+          sleep 6
+          ./drive ${{ matrix.name }} shots 2>&1 | tee shots/result.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.name }}
+          path: shots
+          retention-days: 7

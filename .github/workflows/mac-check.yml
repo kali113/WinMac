@@ -4,6 +4,7 @@ name: Mac check
 on:
   push:
     branches: [ci/mac-check]
+    paths: ['.github/workflows/mac-check.yml']
 
 permissions:
   contents: read
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   bridge:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     strategy:
       fail-fast: false
