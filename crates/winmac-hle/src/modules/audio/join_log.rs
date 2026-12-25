@@ -4,12 +4,14 @@
 //! finds out whether the title does it, and how loud the sound is then.
 //!
 //! The decoder leaves a mark in that buffer after each frame, where the console leaves the overlap. A context
-//! enabled with a mark in its buffer was given another's, or its own again. Only the log reads it.
+//! enabled with a mark in its buffer was given another's, or its own again. Only the log reads it. It comes after
+//! the mark of `carry`, so the two switches work together.
 
 use super::*;
 
 const WORDS: usize = 10;
 const MAGIC: [u32; 2] = [0x4a6f_696e, 0x9e37_79b1];
+const OFFSET: usize = carry::MARK_BYTES;
 /// Joins logged one by one; the totals go on.
 const LINES: u32 = 40;
 
@@ -86,9 +88,9 @@ pub(super) fn leave(context: Context, ended: bool, samples: &[i16]) {
         ms: now_ms(),
     };
     let heap = HEAP.read().unwrap_or_else(|e| e.into_inner());
-    heap.with_writable(buffer, WORDS * 4, Writer::Decoder, |at| {
+    heap.with_writable(buffer, OFFSET + WORDS * 4, Writer::Decoder, |at| {
         // SAFETY: inside a live block, whose writes this excludes.
-        unsafe { at.cast::<[u32; WORDS]>().write_unaligned(mark.words()) }
+        unsafe { at.add(OFFSET).cast::<[u32; WORDS]>().write_unaligned(mark.words()) }
     });
 }
 
@@ -111,9 +113,9 @@ pub(super) enum Start {
 pub(super) fn start(context: Context) -> Option<Start> {
     let buffer = context.get(8);
     let heap = HEAP.try_read().ok()?;
-    let words = heap.with_writable(buffer, WORDS * 4, Writer::Mixer, |at| {
+    let words = heap.with_writable(buffer, OFFSET + WORDS * 4, Writer::Mixer, |at| {
         // SAFETY: inside a live block.
-        unsafe { at.cast::<[u32; WORDS]>().read_unaligned() }
+        unsafe { at.add(OFFSET).cast::<[u32; WORDS]>().read_unaligned() }
     });
     Some(match words.map(Mark::read) {
         None => Start::NoBuffer,
@@ -167,7 +169,8 @@ pub(super) fn arrive(index: u32, context: Context) {
     {
         let [no_buffer, new, handed_on, resumed, left_over, from_nothing] =
             COUNTS.each_ref().map(|c| c.load(Ordering::Relaxed));
-        tracing::info!(no_buffer, new, handed_on, resumed, left_over, from_nothing, "XMA joins so far");
+        let went_on = carry::went_on();
+        tracing::info!(no_buffer, new, handed_on, resumed, left_over, from_nothing, went_on, "XMA joins so far");
     }
 }
 
@@ -212,8 +215,8 @@ mod tests {
         unsafe { std::ptr::copy_nonoverlapping(memory.cast::<u8>(), memory.cast::<u8>().add(0x200), 0x200) };
         assert_eq!(start(b), Start::Handed(mark));
         // A buffer cleared or written over is a new sound's.
-        // SAFETY: the first word of the second half.
-        unsafe { memory.cast::<u8>().add(0x208).write(0xa5) };
+        // SAFETY: in the second half's mark.
+        unsafe { memory.cast::<u8>().add(0x218).write(0xa5) };
         assert_eq!(start(b), Start::New);
         // A buffer too short for a mark at its end is left alone.
         b.set(8, apu + 0x3fc);
