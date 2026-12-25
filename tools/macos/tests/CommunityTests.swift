@@ -108,6 +108,43 @@ struct CommunityTests {
         precondition(decoded.isNew(now: decoded.created!.addingTimeInterval(86400)))
         precondition(!decoded.isNew(now: decoded.created!.addingTimeInterval(5 * 86400)))
 
+        lists()
         print("Community tests passed")
+    }
+
+    static func lists() {
+        // Titles: the same cases the server is tested with.
+        struct Case: Decodable { let title: String; let switches: [String: String] }
+        let cases = try! JSONDecoder().decode([Case].self, from: Data(contentsOf: URL(fileURLWithPath: "tools/community/test/titles.json")))
+        precondition(cases.count > 5)
+        for c in cases { precondition(ConfigTitle.of(c.switches) == c.title, "\(ConfigTitle.of(c.switches)) != \(c.title)") }
+
+        func config(_ id: String, _ chip: String?, _ ram: Int?, fps: Double? = nil, prefers: Int = 0, day: Int) -> CommunityConfig {
+            CommunityConfig(id: id, name: id, hardware: .init(chip: chip, family: chip.flatMap(MacHardware.family), ramGB: ram), fps: fps,
+                            switches: ["RAYS": "0"], prefers: prefers, createdAt: "2026-12-\(day)T10:00:00.000Z")
+        }
+        let list = [config("air", "M5", 16, fps: 30, prefers: 11, day: 20), config("pro", "M5 Pro", 24, prefers: 3, day: 19),
+                    config("max", "M3 Max", 36, fps: 45, day: 23), config("any", nil, 16, prefers: 25, day: 21),
+                    config("late", "M4", 32, fps: 30, prefers: 1, day: 24)]
+        func order(_ sort: CommunitySort) -> [String] { sort.sorted(list, chip: "M5 Pro", family: 10, ram: 24).map(\.id) }
+        precondition(order(.match).prefix(2) == ["pro", "air"], "\(order(.match))")
+        precondition(order(.new) == ["late", "max", "any", "air", "pro"] && order(.old) == order(.new).reversed())
+        precondition(order(.preferred) == ["any", "air", "pro", "late", "max"])
+        precondition(order(.fps) == ["max", "air", "late", "any", "pro"], "no frame rate comes last: \(order(.fps))")
+
+        func shown(_ filter: ConfigFilter) -> Set<String> { Set(list.filter(filter.holds).map(\.id)) }
+        precondition(shown(ConfigFilter()).count == 5)
+        precondition(shown(ConfigFilter(family: 10)) == ["air", "pro", "any"], "a config for any Mac fits every chip")
+        precondition(shown(ConfigFilter(memory: .small)) == ["air", "any"] && shown(ConfigFilter(memory: .large)) == ["max", "late"])
+        precondition(shown(ConfigFilter(family: 9, memory: .large, onlyWithFPS: true)) == ["max", "late"])
+        for ram in [8, 16, 18, 24, 32, 36, 48, 64, 128, 512] {
+            precondition(ConfigFilter.Memory.allCases.filter { $0 != .any && $0.holds(ram) }.count == 1, "\(ram) GB")
+        }
+
+        // The new fields decode, and a list saved by this Mac reads back.
+        let json = #"{"id":"c_abcdefghij","name":"x","title":"t","hardware":{"chip":"M5","family":10,"ramGB":16,"macos":"27.2","model":"MacBook Air","fanless":true,"gpuCores":10},"fps":31,"fpsSource":"typed","appVersion":"0.1.17","switches":{"RAYS":"0"}}"#
+        let air = try! JSONDecoder().decode(CommunityConfig.self, from: Data(json.utf8))
+        precondition(air.hardware.model == "MacBook Air" && air.hardware.fanless == true && air.hardware.gpuCores == 10)
+        precondition(air.fpsSource == "typed" && air.appVersion == "0.1.17" && air.title == "1080p, Balanced, no rays")
     }
 }

@@ -560,7 +560,7 @@ fi
 print "Start the title on Native ARM64 Wine + Native Metal with:"
 print "  WINMAC_WINE_ARM64=1 tools/macos/repro-native.sh \"/path/to/<the game's executable>.exe\""
 if (( seeded_rosetta_cache )); then
-  print "Tip: run 'WINMAC_WINE_ARM64=1 tools/macos/winmac.sh prebuild' (or System -> Prepare recent pipelines in WinMac.app) to pre-compile ARM64 Metal pipeline archives from the seeded Rosetta list."
+  print "Tip: run 'WINMAC_WINE_ARM64=1 tools/macos/winmac.sh prebuild' (or Settings -> Speed and memory -> Prepare recent in WinMac.app) to pre-compile ARM64 Metal pipeline archives from the seeded Rosetta list."
 elif [[ -d $ROOT/target/wineprefix-play ]]; then
   print "Tip: to share caches live between Rosetta and ARM64, set WINMAC_CACHE_DIR to a folder outside this checkout and point both at the same universal WINMAC_MSC_LIB (see docs/macos-arm64.md)."
 fi

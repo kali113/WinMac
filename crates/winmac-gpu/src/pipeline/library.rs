@@ -638,6 +638,7 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_NO_DEPTH_WRITE",
         "WINMAC_CONSERVATIVE_HIZ",
         "WINMAC_CONSERVATIVE_GRID",
+        "WINMAC_CONSERVATIVE_GRID_LAYERS",
     ] {
         h.update(&[0]);
         if let Ok(v) = std::env::var(var) {

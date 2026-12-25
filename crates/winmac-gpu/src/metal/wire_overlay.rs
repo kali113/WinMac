@@ -36,9 +36,16 @@
 //! - `WINMAC_WIRE_OVERLAY_BIAS`: relative depth tolerance (0.01).
 //! - `WINMAC_WIRE_OVERLAY_FADE=<metres>`: fades wires out toward this distance (140; 0: none; reversed
 //!   depth only).
+//! - `WINMAC_WIRE_OVERLAY_DARK` (read by the bridge, `wire-overlay.h`): a wire is at most this part as bright as what is
+//!   behind it (0.2; 0: the colour alone, which is no darker than a sky at dawn or by night).
 //! - `WINMAC_WIRE_OVERLAY_OPACITY`: how strongly the title's own opacity of a wire counts (4: a wire it
 //!   draws in a quarter of its pixels or more is drawn in full, one it fades out is not drawn; 0: not at all).
 //! - `WINMAC_WIRE_OVERLAY_STEADY=0`: draws the wires with the jitter in them and shifts the coverage by all of it.
+//! - `WINMAC_WIRE_OVERLAY_ONCE=1`: the title's own wires are left out of the G-buffer where the overlay draws them. Else
+//!   they stay under it as broken lines the upscaler cannot hold, and the wires get dark beads that flicker as the camera
+//!   moves, the more the smaller the render size. Fades at 250 metres instead of 140 then.
+//! - `WINMAC_WIRE_OVERLAY_SPREAD=1`: the 9 draws of a wire at 9 different heights and sides of the pixel instead of a 3x3
+//!   grid, whose 3 heights make a nearly level wire change its weight in steps of a third.
 //! - `WINMAC_WIRE_OVERLAY_JITTER=1|-1|0`: takes the upscaler's jitter out of the coverage (1), adds it
 //!   (-1) or leaves it (0).
 
@@ -58,6 +65,7 @@ struct Config {
     jitter: f32,
     opacity: f32,
     steady: bool,
+    once: bool,
     samples: Vec<(f32, f32)>,
 }
 
@@ -80,16 +88,18 @@ fn config() -> &'static Config {
             })
             .map_or([0.05; 3], |c| c.map(|x| x.max(0.0)));
         let n = std::env::var("WINMAC_WIRE_OVERLAY_SAMPLES").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(9);
+        let once = crate::switch::on("WINMAC_WIRE_OVERLAY_ONCE");
         let c = Config {
             on: crate::switch::on("WINMAC_WIRE_OVERLAY"),
             color,
             gain: env_f32("WINMAC_WIRE_OVERLAY_GAIN").map_or(0.85, |g| g.max(0.0)),
             bias: env_f32("WINMAC_WIRE_OVERLAY_BIAS").map_or(0.01, |b| b.clamp(0.0, 1.0)),
-            fade: env_f32("WINMAC_WIRE_OVERLAY_FADE").map_or(140.0, |f| f.max(0.0)),
+            fade: env_f32("WINMAC_WIRE_OVERLAY_FADE").map_or(if once { 250.0 } else { 140.0 }, |f| f.max(0.0)),
             jitter: env_f32("WINMAC_WIRE_OVERLAY_JITTER").map_or(1.0, |j| j.clamp(-1.0, 1.0)),
             opacity: env_f32("WINMAC_WIRE_OVERLAY_OPACITY").map_or(4.0, |o| o.max(0.0)),
             steady: std::env::var("WINMAC_WIRE_OVERLAY_STEADY").map_or(true, |v| v.trim() != "0"),
-            samples: sample_offsets(n),
+            once,
+            samples: if crate::switch::on("WINMAC_WIRE_OVERLAY_SPREAD") && n > 4 { spread_offsets() } else { sample_offsets(n) },
         };
         if c.on {
             tracing::info!(
@@ -101,6 +111,7 @@ fn config() -> &'static Config {
                 jitter = c.jitter,
                 opacity = c.opacity,
                 steady = c.steady,
+                once = c.once,
                 "WINMAC_WIRE_OVERLAY: wires drawn again at output resolution after the upscale"
             );
         }
@@ -119,6 +130,22 @@ fn sample_offsets(n: u32) -> Vec<(f32, f32)> {
     let step = 1.0 / grid as f32;
     let first = -0.5 + step / 2.0;
     (0..grid * grid).map(|i| (first + (i % grid) as f32 * step, first + (i / grid) as f32 * step)).collect()
+}
+
+/// `WINMAC_WIRE_OVERLAY_SPREAD`: 9 offsets of which no two share a row or a column of a 9x9 grid over the pixel.
+fn spread_offsets() -> Vec<(f32, f32)> {
+    [4u8, 8, 2, 6, 0, 5, 1, 7, 3].iter().enumerate().map(|(x, &y)| ((x as f32 - 4.0) / 9.0, (f32::from(y) - 4.0) / 9.0)).collect()
+}
+
+/// The frame of the last [`resolve`] that had something to draw over.
+static RESOLVED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// `WINMAC_WIRE_OVERLAY_ONCE`: whether a kept wire draw with these viewports needs no place in the scene: the overlay ran in
+/// one of the last frames and takes it (the main view's).
+pub(crate) fn alone(viewports: &[[f32; 6]]) -> bool {
+    config().once
+        && crate::frame::current().wrapping_sub(RESOLVED.load(Ordering::Relaxed)) <= 4
+        && lock(&LAST).is_some_and(|t| viewports.first().is_some_and(|v| scale(v, t.output).is_some()))
 }
 
 /// Whether `WINMAC_WIRE_OVERLAY` is on for this run.
@@ -342,6 +369,9 @@ pub(crate) fn submitted(cover: Cover) -> Option<Stream> {
 pub(crate) fn resolve(t: &Target) -> Option<Stream> {
     static N: AtomicU64 = AtomicU64::new(0);
     *lock(&LAST) = Some(*t);
+    if t.depth_resource_id != 0 && t.dst != 0 {
+        RESOLVED.store(crate::frame::current(), Ordering::Relaxed);
+    }
     let drawn = lock(&DRAWN).take()?;
     if drawn.size != t.output || t.input.contains(&0) || t.depth_resource_id == 0 || t.dst == 0 {
         return None;
@@ -391,6 +421,17 @@ pub(crate) fn resolve(t: &Target) -> Option<Stream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread_offsets_share_no_height_and_no_side() {
+        let o = spread_offsets();
+        assert_eq!(o.len(), 9);
+        for axis in [|p: &(f32, f32)| p.0, |p: &(f32, f32)| p.1] {
+            let mut v: Vec<i32> = o.iter().map(|p| (axis(p) * 9.0).round() as i32).collect();
+            v.sort_unstable();
+            assert_eq!(v, (-4..=4).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn only_the_main_views_wires_are_scaled_to_the_output() {
