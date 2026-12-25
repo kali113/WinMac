@@ -469,6 +469,7 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
         "WINMAC_METAL_MTL4_COMPILER",
         "WINMAC_METAL_IR_FLAGS",
         "WINMAC_METAL_BOUNDS",
+        "WINMAC_METAL_BOUNDS_FOR",
         "WINMAC_METAL_NATIVE_SAMPLES",
         "WINMAC_METAL_F16_RNE",
         "WINMAC_METAL_REQ_TPG",

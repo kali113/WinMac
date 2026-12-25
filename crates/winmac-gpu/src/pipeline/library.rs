@@ -630,6 +630,7 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_METAL_CONTENTION_RELIEF",
         "WINMAC_METAL_IR_FLAGS",
         "WINMAC_METAL_BOUNDS",
+        "WINMAC_METAL_BOUNDS_FOR",
         "WINMAC_METAL_NATIVE_SAMPLES",
         "WINMAC_METAL_ARCHIVE_WRITE",
         "WINMAC_SHADER_REPLACE",

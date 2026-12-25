@@ -4425,3 +4425,101 @@ fn the_dispatch_behind_a_drain_keeps_its_clamped_copy() {
         m.release(h);
     }
 }
+
+/// `WINMAC_METAL_BOUNDS_FOR`: one program made a pipeline twice, as the switch leaves it and with its bounds checks
+/// kept. 64 threads each read a record of 56 bytes through a view of 8 records with other data behind it. With the
+/// checks kept, the reads past the end give D3D12's 0; the two pipelines must not share an entry of the IR cache.
+#[test]
+fn a_program_with_kept_bounds_reads_zeros_past_a_views_end() {
+    use crate::descriptor::metal::Entry;
+    use winmac_shader::emit::root::{Visibility, with_root_signature};
+    use winmac_shader::emit::{self, Options};
+    use winmac_shader::native::{ComputeIo, StageIo};
+    use winmac_shader::{Container, HwStage, NativeProgram, ResourceType, RootParam, RootType, UsedResource};
+
+    let name = "a_program_with_kept_bounds_reads_zeros_past_a_views_end";
+    let Some(m) = bridge(name) else { return };
+    // Wave32, 64 threads: out[thread] = records[thread].first
+    let words: Vec<u32> = vec![
+        0xBE85_0380,              // s_mov_b32 s5, 0
+        0xF408_0402, 0xFA00_0000, // s_load_dwordx4 s[16:19], s[4:5], 0
+        0xF408_0502, 0xFA00_0020, // s_load_dwordx4 s[20:23], s[4:5], 0x20
+        0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
+        0xE030_2000, 0x8004_0100, // buffer_load_dword v1, v0, s[16:19], 0 idxen
+        0xBF8C_3F70,              // s_waitcnt vmcnt(0)
+        0xE070_2000, 0x8005_0100, // buffer_store_dword v1, v0, s[20:23], 0 idxen
+        0xBF81_0000,              // s_endpgm
+    ];
+    let mut empty = b"DXBC".to_vec();
+    empty.extend([0u8; 16]);
+    empty.extend([1u32, 32, 0].map(u32::to_le_bytes).concat());
+    let container_in = Container::parse(&empty).expect("an empty container");
+    let view = |kind, table_offset_dwords, stride| UsedResource {
+        kind, root: RootType::Table, table_offset_dwords, lower_bound: 0, stride, dwords: 4, user_data: 4, slot: 0,
+    };
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 0 }],
+        used: vec![view(ResourceType::Srv, 0, 56), view(ResourceType::Uav, 8, 4)],
+        io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [64, 1, 1] }),
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let ir = winmac_shader::ir::build(&native.code, false, 16).expect("ir");
+    let st = winmac_shader::structure::structure(&ir).expect("structure");
+    let res = winmac_shader::resource::track(&ir, &native.layout, HwStage::Cs, Some(&st)).expect("track");
+    let io = winmac_shader::io::raise(&ir, &native).expect("io");
+    let sh = emit::emit_with(&container_in, &native, &ir, &st, &io, &res, Options::default()).expect("emit");
+    let built = crate::pipeline::layout::layout(&[(&sh, Visibility::All)], true, true);
+    let container = with_root_signature(&sh.dxil, &built.root.serialize()).expect("root signature");
+
+    let (heap, data) = (Memory::new(0x1_0000), Memory::new(0x1_0000));
+    let (wh, wd) = (m.wrap(heap.at, heap.len).expect("wrap the heap"), m.wrap(data.at, data.len).expect("wrap the data"));
+    const OUT: usize = 0x8000;
+    let record = |i: usize| 1000 + i as u32;
+    // SAFETY: the heap's first two entries.
+    unsafe {
+        let entries = heap.at.cast::<Entry>();
+        entries.write(Entry { gpu: wd.gpu, view: 0, metadata: 8 * 56 });
+        entries.add(1).write(Entry { gpu: wd.gpu + OUT as u64, view: 0, metadata: 64 * 4 });
+    }
+    let run = |keep: bool| -> Option<Vec<u32>> {
+        let pipe = match m.compute_pipeline_with(&container, keep) {
+            Ok(p) => p,
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return None;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        };
+        let words = data.words();
+        for i in 0..64 {
+            words[i * 14] = record(i);
+            words[OUT / 4 + i] = u32::MAX;
+        }
+        let mut s = Stream::default();
+        s.dispatch(pipe.handle, pipe.threads, (wh.handle, 0), &[0u8; 64], [1, 1, 1]);
+        s.barrier();
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        let out = data.words()[OUT / 4..OUT / 4 + 64].to_vec();
+        m.release(pipe.handle);
+        Some(out)
+    };
+    let (Some(before), Some(kept), Some(after)) = (run(false), run(true), run(false)) else { return };
+    let inside: Vec<u32> = (0..8).map(record).collect();
+    let behind = |out: &[u32]| out[8..].iter().filter(|&&v| v != 0).count();
+    println!("{name}: reads past the end that gave other data: {} of 56, checks kept {}, again {}", behind(&before), behind(&kept), behind(&after));
+    for out in [&before, &kept, &after] {
+        assert_eq!(out[..8], inside, "the records inside the view");
+    }
+    assert_eq!(behind(&kept), 0, "a read past the view's end gave {:?}", &kept[8..]);
+    // The control: without the checks the same reads give what lies behind the view.
+    if std::env::var("WINMAC_METAL_BOUNDS").as_deref() == Ok("0") {
+        assert!(behind(&before) > 0 && behind(&after) > 0, "the reads were checked in a pipeline that did not ask for it");
+    }
+    assert_eq!(m.errors(), 0);
+    m.release(wh.handle);
+    m.release(wd.handle);
+}

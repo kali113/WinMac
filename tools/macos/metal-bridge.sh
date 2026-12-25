@@ -3225,6 +3225,7 @@ static void convert_leave(void) { if (convert_serial()) pthread_mutex_unlock(&co
 #define ONLY_CACHED (1ull << 32)
 #define WARM_IR_ONLY (1ull << 33)
 static _Thread_local int only_cached, not_cached;
+#include "kept-bounds.h"
 
 static int load_converter(char *err, size_t errlen)
 {
@@ -3299,7 +3300,7 @@ static uint64_t ir_compat_flags(void)
     // tenth percentile 13.0-13.6 to 14.1-14.7; no GPU errors in six runs. Apple 7 to 9 keep them.
     static int bounds = -1;
     if (bounds < 0) { const char *e = getenv("WINMAC_METAL_BOUNDS"); bounds = e ? strcmp(e, "0") != 0 : family < 1010; }
-    if (!bounds) flags &= ~(uint64_t)1;
+    if (!bounds && !keep_bounds) flags &= ~(uint64_t)1;
     // mac: WINMAC_NAN_BITS=1 leaves 0x200 (DisableNanInfOptimization) out, so the converter optimises as if no
     // value were a NaN or an infinity. The translation then makes its NaN tests on the bits
     // (winmac_shader::emit::Options::nan_bits), which that optimisation cannot fold. M5 Pro, hardware rays, full
@@ -3716,8 +3717,9 @@ static NTSTATUS make_pipeline(void *p)
     struct pipeline_args *a = p;
     only_cached = (a->kind & ONLY_CACHED) != 0;
     int warm_ir = (a->kind & WARM_IR_ONLY) != 0;
+    keep_bounds = (a->kind & KEEP_BOUNDS) != 0;
     not_cached = 0;
-    a->kind &= ~(ONLY_CACHED | WARM_IR_ONLY);
+    a->kind &= ~(ONLY_CACHED | WARM_IR_ONLY | KEEP_BOUNDS);
     if (a->kind != 0) {
         SAY(a->err, "pipeline kind %llu: use the graphics entry", a->kind);
         return 0;
@@ -3956,7 +3958,7 @@ static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
     only_cached = (a->kind & ONLY_CACHED) != 0;
-    not_cached = 0;
+    not_cached = keep_bounds = 0;
     int wire = (a->kind & WIRE_OVERLAY) != 0;
     a->kind &= ~(ONLY_CACHED | WIRE_OVERLAY);
     @autoreleasepool {

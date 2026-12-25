@@ -527,9 +527,10 @@ impl Metal {
     /// Stage-2 Metal IR pre-warming: converts a DXIL container carrying its
     /// per-stage root signature into the Metal `.ir` disk cache without
     /// creating a pipeline state object.
-    pub(crate) fn warm_shader_ir(&self, dxil: &[u8]) -> Result<(), String> {
+    /// `keep_bounds`: as [`Self::compute_pipeline_with`].
+    pub(crate) fn warm_shader_ir(&self, dxil: &[u8], keep_bounds: bool) -> Result<(), String> {
         let mut a = PipelineArgs {
-            kind: bridge::WARM_IR_ONLY,
+            kind: bridge::WARM_IR_ONLY | if keep_bounds { bridge::KEEP_BOUNDS } else { 0 },
             dxil: dxil.as_ptr() as u64,
             len: dxil.len() as u64,
             ok: 0,
@@ -601,8 +602,14 @@ impl Metal {
     /// A compute pipeline from a DXIL container that carries its root
     /// signature.
     pub(crate) fn compute_pipeline(&self, dxil: &[u8]) -> Result<ComputePipeline, String> {
+        self.compute_pipeline_with(dxil, false)
+    }
+
+    /// [`Self::compute_pipeline`]; with `keep_bounds` its reads past a view's end give 0 also where
+    /// `WINMAC_METAL_BOUNDS` leaves the converter's checks out.
+    pub(crate) fn compute_pipeline_with(&self, dxil: &[u8], keep_bounds: bool) -> Result<ComputePipeline, String> {
         let mut a = PipelineArgs {
-            kind: cached_kind(),
+            kind: cached_kind() | if keep_bounds { bridge::KEEP_BOUNDS } else { 0 },
             dxil: dxil.as_ptr() as u64,
             len: dxil.len() as u64,
             ok: 0,
