@@ -289,6 +289,8 @@ mod f64_tests;
 #[cfg(test)]
 mod fast_math_tests;
 #[cfg(test)]
+mod f16_const_tests;
+#[cfg(test)]
 mod f16_host_tests;
 #[cfg(test)]
 mod quad_swap_tests;
