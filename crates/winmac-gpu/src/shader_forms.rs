@@ -8,7 +8,7 @@
 //! A form never makes a program less exact than the run it is in ([`Switch::exact`]): switches whose two sides give the
 //! same results may go either way, and one that relaxes results may only be turned off, where the run has it on.
 //!
-//! The file has one program a line: its hash, as the log
+//! The file (`winmac tune-shaders` makes one) has one program a line: its hash, as the log
 //! gives it, what its translation was with and without the form when it was timed, and the form. A line counts only while
 //! both translations are still those: after a change of the translator that touches the program, the timing says nothing
 //! about the new code, and the program is translated as without the file.
