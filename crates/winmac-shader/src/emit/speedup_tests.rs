@@ -63,6 +63,7 @@ const SWITCHES: &[Switch] = &[
     ("texture width waterfall", |o| Options { texture_width_waterfall: true, ..o }),
     ("guarded texture waterfall", |o| Options { guarded_texture_waterfall: true, ..o }),
     ("LDS bounds elision", |o| Options { lds_bounds_elision: true, ..o }),
+    ("wave64 ballot reuse", |o| Options { wave64_ballot_reuse: true, ..o }),
 ];
 
 /// `options` with every switch of [`SWITCHES`] on.
@@ -436,4 +437,54 @@ fn a_tile_that_stays_inside_goes_without_its_bounds_checks() {
     past.words[15] = 0xD8D8_0400;
     let [_, (_, on)] = exact(&past, elide);
     assert!(on.shape().1 > both[1].1.shape().1, "the reads' checks stay");
+}
+
+/// A 64-thread wave64 group: the lanes below 40, as the comparison's mask and as that and EXEC, counted from each.
+const COUNTED_TWICE: &[u32] = &[
+    0xBE84_0300, // s_mov_b32 s4, s0
+    0xBE85_0380, // s_mov_b32 s5, 0
+    0xF408_0A02,
+    0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+    0x3406_0082, // v_lshlrev_b32 v3, 2, v0
+    0x7D88_00A8, // v_cmp_gt_u32 vcc, 40, v0
+    0x878A_7E6A, // s_and_b64 s[10:11], vcc, exec
+    0xBE8C_106A, // s_bcnt1_i32_b64 s12, vcc
+    0xBE8D_100A, // s_bcnt1_i32_b64 s13, s[10:11]
+    0x8F0D_880D, // s_lshl_b32 s13, s13, 8
+    0x810C_0D0C, // s_add_i32 s12, s12, s13
+    0x4A0A_000C, // v_add_nc_u32 v5, s12, v0
+    0xE070_1000,
+    0x800A_0503, // buffer_store_dword v5, v3, s[40:43], 0 offen
+    0xBF81_0000, // s_endpgm
+];
+
+#[test]
+fn a_condition_counted_twice_is_handed_over_once() {
+    let program = Program { words: COUNTED_TWICE.to_vec(), wave64: true, threads: [64, 1, 1], lds: 0 };
+    // And so three times in a loop, of the lanes below 40, 41 and 42.
+    let mut again = program.clone();
+    again.words.splice(5..12, [
+        0xBE86_0380, // s_mov_b32 s6, 0
+        0x7E0A_0280, // v_mov_b32 v5, 0
+        0x810E_A806, // [AGAIN] s_add_i32 s14, s6, 40
+        0x7D88_000E, // v_cmp_gt_u32 vcc, s14, v0
+        0x878A_7E6A, // s_and_b64 s[10:11], vcc, exec
+        0xBE8C_106A, // s_bcnt1_i32_b64 s12, vcc
+        0xBE8D_100A, // s_bcnt1_i32_b64 s13, s[10:11]
+        0x8F0D_880D, // s_lshl_b32 s13, s13, 8
+        0x810C_0D0C, // s_add_i32 s12, s12, s13
+        0x4A0A_0A0C, // v_add_nc_u32 v5, s12, v5
+        0x8106_8106, // s_add_i32 s6, s6, 1
+        0xBF04_8306, // s_cmp_lt_i32 s6, 3
+        0xBF85_FFF5, // s_cbranch_scc1 AGAIN
+    ]);
+    let calls = |m: &Kept| ["dx.op.waveActiveBallot", "dx.op.barrier"].map(|name| m.calls(name));
+    for (program, least) in [(program, 1), (again, 2)] {
+        for (off, on) in exact(&program, |o| Options { wave64_ballot_reuse: true, ..o }) {
+            assert_eq!([calls(&off)[0], calls(&on)[0]], [2, 1]);
+            // (In the loop the clean-up passes leave the second barrier of each hand-over out by themselves.)
+            assert_eq!(calls(&on)[1], least);
+            assert!(calls(&off)[1] >= 2);
+        }
+    }
 }

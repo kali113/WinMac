@@ -502,6 +502,20 @@ pub(crate) fn lds_bounds_elision() -> bool {
     })
 }
 
+/// Whether a wave64 program in halves hands the ballot of a condition across them once for all its reads in a block
+/// (`winmac_shader::emit::Options::wave64_ballot_reuse`): only with `WINMAC_WAVE64_BALLOT_REUSE=1`. The same results; it
+/// changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn wave64_ballot_reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_WAVE64_BALLOT_REUSE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_WAVE64_BALLOT_REUSE=1: one ballot for every read of a condition in a block");
+        }
+        on
+    })
+}
+
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`winmac_shader::emit::Options::halves_whole_wave`):

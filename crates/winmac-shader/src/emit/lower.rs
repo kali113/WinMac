@@ -2642,6 +2642,7 @@ impl<'a> Lower<'a> {
                 let bit = bit?;
                 let xy = match across {
                     Some(_) => self.ballot_across_halves(bit, at)?,
+                    None if exact => self.exact_ballot(at, bit),
                     None => {
                         let i32t = self.s.t.i32;
                         let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
@@ -2650,9 +2651,7 @@ impl<'a> Lower<'a> {
                             .op(at, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
                         self.s.flags |= flags::WAVE_OPS;
                         let low_word = self.s.m.extract(at, r, 0);
-                        if exact {
-                            self.exchanged_ballot(at, low_word)
-                        } else if single_half && !self.x.halves_local.reads {
+                        if single_half && !self.x.halves_local.reads {
                             (low_word, self.s.m.i32(0))
                         } else {
                             let high_word = self.s.m.extract(at, r, 1);

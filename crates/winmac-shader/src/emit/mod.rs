@@ -1044,6 +1044,9 @@ pub struct Options {
     /// thread's place in it and the counters of short loops, goes without its bounds check (`Module::prove_bounds`).
     /// The same results.
     pub lds_bounds_elision: bool,
+    /// Mac: a wave64 program in halves hands the ballot of a condition across them once for all its reads in a block
+    /// (`lower::exchange`). The same results.
+    pub wave64_ballot_reuse: bool,
     /// A traced ray must also have every component of its origin and
     /// direction finite and a direction that is not zero, or it is a miss
     /// (`lower::bvh`'s `ray_valid`; sahib453/WinMac#512). The console's walk of
@@ -1812,6 +1815,7 @@ fn emit_form_with(
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,
             uniform_first: options.uniform_first,
+            ballot_reuse: options.wave64_ballot_reuse,
             lds_bounds: options.lds_bounds_elision && native.stage == HwStage::Cs && !options.thread_counts,
             atomic_native: options.atomic_native,
             ray_strict: options.ray_strict,
