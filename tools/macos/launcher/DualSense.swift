@@ -109,12 +109,12 @@ struct PadPanel: View {
                 Text(status.detail).foregroundStyle(.secondary)
                 if settings.padValue("WINMAC_HOST_PADS") == "0" {
                     Label("Return to Controls and turn on Game controllers.", systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(warning)
                 } else if settings.padValue("WINMAC_DUALSENSE") == "1" && settings.padValue("WINMAC_DUALSENSE_FEEDBACK") == "0" {
                     Label("Turn on Native feedback under Advanced → Input and prompts.", systemImage: "info.circle")
                 }
                 if let problem = settings.padProblem {
-                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(warning)
                 }
             }.font(.callout).fixedSize(horizontal: false, vertical: true)
             group("Basic", settings.padBasics)

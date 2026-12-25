@@ -438,6 +438,13 @@ static BOOL fg_project_init(id<MTLDevice> d, id<MTLTexture> depth, id<MTLTexture
     return YES;
 }
 
+static BOOL fg_scene_enabled; // 10-bit projection is opt-in on Apple family 10.
+static BOOL fg_project_color_format(MTLPixelFormat fmt)
+{
+    return fmt == MTLPixelFormatRGBA8Unorm
+        || (fg_scene_enabled && (fmt == MTLPixelFormatRGB10A2Unorm || fmt == MTLPixelFormatBGR10A2Unorm));
+}
+
 static BOOL fg_project_match(id<MTLTexture> tex, MTLPixelFormat fmt, NSUInteger w, NSUInteger h, MTLTextureUsage usage)
 {
     return tex && tex.pixelFormat == fmt && tex.textureType == MTLTextureType2D && tex.sampleCount == 1 &&
@@ -453,7 +460,8 @@ static BOOL fg_project_encode(
     BOOL valid = fg_project_ready && !reset;
     fg_project_ready = NO;
     NSUInteger w = depth.width, h = depth.height, outW = dst.width, outH = dst.height;
-    MTLPixelFormat fmt = MTLPixelFormatRGBA8Unorm;
+    MTLPixelFormat fmt = dst ? dst.pixelFormat : MTLPixelFormatInvalid;
+    if (!fg_project_color_format(fmt)) return NO;
     MTLTextureUsage read = MTLTextureUsageShaderRead;
     if (!cb || !gate || !isfinite(fov) || fov < 5.0f || fov > 150.0f || !fg_project_size(w, h, outW, outH) ||
         !isfinite(sx) || !isfinite(sy) || fabsf(sx) > w || fabsf(sy) > h || !sx || !sy ||

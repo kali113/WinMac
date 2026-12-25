@@ -10,6 +10,7 @@
 //! fourth corner.
 
 use super::bitcode::{Attr, Bin, Term, V, pred};
+use super::container::SigElement;
 use super::shader::Shader;
 use crate::ShaderError;
 use crate::dxbc::{Container, FourCC};
@@ -162,7 +163,11 @@ pub enum Culled {
 /// themselves (volumes binned into a grid, one pixel a cell). Culling is done here, from the triangle's own
 /// facing (`ccw`: counter-clockwise triangles are the front ones), so it draws with culling off. Every
 /// output but the position keeps the first corner's value: they have to be flat ([`only_flat_inputs`]).
-pub fn conservative_gs(vs: &[u8], culled: Culled, ccw: bool) -> Result<Vec<u8>, ShaderError> {
+///
+/// `layers` (a power of two) spreads the triangles over so many layers of the target; 1 writes no layer. The pixel
+/// program is the same in each. A tile based chip hands out the target tile by tile, a tile to a core, and such a grid
+/// is a tile or two: in layers there are more of them, and the triangles of different layers run side by side.
+pub fn conservative_gs(vs: &[u8], culled: Culled, ccw: bool, layers: u32) -> Result<Vec<u8>, ShaderError> {
     let c = Container::parse(vs)?;
     let part = c
         .part(FourCC::OSG1)
@@ -177,7 +182,7 @@ pub fn conservative_gs(vs: &[u8], culled: Culled, ccw: bool) -> Result<Vec<u8>, 
         .position(|e| e.kind == 3 && e.cols == 4 && e.comp == 9)
         .ok_or(ShaderError::Malformed("a vertex shader without a whole position"))?;
     let mut s = Shader::new(false);
-    s.gs = Some(6);
+    s.gs = Some(4);
     let b = s.entry;
     let load = |s: &mut Shader, id: usize, float: bool, col: u8, k: u32| {
         let (ty, suffix) = if float { (s.t.f32, ".f32") } else { (s.t.i32, ".i32") };
@@ -265,24 +270,39 @@ pub fn conservative_gs(vs: &[u8], culled: Culled, ccw: bool) -> Result<Vec<u8>, 
         })
         .collect();
     let [x0, y0, x1, y1] = [low[0], low[1], high[0], high[1]];
-    for triangle in [[[x0, y0], [x1, y0], [x0, y1]], [[x0, y1], [x1, y0], [x1, y1]]] {
-        for at in triangle {
-            for (id, e) in elements.iter().enumerate() {
-                let suffix = if e.comp == 9 { ".f32" } else { ".i32" };
-                let here = [at[0], at[1], half, one];
-                for col in 0..e.cols {
-                    let v = if id == position { here[usize::from(col)] } else { flat[id][usize::from(col)] };
-                    let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(col), v];
-                    s.op(b, &format!("storeOutput{suffix}"), Attr::NoUnwind, s.t.void, 5, &args);
-                }
+    let inputs = elements.clone();
+    let layer = (layers > 1).then(|| {
+        let row = elements.iter().filter_map(|e| e.row).max().map_or(0, |r| r + 1);
+        elements.push(SigElement { name: "SV_RenderTargetArrayIndex".into(), index: 0, kind: 4, comp: 5, interp: 1, row: Some(row), col: 0, cols: 1, usage: 1, half: false });
+        // The faces of a box and the boxes one after another in different layers.
+        let mut n = s.op(b, "primitiveID.i32", Attr::ReadNone, s.t.i32, 108, &[]);
+        if let Some(id) = inputs.iter().position(|e| e.comp != 9) {
+            n = s.m.bin(b, Bin::Add, n, flat[id][0]);
+        }
+        let last = s.m.i32(layers - 1);
+        s.m.bin(b, Bin::And, n, last)
+    });
+    // A strip of two triangles.
+    for at in [[x0, y0], [x1, y0], [x0, y1], [x1, y1]] {
+        for (id, e) in elements.iter().enumerate() {
+            let suffix = if e.comp == 9 { ".f32" } else { ".i32" };
+            let here = [at[0], at[1], half, one];
+            for col in 0..e.cols {
+                let v = match layer {
+                    Some(layer) if id == inputs.len() => layer,
+                    _ if id == position => here[usize::from(col)],
+                    _ => flat[id][usize::from(col)],
+                };
+                let args = [s.m.i32(id as u32), s.m.i32(0), s.m.i8(col), v];
+                s.op(b, &format!("storeOutput{suffix}"), Attr::NoUnwind, s.t.void, 5, &args);
             }
-            let stream = [s.m.i8(0)];
-            s.op(b, "emitStream", Attr::NoUnwind, s.t.void, 97, &stream);
         }
         let stream = [s.m.i8(0)];
-        s.op(b, "cutStream", Attr::NoUnwind, s.t.void, 98, &stream);
+        s.op(b, "emitStream", Attr::NoUnwind, s.t.void, 97, &stream);
     }
-    s.inputs = elements.clone();
+    let stream = [s.m.i8(0)];
+    s.op(b, "cutStream", Attr::NoUnwind, s.t.void, 98, &stream);
+    s.inputs = inputs;
     s.outputs = elements;
     s.m.terminate(b, Term::Ret);
     Ok(s.finish())
@@ -383,14 +403,17 @@ mod conservative_tests {
         let vs = shader(false, Vec::new(), outputs());
         for culled in [Culled::None, Culled::Front, Culled::Back] {
             for ccw in [false, true] {
-                let gs = conservative_gs(&vs, culled, ccw).unwrap();
-                let c = Container::parse(&gs).unwrap();
-                let of = |part| super::super::signature(c.part(part).unwrap().data).unwrap().iter().map(|e| (e.kind, e.cols)).collect::<Vec<_>>();
-                assert_eq!(of(FourCC::OSG1), [(3, 4), (0, 1)]);
-                assert_eq!(of(FourCC::ISG1), of(FourCC::OSG1));
+                for layers in [1, 8] {
+                    let gs = conservative_gs(&vs, culled, ccw, layers).unwrap();
+                    let c = Container::parse(&gs).unwrap();
+                    let of = |part| super::super::signature(c.part(part).unwrap().data).unwrap().iter().map(|e| (e.kind, e.cols)).collect::<Vec<_>>();
+                    assert_eq!(of(FourCC::ISG1), [(3, 4), (0, 1)]);
+                    assert_eq!(of(FourCC::OSG1)[..2], of(FourCC::ISG1));
+                    assert_eq!(of(FourCC::OSG1)[2..], if layers > 1 { vec![(4, 1)] } else { vec![] }, "the layer comes last");
+                }
             }
         }
-        assert!(conservative_gs(&shader(false, Vec::new(), outputs().split_off(1)), Culled::None, false).is_err());
+        assert!(conservative_gs(&shader(false, Vec::new(), outputs().split_off(1)), Culled::None, false, 1).is_err());
     }
 }
 
