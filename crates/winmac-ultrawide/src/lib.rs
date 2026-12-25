@@ -7,6 +7,7 @@
 #![allow(unsafe_code, clippy::all)]
 mod options;
 mod patches;
+mod pools;
 mod sys;
 mod tiles;
 
