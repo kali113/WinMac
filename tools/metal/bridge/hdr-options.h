@@ -18,6 +18,7 @@ enum hdr_option_id {
     HDR_BLACK,       // the screen's darkest, in nits; 0: black is black
     HDR_SATURATION,  // in per cent; 100: as it is
     HDR_PRESET,      // 0 none, 1 xdr, 2 oled, 3 hdr400: what the others are where nothing else is asked
+    HDR_SPLIT,       // 1: the left half of the picture stays as the title made it
     HDR_OPTIONS
 };
 
@@ -32,6 +33,7 @@ static const struct { const char *name; float least, most, unset; } hdr_options[
     [HDR_BLACK] = { "WINMAC_HDR_BLACK", 0, 1, 0 },
     [HDR_SATURATION] = { "WINMAC_HDR_SATURATION", 0, 200, 100 },
     [HDR_PRESET] = { "WINMAC_HDR_PRESET", 0, 3, 0 },
+    [HDR_SPLIT] = { "WINMAC_HDR_SPLIT", 0, 1, 0 },
 };
 
 // The number `text` asks for option `o`. NAN: none, or not one.
@@ -101,6 +103,7 @@ struct hdr_picture {
     float gain;       // all light times this
     float black;      // the darkest the screen shows
     float saturation; // 1: as it is
+    float split;      // 1: the left half as it is
     float hud;        // the white of a HUD plane of its own, in place of WINMAC_HDR_PAPER_WHITE; 0: that
 };
 
@@ -122,7 +125,9 @@ static int hdr_picture_now(struct hdr_picture *h, float headroom, float white, f
     h->black = hdr_option(HDR_BLACK) / 10000.0f;
     h->saturation = hdr_option(HDR_SATURATION) / 100.0f;
     h->hud = hdr_option(HDR_HUD) / 10000.0f;
-    return hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0 || set > 0 || h->gain != 1 || h->black > 0 || h->saturation != 1;
+    h->split = hdr_option(HDR_SPLIT);
+    return hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0 || set > 0 || h->gain != 1 || h->black > 0 || h->saturation != 1
+        || (h->split > 0 && h->hud > 0);
 }
 
 // The headroom goes toward what the screen says over about a quarter of a second, so a change of the screen's brightness
