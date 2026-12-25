@@ -1244,8 +1244,12 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => v.parse().ok(),
     });
-    mask.map_or(all, |m: u32| m & all)
+    mask.map_or(all, |m: u32| m & (all | TABLE_READS))
 }
+
+/// The clean-up pass that is not among [`winmac_shader::emit::clean::ALL`] and runs only when named: one read for one
+/// place of the host's own tables wherever an earlier one reaches (`winmac-shader`'s `emit/bitcode/opt.rs`, `TABLES`).
+const TABLE_READS: u32 = 32;
 
 #[cfg(test)]
 mod shader_clean_tests {
@@ -1261,7 +1265,10 @@ mod shader_clean_tests {
         assert_eq!(shader_clean_passes(Some("1"), Some("lots")), all);
         assert_eq!(shader_clean_passes(Some("1"), Some("6")), 6);
         assert_eq!(shader_clean_passes(Some("1"), Some("0x1")), 1);
-        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all);
+        // Every pass there is, with the one that runs only when named.
+        assert_eq!(all & super::TABLE_READS, 0);
+        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all | super::TABLE_READS);
+        assert_eq!(shader_clean_passes(Some("1"), Some("63")), 63);
         assert_eq!(shader_clean_passes(Some("1"), Some("0")), 0);
     }
 }
