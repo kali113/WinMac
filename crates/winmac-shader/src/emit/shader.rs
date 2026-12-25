@@ -775,6 +775,7 @@ impl Shader {
         // what they left. Exact: the module computes the same values and
         // has the same effects for every input. Off by default.
         let passes = self.clean;
+        self.m.group = self.threads;
         self.m.one_wave = self.threads.is_some_and(|t| t.iter().product::<u32>() <= 64);
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))

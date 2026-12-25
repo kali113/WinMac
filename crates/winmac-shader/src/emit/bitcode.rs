@@ -297,6 +297,8 @@ pub(crate) struct Module {
     /// Optional LLVM 3.7 `FastMathMap` flags emitted on floating-point `Op::Bin`
     /// records (`0` = strict IEEE-754; `0x19` = `UnsafeAlgebra | NoSignedZeros | AllowReciprocal`).
     pub fast_math_flags: u64,
+    /// The thread group's size, of a program that has one: what its threads' ids stay below ([`opt::RANGE`]).
+    pub group: Option<[u32; 3]>,
     /// Handles of the host's own tables (the page table of title memory, the view-stride table): the host
     /// writes them between frames and no shader stores into what is loaded through these handles, so a load
     /// through one reads the same wherever it stands ([`opt::TABLES`]).
@@ -800,6 +802,19 @@ impl Module {
                     && matches!(self.insts[i as usize].op, Op::Bin(op, ..) if op == which)
             })
             .count()
+    }
+
+    /// The checks that a dword lies in group-shared memory of `dwords` (its place, a byte address shifted, is below that)
+    /// that [`Module::write`] writes.
+    #[cfg(test)]
+    pub fn written_checks(&self, dwords: u32) -> usize {
+        let plan = self.plan();
+        let check = |i: u32| {
+            matches!(self.insts[i as usize].op, Op::Cmp(pred::IULT, V::Inst(x), y)
+                if self.int_value(y) == Some(i64::from(dwords))
+                    && matches!(self.insts[x as usize].op, Op::Bin(Bin::LShr, ..)))
+        };
+        plan.layout.iter().flat_map(|&b| &self.blocks[b].body).filter(|&&i| plan.live[i as usize] && check(i)).count()
     }
 
     /// Argument `arg` (the opcode is argument 0) of each written call of
