@@ -16,10 +16,17 @@ CREATE TABLE IF NOT EXISTS configs (
   prefers    INTEGER NOT NULL DEFAULT 0,
   reports    INTEGER NOT NULL DEFAULT 0,
   hidden     INTEGER NOT NULL DEFAULT 0,
-  verified   INTEGER NOT NULL DEFAULT 0  -- tested by the maintainer
+  verified   INTEGER NOT NULL DEFAULT 0, -- tested by the maintainer
+  model      TEXT,              -- "MacBook Air"; NULL when not known (this and the next: migrations/0002-hardware.sql)
+  fanless    INTEGER,           -- 1 = no fan, 0 = has one, NULL = not known
+  gpu_cores  INTEGER,
+  app_version TEXT,             -- the WinMac version it was shared from
+  fps_source TEXT NOT NULL DEFAULT 'typed', -- 'typed' by the player, or 'measured'
+  result     TEXT               -- JSON of the benchmark behind a measured fps (migrations/0003-scenes.sql)
 );
 CREATE INDEX IF NOT EXISTS configs_preferred ON configs (hidden, prefers DESC, created_at DESC);
 CREATE INDEX IF NOT EXISTS configs_new ON configs (hidden, created_at DESC);
+CREATE INDEX IF NOT EXISTS configs_fps ON configs (hidden, fps DESC);
 CREATE INDEX IF NOT EXISTS configs_owner ON configs (owner, created_at);
 
 CREATE TABLE IF NOT EXISTS prefers (
@@ -38,4 +45,20 @@ CREATE TABLE IF NOT EXISTS reports (
   reason     TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
   PRIMARY KEY (config_id, owner)
+);
+
+-- Benchmark scenes (docs/scenes.md): signed files that describe a route. The newest version of each is offered.
+CREATE TABLE IF NOT EXISTS scenes (
+  id         TEXT NOT NULL,
+  version    INTEGER NOT NULL,
+  name       TEXT NOT NULL,
+  detail     TEXT NOT NULL DEFAULT '',
+  seconds    INTEGER NOT NULL,
+  clock      TEXT NOT NULL,
+  weather    TEXT NOT NULL,
+  scene      TEXT NOT NULL,   -- the signed file, byte for byte
+  signature  TEXT NOT NULL,   -- made by tools/community/sign-scene.sh; the app checks it
+  created_at INTEGER NOT NULL,
+  hidden     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (id, version)
 );

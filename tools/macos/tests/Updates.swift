@@ -27,5 +27,15 @@ struct UpdateTests {
         precondition(mirrored?.tag_name == "v0.1.10" && mirrored?.mirror == "https://mirror.invalid/WinMac.git")
         precondition(Release.newest(lsRemote: "", mirror: "x") == nil)
         precondition(update.mirror == nil)
+        // A Mac with the ready-built engine waits for the engine of the release, and never takes a mirror's.
+        precondition(update.fits(readyBuilt: false) && !update.fits(readyBuilt: true))
+        let engine = """
+        {"tag_name":"v1.2.3","draft":false,"prerelease":false,"assets":[{"name":"WinMac-engine-v1.2.3.tar.xz"},
+            {"name":"WinMac-engine-v1.2.3.tar.xz.sha256"}]}
+        """
+        var full = try JSONDecoder().decode(Release.self, from: Data(engine.utf8))
+        precondition(full.fits(readyBuilt: true))
+        full.mirror = "https://mirror.invalid/WinMac.git"
+        precondition(!full.fits(readyBuilt: true) && full.fits(readyBuilt: false))
     }
 }

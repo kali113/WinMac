@@ -3,7 +3,7 @@
 //
 // The layer takes BT.2020 in PQ (`MTLPixelFormatBGR10A2Unorm`, `kCGColorSpaceITUR_2100_PQ`,
 // `wantsExtendedDynamicRangeContent`), which is what the title writes into its HDR10 scene plane, so that plane is
-// shown as it is. SDR pictures (the title's UI plane, an SDR scene, the FPS counter, panels) go through
+// shown with its colours as they are, only brought to the layer's white (HDR_LAYER_WHITE). SDR pictures (the title's UI plane, an SDR scene, the FPS counter, panels) go through
 // `out_colour()`: sRGB to linear, BT.709 to BT.2020 primaries, then PQ with diffuse white at `hdr_paper_white()`
 // nits. Decided once, so the title (`XDisplayTryEnableHdrMode`, through `hdr_display`) and the layer always agree.
 // Without the switch none of this runs: the layer, its format and the present shaders are as before.
@@ -11,6 +11,10 @@
 
 // The nits SDR white is mapped to in PQ: BT.2408's reference white.
 #define HDR_REFERENCE_WHITE 203.0
+// The nits a layer in kCGColorSpaceITUR_2100_PQ shows as bright as SDR white (CoreGraphics takes 203, the layer does
+// not: 50 nits came out at half of SDR white beside it, macOS 27.0.1). Everything written to the layer is brought from
+// the reference white to this one, or the whole picture is twice as bright as it should be.
+#define HDR_LAYER_WHITE 100.0
 
 // `WINMAC_HDR_PAPER_WHITE`: diffuse white of SDR pictures, 80 to 500 nits, 203 unless set.
 static float hdr_paper_white(void)
@@ -49,10 +53,11 @@ static double hdr_headroom(void)
             else look();
             hdr_now = now;
             hdr_most = most;
-            // The headroom now is often 1.0 until an EDR layer is on screen, while the most is over the screen's
-            // lowest SDR brightness (16x on an XDR screen: 1600 nits at 100-nit white, not 16 x 203). So the
-            // headroom now counts up to 1600 nits, and before EDR the most counts up to 1000 nits.
-            if (most > 1.0) found = now > 1.0 ? fmin(now, 1600.0 / HDR_REFERENCE_WHITE) : fmin(most, 1000.0 / HDR_REFERENCE_WHITE);
+            // The headroom now is 1.0 until an EDR layer is on screen, or a little more when macOS has just begun to
+            // raise it (1.2 of 16 seen on an XDR screen: the title was told 244 nits and had no highlights). The most is
+            // over the screen's lowest SDR brightness (16x: 1600 nits at 100-nit white, not 16 x 203). So the most counts
+            // up to 1000 nits, and the headroom now only when it is more than that, up to 1600.
+            if (most > 1.0) found = fmax(fmin(now, 1600.0 / HDR_REFERENCE_WHITE), fmin(most, 1000.0 / HDR_REFERENCE_WHITE));
             if (found > 0.0)
                 fprintf(stderr, "winmac_metal: WINMAC_HDR: HDR10 output on: screen headroom %.2fx now, %.2fx at most; "
                                 "reporting %.0f nits, paper white %.0f nits\n",
@@ -91,26 +96,33 @@ static void hdr_tag_layer(CAMetalLayer *l)
 }
 
 // Put before PRESENT_SOURCE for HDR10 output. HDR_OUT 1: `out_colour()` makes an SDR colour BT.2020 PQ with
-// diffuse white at PAPER_WHITE nits; HDR_OUT 0: it leaves the colour as it is (the title's PQ plane). Without this
+// diffuse white at PAPER_WHITE nits; HDR_OUT 0: it takes the title's PQ plane; both by LAYER_SCALE. Without this
 // prefix (SDR output) PRESENT_SOURCE defines `out_colour(c)` as `(c)`.
 static NSString *const OUT_COLOUR_SOURCE = @
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "#define WINMAC_OUT_COLOUR 1\n"
-    "#if HDR_OUT\n"
     "static float3 hdr_pow(float3 v, float e) {\n"
     "    return select(float3(0.0), pow(max(v, float3(1e-7)), e), v > float3(0.0));\n"
     "}\n"
+    // `y`: light, 1.0 at 10000 nits.
+    "static float3 hdr_pq(float3 y) {\n"
+    "    float3 p = hdr_pow(y * LAYER_SCALE, 0.1593017578125);\n"
+    "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
+    "}\n"
+    "#if HDR_OUT\n"
     "static float3 out_colour(float3 c) {\n"
     "    float3 l = hdr_pow(saturate(c), 2.2);\n"
     "    float3 w = float3(dot(l, float3(0.6274039, 0.3292830, 0.0433131)),\n"
     "                      dot(l, float3(0.0690973, 0.9195404, 0.0113623)),\n"
     "                      dot(l, float3(0.0163914, 0.0880133, 0.8955953)));\n"
-    "    float3 p = hdr_pow(w * (PAPER_WHITE / 10000.0), 0.1593017578125);\n"
-    "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
+    "    return hdr_pq(w * (PAPER_WHITE / 10000.0));\n"
     "}\n"
     "#else\n"
-    "static float3 out_colour(float3 c) { return c; }\n"
+    "static float3 out_colour(float3 c) {\n"
+    "    float3 p = pow(saturate(c), 1.0 / 78.84375);\n"
+    "    return hdr_pq(hdr_pow(max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125));\n"
+    "}\n"
     "#endif\n";
 
 // A present library for HDR10 output, `convert` choosing HDR_OUT.
@@ -120,6 +132,7 @@ static id<MTLLibrary> hdr_library(NSString *present_source, int convert, NSError
     o.preprocessorMacros = @{
         @"HDR_OUT" : @(convert ? 1 : 0),
         @"PAPER_WHITE" : [NSString stringWithFormat:@"%.1ff", hdr_paper_white()],
+        @"LAYER_SCALE" : [NSString stringWithFormat:@"%.6ff", HDR_LAYER_WHITE / HDR_REFERENCE_WHITE],
     };
     return [device newLibraryWithSource:[OUT_COLOUR_SOURCE stringByAppendingString:present_source] options:o error:e];
 }

@@ -18,6 +18,7 @@
 | **[Tuning guide](docs/tuning.md)** | Every setting worth changing before and during play: the F10 menu, `settings.ini`, rays, memory presets, the frame-rate counter |
 | **[Mac reference](docs/macos.md)** | Controls, game controllers, Wine patches, Metal and Rosetta problems and the switches that fix them |
 | **[Native ARM64 (optional)](docs/macos-arm64.md)** | Guided setup (`tools/macos/setup-arm64.sh`) for running natively on ARM64 Wine 12 + ARM64EC (CrossArchitecture.framework or FEX) on macOS 27+ |
+| **[Benchmark scenes](docs/scenes.md)** | What a benchmark scene is, how to run one, and how WinMac checks it |
 | **[Architecture](docs/architecture.md)** | How the loader, runtime, GPU layer and shader translator fit together |
 | **[Asset policy](docs/asset-policy.md)** | What may and may not be committed |
 | **[Developing](DEVELOPING.md) / [Contributing](CONTRIBUTING.md)** | Building, tests, the rules for a change |
@@ -27,10 +28,11 @@
 ## Requirements
 
 - Apple Silicon Mac (M1 or newer), macOS 15 or newer. Measured mostly on a Mac mini M5 Pro with 24 GB.
-- Rosetta 2 (`softwareupdate --install-rosetta`), the Xcode command line tools and [Homebrew](https://brew.sh).
-- About 15 GB of free disk space. The first `./setup.sh` run takes about an hour.
+- Rosetta 2 (`softwareupdate --install-rosetta`).
+- For the ready-built engine that WinMac.app installs: 4 GB of free disk space.
+- To build it yourself instead: the Xcode command line tools, [Homebrew](https://brew.sh) and about 15 GB. The first `./setup.sh` run takes about an hour.
 - Apple's **Game Porting Toolkit 4.0 beta 3 or newer** (the `.dmg`, left unopened in `~/Downloads`).
-- An `x86_64-w64-mingw32` C compiler for the Windows side of the Metal bridge (`brew install mingw-w64`, or llvm-mingw).
+- When you build it yourself: an `x86_64-w64-mingw32` C compiler for the Windows side of the Metal bridge (`brew install mingw-w64`, or llvm-mingw).
 - Your own copy of the title, in its original folder layout.
 
 ## Start with the macOS launcher
@@ -41,13 +43,20 @@ If your download includes **WinMac.app**, extract the whole folder to a writable
 
 WinMac checks GitHub for a newer stable release when it opens. If GitHub doesn’t answer, it checks the Radicle mirror and installs only a release signed by the maintainer, after building the launcher on your Mac (a few minutes). Choose **Update & Restart** to download and verify the release, update the launcher and sources, and rebuild the Metal bridge if installed. Finish setup or stop the game first. **Later** dismisses the offer. To retry, use **WinMac → Check for Updates…**. If the shader translator changed, expect another shader warm-up on the next game start.
 
-Updates keep your settings, Wine prefix, saves and logs. Saves, F10 settings and controls are in one **saves folder** outside every Wine prefix (`~/Library/Application Support/WinMac/Saves`), shared by Rosetta 2 and Native ARM64 Wine. **System → Saves** shows it and moves it to another folder; the first start brings in the saves already in your Wine prefixes and leaves those copies in place. When two copies differ, the newest saves are used and the other copy is kept in the folder's `Backups`. To keep saves inside the Wine prefix instead, set `WINMAC_SAVES_FOLDER=0`. ZIP installations keep replaced files in a hidden `.winmac-backup-*` folder. Git checkouts update only when tracked files are clean and the current branch can fast-forward to the release tag.
+Updates keep your settings, Wine prefix, saves and logs. Saves, F10 settings and controls are in one **saves folder** outside every Wine prefix (`~/Library/Application Support/WinMac/Saves`), shared by Rosetta 2 and Native ARM64 Wine. **Setup → Saves** shows it and moves it to another folder; the first start brings in the saves already in your Wine prefixes and leaves those copies in place. When two copies differ, the newest saves are used and the other copy is kept in the folder's `Backups`. To keep saves inside the Wine prefix instead, set `WINMAC_SAVES_FOLDER=0`. ZIP installations keep replaced files in a hidden `.winmac-backup-*` folder. Git checkouts update only when tracked files are clean and the current branch can fast-forward to the release tag.
 
 **If macOS cannot verify the developer**, open WinMac.app once and dismiss the warning. This preview is not notarized. Only proceed if you trust the source and are confident the files are intact. Go to **Apple menu → System Settings → Privacy & Security → Security**, find WinMac and click **Open Anyway**. Authenticate if asked and confirm **Open**. This creates an exception for WinMac. If macOS reports malware or damage, stop. See [Apple’s guidance](https://support.apple.com/en-us/102445) and [START HERE.txt](START%20HERE.txt).
 
-WinMac.app always uses native Metal. Apple’s Game Porting Toolkit supplies required shader tools. On a fresh installation the **System** page guides you through Rosetta, Xcode Command Line Tools and Homebrew. Download the **Game Porting Toolkit** disk image yourself from Apple and select it with **Choose .dmg**. Click **Run setup** to review the installation before approving it. Keep the launcher open and follow progress under **Session**. Setup saves a log in `bench-logs/`. If a step fails, fix the problem and run setup again from **System**.
+WinMac.app always uses native Metal. On a fresh installation the **Setup** page leads you through four steps:
 
-Once setup finishes, choose your own game’s `.exe` under **Play**. Start with Series S. Series X is untested. On native Metal, press **F10** or **fn + F10** in game for quick settings. Read step 5 below before the first launch.
+1. **Check this Mac**: chip, memory, free space and Rosetta 2.
+2. **Get Apple’s Game Porting Toolkit**: only Apple may hand it out, so you download the `.dmg` yourself with a free Apple Account and leave it in Downloads. WinMac finds it there.
+3. **Install the engine**: Wine, WinMac and the Metal bridges come ready-built from the release of the same version. It takes a few minutes and 4 GB, and needs no Homebrew or Xcode tools. **Build it from source instead** runs `setup.sh`, which takes about an hour and 15 GB.
+4. **Choose your game**: pick or drop the folder that holds your own copy. WinMac finds the right `.exe` in it.
+
+Setup saves a log in `bench-logs/`, and a step that stops can be started again. FSR 4 and Native ARM64 Wine are optional parts on the same page; both are compiled on your Mac, so they need Apple’s developer tools. An update of the app offers its own ready-built engine again; an engine built from source is rebuilt as before.
+
+Once setup finishes, open **Play** and choose how the game should run. One of the four goals is recommended for your Mac. On native Metal, press **F10** or **fn + F10** in game for quick settings. Read step 5 below before the first launch.
 
 ## Quick start
 
@@ -56,9 +65,9 @@ Once setup finishes, choose your own game’s `.exe` under **Play**. Start with 
    ```bash
    ./setup.sh
    ```
-3. **Open WinMac.app** in the WinMac folder. Choose your own game’s `.exe` outside the repository, review the launch options and click **Play game**. If the executable is in a subfolder, select the main game folder under **System**. Skip to step 5 for the first start.
+3. **Open WinMac.app** in the WinMac folder. Choose your own game’s `.exe` outside the repository, review the launch options and click **Play game**. If the executable is in a subfolder, select the main game folder under **Setup**. Skip to step 5 for the first start.
 
-   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **Advanced** lists extra switches from the scripts and guides. **Session** shows recent output and a copyable command. Turn on logging under **Play** to keep the full log in `bench-logs/`.
+   Already set up? Double-click **Build Launcher.command** in Finder to build or update the app by itself. Keep the app beside `setup.sh`. You can drag it to the Dock. It saves your choices locally, passes the game folder directly to Wine and leaves `winmac.toml` alone. **Default** follows the launch scripts and game settings. **All switches** explains every switch of the scripts and guides. **Log** shows recent output and a copyable command. Turn on the log under **Settings → While you play** to keep the full log in `bench-logs/`.
 
    **For command-line play**, setup makes `winmac.toml` from `winmac.example.toml`: set `game_dir` in it to your game folder (outside this repository). `tools/macos/winmac.sh config` shows what was read.
    The patches WinMac places in the title's code (the streaming pager, mip streaming, the recording threads, the lookup guard and others) take their offsets from tables built in for the supported build; every patch compares the bytes it replaces first, so another build is left as it is. A **title profile** (a TOML file of those offsets, `crates/winmac-core/src/profile.rs`) takes their place where it has a section, You need none to play. Name one with `title_profile` in `winmac.toml` (or `WINMAC_TITLE_PROFILE`), or put it in `<data_dir>/profiles/`; the start-up line `title profile` says whether it was found and matches your executable, and each patch's line says `from the profile` or `built in`.
@@ -117,8 +126,8 @@ Everything below has a working default; change it only if your Mac or your taste
 |---|---|---|
 | **Settings menu over the game** | **F10** (fn+F10 on a Mac keyboard), or a pad's **View + Menu** together | on (`WINMAC_SETTINGS_MENU=0` turns it off) |
 | **Ray-traced lighting** | `RAYS=compute` before the launcher: the title's own ray programs, eight built-in compute helpers. See [Lighting modes](#lighting-modes) for every mode, its command and which to choose | off: the stand-in lighting |
-| **Aspect ratio** (native Metal) | **Graphics → Aspect ratio** in WinMac.app. Select **Stretch to fill** or set `WINMAC_METAL_ASPECT_16_9=0` to use the whole screen. | Fit 16:9 with black bars where needed |
-| **Render quality** | **Graphics → Render quality** or `WINMAC_UPSCALER_MODE=quality` for the game’s original render size | Balanced (58%) |
+| **Aspect ratio** (native Metal) | **Settings → Aspect ratio** in WinMac.app. Select **Stretch to fill** or set `WINMAC_METAL_ASPECT_16_9=0` to use the whole screen. | Fit 16:9 with black bars where needed |
+| **Render quality** | **Settings → Render quality** or `WINMAC_UPSCALER_MODE=quality` for the game’s original render size | Balanced (58%) |
 | **Output size** | `WINMAC_OUTPUT=1280x720` (or `1664x936`) | the title's own, 1920x1080 |
 | **Frame generation** | F10 > Frame generation (MetalFX, macOS 26 or newer), or `WINMAC_METALFX_FG=0` | on |
 | **Mouse look** | Click the window to capture the mouse; **F6** or **Option+Esc** releases it. F10 > Mouse look speed | on |
@@ -181,7 +190,7 @@ RAYS=compute WINMAC_GAME_EXE="/path/to/<title executable>.exe" tools/macos/play-
 
 **Default resolution.** Series S outputs 1920×1080. On the supported build, the Mac launchers default to [Balanced (58%)](docs/tuning.md#balanced-rendering) in every lighting mode. At 1080p, MetalFX temporal scales 1120×624 up to the output size. Choose Quality for 1280×720 internal rendering. Other executable builds keep their original render size.
 
-**FSR 4 (optional).** In WinMac.app, **System → FSR 4 upscaler → Install FSR 4** sets up AMD's FSR 4 upscaler through a community Metal port (about a minute, a 31 MB download); **Skip for now** puts it off, and the same panel installs it later. From a terminal, `sh tools/macos/fsr4/install.sh` does the same. It keeps thin things such as overhead wires whole while the camera moves, where MetalFX temporal breaks them into dashes. Once installed, WinMac.app uses FSR 4 Lite by default on every Apple Silicon Mac (**Graphics → Upscaler** lists the other FSR 4 models, two of them on the port's cheaper, lossy reduced grid, and MetalFX). M1 to M4 run slower kernels, so it costs more GPU time there than on M5: choose MetalFX temporal on that menu if the frame rate matters more. If FSR 4 cannot start, MetalFX temporal upscales. On the command line `WINMAC_FSR4=1` in front of a launcher turns it on. It works with frame generation and needs 1920×1080 output. See [tools/macos/fsr4/README.md](tools/macos/fsr4/README.md).
+**FSR 4 (optional).** In WinMac.app, **Setup → FSR 4 upscaler → Install FSR 4** sets up AMD's FSR 4 upscaler through a community Metal port (about a minute, a 31 MB download); **Skip for now** puts it off, and the same panel installs it later. From a terminal, `sh tools/macos/fsr4/install.sh` does the same. It keeps thin things such as overhead wires whole while the camera moves, where MetalFX temporal breaks them into dashes. Once installed, WinMac.app uses FSR 4 Lite by default on every Apple Silicon Mac (**Settings → Upscaler** lists the other FSR 4 models, two of them on the port's cheaper, lossy reduced grid, and MetalFX). M1 to M4 run slower kernels, so it costs more GPU time there than on M5: choose MetalFX temporal on that menu if the frame rate matters more. If FSR 4 cannot start, MetalFX temporal upscales. On the command line `WINMAC_FSR4=1` in front of a launcher turns it on. It works with frame generation and needs 1920×1080 output. See [tools/macos/fsr4/README.md](tools/macos/fsr4/README.md).
 
 `WINMAC_OUTPUT=<width>x<height>` sets another output size, one of the title's display modes (1280x720, 1664x936 or 1920x1080 on the Series S profile, or the 16:10 sizes [below](#a-macbook-screen-with-no-black-bars-and-series-x-defaults-v014)), and the render size follows it (736×416 at 1280×720 with Balanced). It changes the title's code at load, at places built in for the supported build or named by a title profile's `[resolution]` ([docs/tuning.md](docs/tuning.md#output-size-winmac_output)); every place is compared first, so another build keeps its own size (`resolution not applied`). The first starts at a new size translate shaders again (here about 4,200 programs over two starts; the first of them stopped by itself once, the title's own hang check, so start it again).
 
@@ -195,7 +204,7 @@ Frame generation is the F10 menu's row (MetalFX, macOS 26 or newer); with that r
 
 ### Which to choose
 
-On **Play → Lighting**, choose **No rays** for the highest expected frame rate at a given resolution. **Hardware rays** is the recommended speed option for ray tracing on supported GPUs. The launcher sets `RAYS=1 RAYS_PLUS=1` and uses the local replacement pack, ignoring conflicting shader list, folder and tracing overrides for this mode. **Compute rays** is the slower fallback without hardware ray queries. **Hybrid** is experimental. **Automatic** follows the launch scripts, normally fill lighting. Actual speeds vary by Mac and scene. The table below has no matched hardware measurement.
+On **Settings → Lighting**, choose **No rays** for the highest expected frame rate at a given resolution. **Hardware rays** is the recommended speed option for ray tracing on supported GPUs. The launcher sets `RAYS=1 RAYS_PLUS=1` and uses the local replacement pack, ignoring conflicting shader list, folder and tracing overrides for this mode. **Compute rays** is the slower fallback without hardware ray queries. **Hybrid** is experimental. **Automatic** follows the launch scripts, normally fill lighting. Actual speeds vary by Mac and scene. The table below has no matched hardware measurement.
 
 | You want | Use | Output (rendered) | Measured |
 |---|---|---|---|
@@ -215,6 +224,10 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 
 **If an AI agent is setting WinMac up for you:** it must read this section, find your chip, and tell you which entries apply to your Mac before the first start.
 
+### HUD flicker with HDR10 and frame generation
+
+**Applies to: Apple family 10 (M5), measured on M5 Pro only.** On the Metal 4 presenter the last HDR10 draw can already contain the HUD. When it moves with the background in generated frames, the HUD flickers. Fixed by default since 26 Dec 2026 (`WINMAC_METALFX_FG_SCENE`, on with HDR). It separates the scene before the HUD blend and checks fast road edges, shadows and windshield reflections against both rendered pictures. It needs extra GPU work and a coverage texture. `WINMAC_METALFX_FG_SCENE=0` goes back. See [tuning](docs/tuning.md#hdr10-with-a-separate-hud).
+
 ### Coloured speckles on water, and fringes on edges in dark scenes
 
 **Applies to:** seen on Apple family 10 (M5 Air, M5 Pro, M5 Max, with temporal upscaling) and on an M6; other families are not measured.
@@ -222,19 +235,19 @@ Each entry says which Macs it applies to, by chip and Apple GPU family: M1 is fa
 Two different things look alike here:
 
 - **Specks, black blocks or holes on water**, next to anything standing in front of it (a shoreline, a pole, a figure), by day or night. Fixed by default since 21 Dec 2026 (`WINMAC_WATER_FIX`, #469). `WINMAC_WATER_FIX=0` brings the old picture back, for comparing.
-- **Green or magenta fringes on object edges in dark scenes** that move with the camera (#356). Set `WINMAC_METALFX_TEMPORAL_CLAMP=1` (**WinMac.app:** under **Advanced**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default. Testers report it removes the fringes with MetalFX temporal; with FSR 4 it is not confirmed yet.
+- **Green or magenta fringes on object edges in dark scenes** that move with the camera (#356). Set `WINMAC_METALFX_TEMPORAL_CLAMP=1` (**WinMac.app:** under **All switches**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default. Testers report it removes the fringes with MetalFX temporal; with FSR 4 it is not confirmed yet.
 
 ### White haze from the top of the picture in indoor cutscenes (v0.1.15 and older)
 
 **Applies to:** every Apple family, wherever the game puts black bars above and below the picture: in cutscenes, and when its own camera takes over after you stand still for a minute. The fix was checked on Apple families 9 (M4 Pro) and 10 (M5 Pro) only.
 
-A soft white light came down from under the top bar, mostly on the right, and covered faces and walls (#385, #481). WinMac kept the black bars from writing their depth, so the fog behind them was worked out as open sky. The bars write it again by default. On an older version set `WINMAC_NO_DEPTH_WRITE=0` (**WinMac.app:** under **Advanced**, type the name as a custom switch; **command line:** in front of the launcher).
+A soft white light came down from under the top bar, mostly on the right, and covered faces and walls (#385, #481). WinMac kept the black bars from writing their depth, so the fog behind them was worked out as open sky. The bars write it again by default. On an older version set `WINMAC_NO_DEPTH_WRITE=0` (**WinMac.app:** under **All switches**, type the name as a custom switch; **command line:** in front of the launcher).
 
 ### Black squares at lamps by night, and small lamps that give no light
 
 **Applies to:** every Apple family, as none has conservative rasterization. Played on Apple family 10 (M5 Pro) only.
 
-Lamps lose their light in whole squares of the picture, which come and go as you move past, mostly at the foot of buildings; small and distant lamps may stay dark. Set `WINMAC_CONSERVATIVE_GRID=1` (**WinMac.app:** under **Advanced**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default and cost about 1 fps on one drive by day (35.1 to 34.0, one start each).
+Lamps lose their light in whole squares of the picture, which come and go as you move past, mostly at the foot of buildings; small and distant lamps may stay dark. Set `WINMAC_CONSERVATIVE_GRID=1` (**WinMac.app:** under **All switches**, type the name as a custom switch; **command line:** in front of the launcher). It is off by default and cost about 1 fps on one drive by day (35.1 to 34.0, one start each).
 
 ### Faster defaults from 20 Dec 2026: what to switch off if something breaks
 
@@ -242,14 +255,14 @@ Lamps lose their light in whole squares of the picture, which come and go as you
 
 `main` turns on the faster shader translation, the Metal 4 command queue and pipeline compiler, and the barrier changes of #381 on every Mac (about 4 fps more on an M5 Pro at 1080p). The first start after updating prepares every shader again, which takes several minutes.
 
-If you see new GPU errors, crashes at start, flickering or wrong colours, add these switches one group at a time (**WinMac.app:** under **Advanced**; **command line:** in front of the launcher) and tell us which group fixed it:
+If you see new GPU errors, crashes at start, flickering or wrong colours, add these switches one group at a time (**WinMac.app:** under **All switches**; **command line:** in front of the launcher) and tell us which group fixed it:
 
 - Freezes of about 4 seconds with FSR 4 (#452): from v0.1.14 FSR 4 is encoded in line on the Metal 4 command queue, which removes the hand-off that stalled (measured on Apple family 10, M5 Pro: 40,499 frames without one; not yet confirmed on the 16 GB Mac it was reported on). If freezes come back, set `WINMAC_METAL4_CMD=0`. On v0.1.13 set `WINMAC_METAL4_CMD=0`, or choose MetalFX temporal.
 - Far trees and buildings blinking for a frame, which came back with these defaults (v0.1.13): fixed in v0.1.14, where indirect compute dispatches go through the clamp again (seen and checked on Apple family 10, M5 Pro, only). On v0.1.13 set `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`. The **M4 Max Series X RT** preset still sets it to 1.
 - Black or flickering surfaces after a cutscene or a new area (from 21 Dec 2026 render targets the title gave up are released, so memory no longer climbs across scenes; played on Apple family 10, M5 Pro, only): `WINMAC_METAL_TARGET_EVICT_ANY=0`.
 - Dark specks around tyres, under the bumper or where things touch the ground, with `RAYS=1`: set `WINMAC_CONES_SMOOTH=1`. Applies to: Apple family 10 (M5), measured on an M5 Pro only; untested on other chips.
 - Dark lines or black blocks around overhead wires, or wires drawn in front of things that should hide them (from 21 Dec 2026 power lines are drawn again at full resolution after the upscale, so they are no longer thin and broken; played on Apple family 10, M5 Pro, only): `WINMAC_WIRE_OVERLAY=0`.
-- HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Graphics → HDR (HDR10)**, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. If the picture stops at the start screen (seen once in two launches), or looks too dark or bright, turn it off, or try `WINMAC_HDR_PAPER_WHITE=150` or `300`.
+- HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Settings → HDR (HDR10)**, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. If the picture stops at the start screen (seen once in two launches), or looks too dark or bright, turn it off, or try `WINMAC_HDR_PAPER_WHITE=150` or `300`.
 - **macOS 26 only:** the game ends at the start with `0xc0000094` in the log (#484, #516). The Metal 4 pipeline compiler is off by default there now; on v0.1.12 to v0.1.15 set `WINMAC_METAL_MTL4_COMPILER=0`. If it still ends, also try `WINMAC_METALFX_FG=0`. Reported on Apple family 9 (M3 Max, M4) and confirmed by one M4 user; not reproduced on macOS 27.
 - **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: `WINMAC_WAIT_FOR_CULL=1`.
 - **After updating to v0.1.16**, "Prepare all pipelines" fails with `the library has ABI 38 and the caller 41`, or the game starts at a few fps with scrambled or missing parts while it makes thousands of pipelines (every Apple family, #664): quit the game, run `rm -f target/metal*/arm64-unix/winmac_metal.dylib` and then `./setup.sh` in the WinMac folder, and prepare all pipelines again. Later versions repair it by themselves.
@@ -265,7 +278,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 
 - **16:10 output.** In **WinMac.app** choose **Output size → 1728 × 1080** (or `WINMAC_OUTPUT=1728x1080`): the picture fills a MacBook screen, with FSR 4 or MetalFX and frame generation as at 1920 × 1080. **2304 × 1440** gives a sharper picture on both console profiles; on Series S set **Render quality** to **44%** with it, which renders about as much as 1728 × 1080 does at Balanced. Loading-screen art is cut a little at the sides at these sizes. `WINMAC_UPSCALER=own` gives the title's own upscaler back (no FSR 4 or frame generation).
 - **Series X profile.** Its menus and HUD are now the right size below 3840 × 2160 by default (`WINMAC_VIRTUAL_4K_UI=0` turns that off), and it takes MetalFX or FSR 4 with frame generation by default (`WINMAC_UPSCALER=own` turns that off). Series X is still heavy: about 24 to 27 fps at 2560 × 1440 on a 24 GB M5 Pro, close to that Mac's memory limit.
-- **FSR 4 above 1920 × 1080** needs the FSR 4 Lite model's larger tier: install the FSR 4 component again (**System → FSR 4 upscaler**) if you installed it before v0.1.14. Until then MetalFX temporal upscales at those sizes. The full FSR 4 models run at 1920 × 1080 only.
+- **FSR 4 above 1920 × 1080** needs the FSR 4 Lite model's larger tier: install the FSR 4 component again (**Setup → FSR 4 upscaler**) if you installed it before v0.1.14. Until then MetalFX temporal upscales at those sizes. The full FSR 4 models run at 1920 × 1080 only.
 - **Missing heads or faces right after shaders were prepared again** (#456): compute pipelines now get a wait allowance of their own.
 
 ### Solid power lines, and memory that stays down across scenes (v0.1.15)
@@ -302,7 +315,7 @@ v0.1.10 asked Metal for a texture feature that M1 and M2 do not have, in the pat
 
 If you stay on v0.1.10, turn that sharing off. It uses about 1 GiB more GPU memory, so keep `WINMAC_SET=16gb` on a 16 GB Mac:
 
-- **WinMac.app:** under **Advanced**, add the switch `WINMAC_METAL_ALIAS_SHARE` with the value `0`.
+- **WinMac.app:** under **All switches**, add the switch `WINMAC_METAL_ALIAS_SHARE` with the value `0`.
 - **Command line:** put `WINMAC_METAL_ALIAS_SHARE=0` in front of the launcher:
 
   ```bash

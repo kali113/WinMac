@@ -1,4 +1,5 @@
 import Foundation
+import IOKit
 
 // Community configs: launch settings that players share, with the Mac they measured them on. The list lives on
 // the community server (tools/community); the built-in sets below are shown when it cannot be reached.
@@ -36,13 +37,38 @@ enum MacHardware {
     /// Installed memory in whole gigabytes, matching what the Play page shows.
     static var ramGB: Int { Int(ProcessInfo.processInfo.physicalMemory >> 30) }
 
+    /// The Mac's own name, e.g. "MacBook Pro (14-inch, M5 Pro)", from the device tree. Empty when macOS does not say.
+    static let model: String = {
+        let entry = IORegistryEntryFromPath(kIOMainPortDefault, "IODeviceTree:/product")
+        guard entry != 0 else { return "" }
+        defer { IOObjectRelease(entry) }
+        let data = IORegistryEntryCreateCFProperty(entry, "product-name" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? Data
+        return data.map { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } ?? ""
+    }()
+
+    /// The kind of Mac without its size and chip, e.g. "MacBook Pro".
+    static var kind: String { model.components(separatedBy: " (").first ?? "" }
+
+    /// Every Apple Silicon MacBook Air is without a fan; the other Macs with these chips have one.
+    static var fanless: Bool { kind == "MacBook Air" }
+
+    /// The number of GPU cores: the same chip is sold with more or fewer of them.
+    static let gpuCores: Int? = {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AGXAccelerator"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        return IORegistryEntryCreateCFProperty(service, "gpu-core-count" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Int
+    }()
+
     static var macOS: String {
         let v = ProcessInfo.processInfo.operatingSystemVersion
         return "\(v.majorVersion).\(v.minorVersion)"
     }
 
     static var hardware: CommunityConfig.Hardware {
-        .init(chip: chipName.isEmpty ? nil : chipName, family: familyNumber, ramGB: ramGB, macos: macOS)
+        .init(chip: chipName.isEmpty ? nil : chipName, family: familyNumber, ramGB: ramGB, macos: macOS,
+              model: kind.isEmpty ? nil : kind, fanless: kind.isEmpty ? nil : fanless, gpuCores: gpuCores)
     }
 }
 
@@ -54,6 +80,10 @@ struct CommunityConfig: Codable, Identifiable, Equatable {
         var family: Int?
         var ramGB: Int?
         var macos: String?
+        /// Known for configs shared from v0.1.17 on.
+        var model: String?
+        var fanless: Bool?
+        var gpuCores: Int?
     }
 
     var id: String
@@ -68,8 +98,13 @@ struct CommunityConfig: Codable, Identifiable, Equatable {
     var createdAt: String = ""
     var preferred: Bool = false
     var mine: Bool = false
+    /// "typed" by the player or "measured" by WinMac.
+    var fpsSource: String?
+    var appVersion: String?
 
     var line: String { SwitchLine.format(switches) }
+    /// What the config is. Players name theirs after themselves or their Mac, so lists show this first.
+    var title: String { ConfigTitle.of(switches) }
     var chipTag: String { hardware.chip ?? "All Macs" }
     var ramTag: String { hardware.ramGB.map { "\($0) GB" } ?? "Any RAM" }
 
@@ -99,7 +134,7 @@ struct CommunityConfig: Codable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, author, note, hardware, fps, switches, prefers, verified, createdAt, preferred, mine
+        case id, name, author, note, hardware, fps, switches, prefers, verified, createdAt, preferred, mine, fpsSource, appVersion
     }
 
     init(id: String, name: String, author: String = "", note: String = "", hardware: Hardware, fps: Double? = nil,
@@ -122,6 +157,26 @@ struct CommunityConfig: Codable, Identifiable, Equatable {
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         preferred = try c.decodeIfPresent(Bool.self, forKey: .preferred) ?? false
         mine = try c.decodeIfPresent(Bool.self, forKey: .mine) ?? false
+        fpsSource = try c.decodeIfPresent(String.self, forKey: .fpsSource)
+        appVersion = try c.decodeIfPresent(String.self, forKey: .appVersion)
+    }
+}
+
+// MARK: - Titles
+
+/// The same rule as `configTitle` in tools/community/src/validate.js. test/titles.json there holds both to it.
+enum ConfigTitle {
+    private static let sizes = ["1280x720": "720p", "1664x936": "936p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K"]
+    private static let rays = ["1": "hardware rays", "compute": "compute rays", "hybrid": "hybrid rays"]
+
+    static func of(_ switches: [String: String]) -> String {
+        func value(_ key: String, _ fallback: String) -> String { switches[key].flatMap { $0.isEmpty ? nil : $0 } ?? fallback }
+        let output = value("WINMAC_OUTPUT", "1920x1080"), mode = value("WINMAC_UPSCALER_MODE", "balanced")
+        var parts = [sizes[output] ?? output.replacingOccurrences(of: "x", with: " × "),
+                     mode == "quality" ? "Quality" : ["balanced", "58%"].contains(mode) ? "Balanced" : mode,
+                     rays[value("RAYS", "0")] ?? "no rays"]
+        if switches["WINMAC_CONSOLE"] == "series-x" { parts.append("Series X") }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -322,14 +377,60 @@ final class SavedConfigs {
 // MARK: - Server
 
 enum CommunitySort: String, CaseIterable, Identifiable {
-    case match, preferred, new
+    case match, new, old, preferred, fps
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .match: "For this Mac"
-        case .preferred: "Preferred by people"
-        case .new: "Newest"
+        case .match: "Best match for this Mac"
+        case .new: "Date added, newest"
+        case .old: "Date added, oldest"
+        case .preferred: "Most preferred"
+        case .fps: "Highest frame rate"
         }
+    }
+
+    /// Sorted here, not by the server: changing the order needs no request, and a server from before the newer orders
+    /// works too.
+    func sorted(_ list: [CommunityConfig], chip: String, family: Int?, ram: Int) -> [CommunityConfig] {
+        func date(_ c: CommunityConfig) -> Date { c.created ?? .distantPast }
+        func liked(_ a: CommunityConfig, _ b: CommunityConfig) -> Bool { (a.prefers, date(a)) > (b.prefers, date(b)) }
+        return list.sorted { a, b in
+            switch self {
+            case .match:
+                let x = a.matchScore(chip: chip, family: family, ram: ram), y = b.matchScore(chip: chip, family: family, ram: ram)
+                return x != y ? x > y : a.verified != b.verified ? a.verified : liked(a, b)
+            case .new: return date(a) != date(b) ? date(a) > date(b) : liked(a, b)
+            case .old: return date(a) != date(b) ? date(a) < date(b) : liked(a, b)
+            case .preferred: return liked(a, b)
+            case .fps: return (a.fps ?? -1) != (b.fps ?? -1) ? (a.fps ?? -1) > (b.fps ?? -1) : liked(a, b)
+            }
+        }
+    }
+}
+
+/// What the list shows. A config for any Mac fits every chip and memory.
+struct ConfigFilter: Equatable {
+    var family: Int?
+    var memory = Memory.any
+    var onlyWithFPS = false
+
+    enum Memory: String, CaseIterable, Identifiable {
+        case any = "Any memory", small = "Up to 16 GB", middle = "18 to 24 GB", large = "32 to 36 GB", huge = "48 GB or more"
+        var id: String { rawValue }
+        func holds(_ ram: Int) -> Bool {
+            switch self {
+            case .any: true
+            case .small: ram <= 16
+            case .middle: ram > 16 && ram <= 24
+            case .large: ram > 24 && ram < 48
+            case .huge: ram >= 48
+            }
+        }
+    }
+
+    func holds(_ c: CommunityConfig) -> Bool {
+        (family == nil || c.hardware.family == nil || c.hardware.family == family)
+            && (c.hardware.ramGB.map(memory.holds) ?? true) && (!onlyWithFPS || c.fps != nil)
     }
 }
 
@@ -353,7 +454,7 @@ struct CommunityClient {
         return id
     }
 
-    private func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) -> URLRequest {
+    func request(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil) -> URLRequest {
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var r = URLRequest(url: components.url!, timeoutInterval: 12)
@@ -370,7 +471,7 @@ struct CommunityClient {
 
     private struct Failure: Decodable { let error: String }
 
-    private func send<T: Decodable>(_ r: URLRequest, as type: T.Type) async throws -> T {
+    func send<T: Decodable>(_ r: URLRequest, as type: T.Type) async throws -> T {
         let (data, response) = try await session.data(for: r)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
@@ -380,15 +481,20 @@ struct CommunityClient {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    func list(sort: CommunitySort, onlyThisMac: Bool, mine: Bool = false) async throws -> [CommunityConfig] {
+    /// Every shared config, the newest first, 100 a request. At most 500: past that, the oldest are left out.
+    func list() async throws -> [CommunityConfig] {
         struct Page: Decodable { let configs: [CommunityConfig] }
-        let hw = MacHardware.hardware
-        var q = [URLQueryItem(name: "sort", value: sort.rawValue), URLQueryItem(name: "limit", value: "100"),
-                 URLQueryItem(name: "chip", value: hw.chip ?? ""), URLQueryItem(name: "ram", value: String(MacHardware.ramGB))]
-        if let family = hw.family { q.append(URLQueryItem(name: "family", value: String(family))) }
-        if onlyThisMac { q += [URLQueryItem(name: "onlyFamily", value: "1"), URLQueryItem(name: "onlyRam", value: "1")] }
-        if mine { q.append(URLQueryItem(name: "mine", value: "1")) }
-        return try await send(request("v1/configs", query: q), as: Page.self).configs
+        var all: [CommunityConfig] = []
+        var seen: Set<String> = []
+        for page in 0..<5 {
+            let q = [URLQueryItem(name: "sort", value: "new"), URLQueryItem(name: "limit", value: "100"),
+                     URLQueryItem(name: "offset", value: String(page * 100))]
+            let part = try await send(request("v1/configs", query: q), as: Page.self).configs
+            // One shared between two requests moves the rest down by one, so a config can come twice.
+            all += part.filter { seen.insert($0.id).inserted }
+            if part.count < 100 { break }
+        }
+        return all
     }
 
     struct Upload: Encodable {
@@ -396,8 +502,22 @@ struct CommunityClient {
         var author: String
         var note: String
         var fps: Double?
+        var appVersion: String?
         var hardware: CommunityConfig.Hardware
         var switches: [String: String]
+        var result: Measured?
+    }
+
+    /// A benchmark result that goes with the settings it was measured at.
+    struct Measured: Encodable, Equatable {
+        var scene: String
+        var sceneVersion: Int
+        var fps: Double
+        var low: Double?
+        var p99: Double?
+        var gpuMs: Double?
+        var hitches: Int?
+        var seconds: Double?
     }
 
     struct Uploaded: Decodable {

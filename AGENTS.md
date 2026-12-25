@@ -27,6 +27,9 @@ memory or more (24 GB is the measured size).
 ./setup.sh
 ```
 
+(A player who only wants to play does not need this: WinMac.app installs a ready-built engine in minutes, from its
+Setup page or with `tools/macos/install-engine.sh`. Build when you change the code, or when the user asks for it.)
+
 One command, safe to run again (finished steps are skipped). It installs Homebrew tools and Rust, builds Wine from
 CodeWeavers' CrossOver source (the long part, about an hour), adds D3DMetal from the `.dmg`, builds WinMac and
 builds the Metal bridge. Run it in the background and tell the user it takes about an hour the first time.
@@ -105,7 +108,7 @@ To quit: the game's own menu, or close the window. If it hangs:
 | Backend | Native Metal (`WINMAC_GPU=metal`), Series S console profile |
 | Output size | The game's own (1920x1080 on Series S); the window fits the screen. `WINMAC_OUTPUT=1280x720` (or `1664x936`) sets another (`docs/tuning.md`); `RAYS=compute` at 1280x720 is the fastest ray-traced setup |
 | Render size | Balanced (58%, 1120×624 at 1080p on the supported build), scaled up by MetalFX temporal. `WINMAC_UPSCALER_MODE=quality` restores the game's own render size |
-| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or WinMac.app's **System → FSR 4 upscaler**, about 120 MB outside the checkout, then `WINMAC_FSR4=1`; WinMac.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
+| Upscaler | MetalFX temporal. Optional: FSR 4 (`sh tools/macos/fsr4/install.sh` once, or WinMac.app's **Setup → FSR 4 upscaler**, about 120 MB outside the checkout, then `WINMAC_FSR4=1`; WinMac.app uses it by default once installed, on M1 to M4 as well, where it costs more GPU time than on M5). It keeps thin things such as wires whole in motion, works with frame generation and needs 1920x1080 output (`tools/macos/fsr4/README.md`) |
 | Frame generation | On (macOS 26 or newer): MetalFX makes a frame between every two, with motion clean-up |
 | Lighting | The stand-in lighting: the game's translated shaders with an even fill light. `RAYS=compute` gives the game's own ray-traced lighting as translated compute. Use `RAYS=1` for hardware ray tracing: the game's ray programs translated as Metal ray queries. The repository ships no title shaders; `WINMAC_SHADERS_DIR=<folder>` takes a user's own. |
 | Quality levels | The game's own for every setting |
@@ -134,6 +137,10 @@ To quit: the game's own menu, or close the window. If it hangs:
 - Build: `tools/macos/winmac.sh --version` (it sets the compiler variables the build needs). After any change to
   `tools/macos/metal-bridge.sh`, build the bridge again:
   `sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"`.
+- A new switch needs an entry in `tools/macos/launcher/data/switches.json`: its name in plain words, what it does, its
+  default, and by Apple family where it was measured (`tested`, `effect`). WinMac.app explains switches from that file,
+  and `cargo test -p xtask` fails when a launch script or guide names one that it lacks. A new chip is one line in
+  `chips.json` beside it.
 - Do not run `cargo fmt` on whole crates: the tree is not rustfmt-clean and it would rewrite hundreds of files.
   Format only the lines you touch.
 - **Strict, in everything you write for this repository** (code, comments, docs, tests, commit messages, pull

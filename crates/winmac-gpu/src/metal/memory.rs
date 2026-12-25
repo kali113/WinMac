@@ -1328,13 +1328,16 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
     let found = match place {
         Some(p) if (p.left as u64) < len => match span(&map, va as usize, len as usize) {
             Some((span, owned)) => {
-                // Owned spans are single contiguous MTLBuffers (`base_offset == 0`)
-                // invalidated by `OWNED_SPAN_EPOCH` and `MOVE_EPOCH`, so both
-                // `WRAP_CACHE` and `Recording::wrap_cache` can safely cache them.
-                is_single = owned;
+                // Owned multi-wrap spans may only enter `WRAP_CACHE` and
+                // `Recording::wrap_cache` when `canonical_spans_on()` is active,
+                // because only then do sub-range lookups, GPU page tables, and
+                // `OWNED_SPAN_EPOCH` / `MOVE_EPOCH` invalidation all route
+                // through the canonical owned span.
+                is_single = owned && canonical_spans_on();
                 Some(span)
             }
             None => {
+                is_single = false;
                 CROSSINGS.fetch_add(1, Ordering::Relaxed);
                 note_miss();
                 place
@@ -3625,6 +3628,75 @@ mod tests {
         assert!(recorded.contains(&(step(2) as u64)), "constituent step 2 recorded");
         assert!(recorded.contains(&9001), "superseded owned span wrap_id recorded");
         assert!(!recorded.contains(&9999), "replacement span wrap_id not recorded");
+    }
+
+    #[test]
+    fn non_canonical_owned_span_does_not_poison_wrap_cache() {
+        let _guard = TEST_OWNED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if canonical_spans_on() {
+            println!("SKIPPED non_canonical_owned_span_does_not_poison_wrap_cache: canonical spans enabled");
+            return;
+        }
+        const PAGE: usize = 64 << 10;
+        let base: usize = 0xb_0000_0000;
+        struct Cleanup {
+            base: usize,
+            page: usize,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+                wraps.remove(&self.base);
+                wraps.remove(&(self.base + self.page));
+                let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
+                spans.remove(&(self.base, 2 * self.page));
+                let max_len = spans.keys().map(|&(_, l)| l as u64).max().unwrap_or(0);
+                SPAN_MAX.store(max_len, Ordering::Release);
+            }
+        }
+        let mk = |len, handle, gpu, id, wrap_id| Wrap {
+            len,
+            handle,
+            base_offset: 0,
+            gpu,
+            id,
+            wrap_id,
+            owned: true,
+            touched: AtomicBool::new(true),
+            lazy: AtomicBool::new(false),
+            last_used: AtomicU64::new(0),
+        };
+        let _cleanup = Cleanup { base, page: PAGE };
+        {
+            let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+            wraps.insert(base, mk(PAGE, 0x1001, 0x1000_0000, Some(1), 96_001));
+            wraps.insert(base + PAGE, mk(PAGE, 0x1002, 0x2000_0000, Some(2), 96_002));
+            let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
+            spans.insert((base, 2 * PAGE), mk(2 * PAGE, 0x9999, 0x9000_0000, None, 14_378));
+            SPAN_MAX.fetch_max((2 * PAGE) as u64, Ordering::AcqRel);
+        }
+
+        let wrap_cache = WrapCacheGuard::enter();
+        let (crossing, crossing_single) =
+            translate_checked((base + PAGE - 0x100) as u64, 0x200).expect("crossing lookup hits owned span");
+        assert_eq!(crossing.wrap_id, 14_378);
+        assert_eq!(crossing.handle, 0x9999);
+        assert!(!crossing_single, "non-canonical owned span must not be marked range-cacheable");
+
+        let (first, first_single) =
+            translate_checked((base + 0x1000) as u64, 0x2000).expect("first constituent wrap");
+        assert!(first_single);
+        assert_eq!(first.wrap_id, 96_001);
+        assert_eq!(first.handle, 0x1001);
+        assert_eq!(first.gpu, 0x1000_1000);
+
+        let (second, second_single) =
+            translate_checked((base + PAGE + 0x1000) as u64, 0x2000).expect("second constituent wrap");
+        assert!(second_single);
+        assert_eq!(second.wrap_id, 96_002);
+        assert_eq!(second.handle, 0x1002);
+        assert_eq!(second.gpu, 0x2000_1000);
+        drop(wrap_cache);
     }
 
     #[test]
