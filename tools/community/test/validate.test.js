@@ -1,7 +1,8 @@
 // node --test tools/community/test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateConfig, normalizeSwitches, familyOf, switchLine, checkText, blockedTerms } from "../src/validate.js";
+import { readFileSync } from "node:fs";
+import { validateConfig, validateResult, validateScene, normalizeSwitches, familyOf, switchLine, configTitle, checkText, blockedTerms } from "../src/validate.js";
 
 const base = { name: "1080p Balanced", hardware: { chip: "Apple M5 Pro", ramGB: 24, macos: "27.2" },
   switches: { WINMAC_OUTPUT: "1920x1080", RAYS: "1" } };
@@ -65,4 +66,47 @@ test("fields are bounded", () => {
   assert.throws(() => validateConfig({ ...base, fps: 999 }), /fps/);
   assert.throws(() => validateConfig({ ...base, switches: {} }), /at least one/);
   assert.equal(validateConfig({ ...base, note: "two\nlines\u0000" }).note, "two lines");
+});
+
+test("titles follow the list the app is tested with", () => {
+  const cases = JSON.parse(readFileSync(new URL("./titles.json", import.meta.url), "utf8"));
+  assert.ok(cases.length > 5);
+  for (const { switches, title } of cases) assert.equal(configTitle(switches), title);
+});
+
+test("the Mac is described, and unknown values are left out instead of refused", () => {
+  const air = validateConfig({ ...base, appVersion: "0.1.17", hardware: { ...base.hardware, model: "MacBook Air", gpuCores: 10 } });
+  assert.deepEqual([air.model, air.fanless, air.gpuCores, air.appVersion], ["MacBook Air", true, 10, "0.1.17"]);
+  const pro = validateConfig({ ...base, hardware: { ...base.hardware, model: "MacBook Pro" } });
+  assert.deepEqual([pro.model, pro.fanless, pro.gpuCores, pro.appVersion], ["MacBook Pro", false, null, null]);
+  for (const hw of [{ model: "Hackintosh <b>", gpuCores: "many" }, { model: 5, gpuCores: -1 }, {}]) {
+    const c = validateConfig({ ...base, appVersion: "1.2.3.4", hardware: hw });
+    assert.deepEqual([c.model, c.fanless, c.gpuCores, c.appVersion], [null, null, null, null]);
+  }
+});
+
+test("a benchmark result makes the frame rate a measured one", () => {
+  const result = { scene: "rush-short", sceneVersion: 1, fps: 27.233, low: 25.05, p99: 50.9, gpuMs: 36.492, hitches: 2, seconds: 60 };
+  const c = validateConfig({ ...base, fps: 99, result });
+  assert.deepEqual([c.fps, c.fpsSource, c.result.p99, c.result.hitches], [27.2, "measured", 50.9, 2]);
+  assert.deepEqual([validateConfig({ ...base, fps: 30 }).fpsSource, validateConfig(base).result], ["typed", null]);
+  assert.equal(validateResult({ scene: "a", sceneVersion: 1, fps: 20 }).low, null);
+  for (const bad of [[], "x", {}, { ...result, scene: "../x" }, { ...result, fps: 0 }, { ...result, fps: "27" }, { ...result, fps: NaN },
+    { ...result, sceneVersion: undefined }, { ...result, p99: -1 }, { ...result, gpuMs: Infinity }, { ...result, seconds: 5 }]) {
+    assert.throws(() => validateConfig({ ...base, result: bad }), /result/, JSON.stringify(bad));
+  }
+});
+
+test("a scene is listed from its signed file", () => {
+  const file = { format: 1, id: "a-scene", version: 2, name: "A scene", detail: "Short.", seconds: 60, clock: "15:00", weather: "clear" };
+  const signature = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n";
+  const text = JSON.stringify(file, null, 2);
+  const s = validateScene({ scene: text, signature });
+  assert.deepEqual([s.id, s.version, s.name, s.scene === text], ["a-scene", 2, "A scene", true]);
+  for (const change of [{ format: 2 }, { id: "../x" }, { version: 0 }, { version: 1.5 }, { seconds: 5 }, { clock: "25:00" }, { weather: "a b" }, { name: "" }]) {
+    assert.throws(() => validateScene({ scene: JSON.stringify({ ...file, ...change }), signature }), undefined, JSON.stringify(change));
+  }
+  assert.throws(() => validateScene({ scene: "{", signature }), /JSON/);
+  assert.throws(() => validateScene({ scene: text, signature: "none" }), /signature/);
+  assert.throws(() => validateScene({ scene: " ".repeat(300000), signature }), /256 KB/);
 });

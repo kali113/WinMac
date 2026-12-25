@@ -21,11 +21,12 @@ WinMac for Apple Silicon • First launch
    folder you extracted), and open WinMac.app again:
        xattr -dr com.apple.quarantine ~/Desktop/WinMac
 
-4. Follow the System page to install prerequisites and choose your own
-   Apple Game Porting Toolkit .dmg. The first build takes about an hour
-   and needs about 15 GB free. Keep WinMac open while setup runs.
+4. Follow the Setup page. Download Apple's Game Porting Toolkit .dmg
+   yourself (a free Apple Account is enough) and leave it in Downloads.
+   WinMac then installs its ready-built engine in a few minutes and needs
+   4 GB. Building it from source instead takes about an hour and 15 GB.
 
-5. On Play, choose your own game’s .exe outside the WinMac folder.
+5. Choose the folder of your own game, outside the WinMac folder.
    Start with Series S. Use No rays for the highest expected frame rate,
    or Hardware rays for fast ray tracing on supported Macs. This mode
    automatically enables the replacement shaders.

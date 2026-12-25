@@ -1,18 +1,22 @@
 // Community launcher configs for WinMac: a Cloudflare Worker over one D1 database.
 //
-//   GET    /v1/configs?sort=match|preferred|new&chip=M5 Pro&ram=24&family=10&limit=&offset=&mine=1
+//   GET    /v1/configs?sort=match|preferred|new|old|fps&chip=M5 Pro&ram=24&family=10&limit=&offset=&mine=1
 //   GET    /v1/configs/:id
 //   POST   /v1/configs                 upload (JSON body, see validate.js)
 //   DELETE /v1/configs/:id             the uploader removes their own config
 //   PUT    /v1/configs/:id/prefer      prefer once per install; DELETE takes it back
 //   POST   /v1/configs/:id/report      hides a config once enough installs report it
 //   POST   /v1/admin/configs/:id       { hidden?, verified? } with Authorization: Bearer ADMIN_KEY
+//   GET    /v1/scenes                  benchmark scenes, the newest version of each
+//   GET    /v1/scenes/:id              one with its signed file
+//   POST   /v1/admin/scenes            { scene, signature }: the texts of the file and of its .sig
+//   DELETE /v1/admin/scenes/:id        hides every version of it
 //   GET    /v1/admin/reported          configs with reports, hidden ones included
 //
 // Players are anonymous: the launcher sends a random install id (X-WinMac-Install). Only its SHA-256 is stored,
 // and addresses only as an HMAC with the IP_SALT secret, to limit uploads and repeated prefers from one network.
 
-import { validateConfig, blockedTerms, switchLine, INSTALL_ID } from "./validate.js";
+import { validateConfig, validateScene, checkText, blockedTerms, switchLine, configTitle, INSTALL_ID } from "./validate.js";
 
 const REPORTS_TO_HIDE = 5;
 const UPLOADS_PER_DAY = { install: 5, ip: 15 };
@@ -66,10 +70,17 @@ function present(row, mineHash) {
   return {
     id: row.id,
     name: row.name,
+    title: configTitle(switches),
     author: row.author,
     note: row.note,
-    hardware: { chip: row.chip, family: row.family, ramGB: row.ram_gb, macos: row.macos },
+    hardware: {
+      chip: row.chip, family: row.family, ramGB: row.ram_gb, macos: row.macos,
+      model: row.model, fanless: row.fanless === null ? null : !!row.fanless, gpuCores: row.gpu_cores,
+    },
     fps: row.fps,
+    fpsSource: row.fps === null ? null : row.fps_source,
+    appVersion: row.app_version,
+    result: row.result ? JSON.parse(row.result) : null,
     switches,
     line: switchLine(switches),
     prefers: row.prefers,
@@ -82,7 +93,7 @@ function present(row, mineHash) {
 
 async function list(url, env, who) {
   const p = url.searchParams;
-  const sort = ["match", "preferred", "new"].includes(p.get("sort")) ? p.get("sort") : "preferred";
+  const sort = ["match", "preferred", "new", "old", "fps"].includes(p.get("sort")) ? p.get("sort") : "preferred";
   const limit = Math.min(Math.max(parseInt(p.get("limit") ?? "50", 10) || 50, 1), 100);
   const offset = Math.min(Math.max(parseInt(p.get("offset") ?? "0", 10) || 0, 0), 5000);
   const chip = (p.get("chip") ?? "").replace(/^Apple /, "").slice(0, 20);
@@ -104,6 +115,8 @@ async function list(url, env, who) {
   let score = "0";
   const scoreArgs = [];
   if (sort === "new") order = "c.created_at DESC";
+  if (sort === "old") order = "c.created_at ASC";
+  if (sort === "fps") order = "c.fps IS NULL, c.fps DESC, c.prefers DESC";
   if (sort === "match") {
     score = "(CASE WHEN c.chip = ? THEN 8 WHEN c.family = ? THEN 4 WHEN c.chip IS NULL THEN 2 ELSE 0 END)"
       + " + (CASE WHEN c.ram_gb = ? THEN 3 WHEN c.ram_gb IS NULL THEN 1 ELSE 0 END)";
@@ -146,10 +159,12 @@ async function upload(request, env, who) {
 
   const id = newId();
   await env.DB.prepare(
-    `INSERT INTO configs (id, name, author, note, chip, family, ram_gb, macos, fps, switches, owner, ip, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    `INSERT INTO configs (id, name, author, note, chip, family, ram_gb, macos, fps, switches, owner, ip, created_at,
+       model, fanless, gpu_cores, app_version, fps_source, result)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(id, c.name, c.author, c.note, c.chip, c.family, c.ramGB, c.macos, c.fps, switches, who.install, who.ip,
-      Math.floor(Date.now() / 1000)).run();
+      Math.floor(Date.now() / 1000), c.model, c.fanless === null ? null : Number(c.fanless), c.gpuCores, c.appVersion,
+      c.fpsSource, c.result ? JSON.stringify(c.result) : null).run();
   const created = await one(env, id, who);
   const out = await created.json();
   return json({ ...out, dropped: c.dropped }, 201);
@@ -204,6 +219,42 @@ async function report(request, env, id, who) {
   return json({ id, reported: true });
 }
 
+const NEWEST_SCENES = `FROM scenes s WHERE s.hidden = 0
+  AND s.version = (SELECT MAX(version) FROM scenes WHERE id = s.id AND hidden = 0)`;
+
+async function scenes(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, s.version, s.name, s.detail, s.seconds, s.clock, s.weather, LENGTH(CAST(s.scene AS BLOB)) AS bytes
+     ${NEWEST_SCENES} ORDER BY s.created_at DESC, s.id LIMIT 200`).all();
+  return json({ scenes: results });
+}
+
+async function scene(env, id) {
+  const row = await env.DB.prepare(`SELECT s.id, s.version, s.scene, s.signature ${NEWEST_SCENES} AND s.id = ?`).bind(id).first();
+  return row ? json(row) : fail(404, "no such scene");
+}
+
+async function addScene(request, env) {
+  let s;
+  try {
+    s = validateScene(await request.json());
+    checkText(`${s.name} ${s.detail}`, blockedTerms(env.BLOCKED_TERMS));
+  } catch (e) { return fail(422, e.message); }
+  // A version is one file for good, or results of the same version could not be compared.
+  const old = await env.DB.prepare(`SELECT scene FROM scenes WHERE id = ? AND version = ?`).bind(s.id, s.version).first();
+  if (old && old.scene !== s.scene) return fail(409, `version ${s.version} of ${s.id} is another file: raise its version`);
+  await env.DB.prepare(
+    `INSERT INTO scenes (id, version, name, detail, seconds, clock, weather, scene, signature, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id, version) DO UPDATE SET signature = excluded.signature, hidden = 0`)
+    .bind(s.id, s.version, s.name, s.detail, s.seconds, s.clock, s.weather, s.scene, s.signature, Math.floor(Date.now() / 1000)).run();
+  return json({ id: s.id, version: s.version }, 201);
+}
+
+async function hideScene(env, id) {
+  const r = await env.DB.prepare(`UPDATE scenes SET hidden = 1 WHERE id = ? AND hidden = 0`).bind(id).run();
+  return r.meta.changes ? json({ hidden: id }) : fail(404, "no such scene");
+}
+
 function admin(request, env) {
   const auth = request.headers.get("authorization") ?? "";
   return env.ADMIN_KEY && auth === `Bearer ${env.ADMIN_KEY}`;
@@ -249,6 +300,15 @@ export default {
     try {
       if (path === "/v1/admin/reported" && request.method === "GET") {
         return admin(request, env) ? reported(env) : fail(401, "admin key required");
+      }
+      const at = path.match(/^\/v1\/(admin\/)?scenes(?:\/([a-z0-9-]{1,40}))?$/);
+      if (at) {
+        const [, isAdmin, id] = at;
+        if (isAdmin && !admin(request, env)) return fail(401, "admin key required");
+        if (isAdmin && !id && request.method === "POST") return addScene(request, env);
+        if (isAdmin && id && request.method === "DELETE") return hideScene(env, id);
+        if (!isAdmin && request.method === "GET") return id ? scene(env, id) : scenes(env);
+        return fail(405, "method not allowed");
       }
       if (!m) return fail(404, "not found");
       const [, isAdmin, id, action] = m;
