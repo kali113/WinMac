@@ -90,6 +90,8 @@ pub struct Site {
     /// The loads of the committed hit's fields after the walk, by code
     /// offset ([`Field`]).
     pub fields: Vec<(usize, Field)>,
+    /// Those behind a write of other lanes (`NodeReads::behind`).
+    pub behind: Vec<(usize, Field)>,
 }
 
 /// Which level of the structure a node pointer is of.
@@ -392,7 +394,7 @@ pub fn sites(p: &Program) -> Vec<Site> {
             exits.extend(p.blocks[b].exit.successors().into_iter().filter(|s| !body.contains(s)));
         }
         let ray = ray(p, &flow, *head, body, &mine[0]);
-        let (results, leaves, fields) = results(p, &flow, *head, body, &mine, ray.as_ref());
+        let (results, leaves, reads) = results(p, &flow, *head, body, &mine, ray.as_ref());
         out.push(Site {
             entry: *head,
             blocks: body.iter().copied().collect(),
@@ -401,7 +403,8 @@ pub fn sites(p: &Program) -> Vec<Site> {
             ray,
             results,
             leaves,
-            fields,
+            fields: reads.fields,
+            behind: reads.behind,
         });
     }
     out
@@ -717,7 +720,7 @@ fn results(
     body: &BTreeSet<usize>,
     tests: &[Test],
     ray: Option<&[Word; 10]>,
-) -> (Vec<(Reg, Role)>, Vec<(Reg, Vec<(usize, Role)>)>, Vec<(usize, Field)>) {
+) -> (Vec<(Reg, Role)>, Vec<(Reg, Vec<(usize, Role)>)>, NodeReads) {
     // The loop's values something outside it uses: read as an operand there,
     // or passed into a value that is used.
     let mut out: BTreeSet<Value> = BTreeSet::new();
@@ -885,13 +888,13 @@ fn results(
             left.insert(v, level);
         }
     }
-    let fields = match node_reads(p, flow, body, &left, false) {
-        Some(fields) => fields,
+    let reads = match node_reads(p, flow, body, &left, false) {
+        Some(reads) => reads,
         None => {
             for &v in left.keys() {
                 by_reg.entry(reg_of(v)).or_default().insert(Role::Other);
             }
-            Vec::new()
+            NodeReads::default()
         }
     };
     let read_regs: BTreeSet<Reg> = read.iter().map(|&v| reg_of(v)).collect();
@@ -908,7 +911,7 @@ fn results(
         .filter(|r| r.1 == Role::Other)
         .map(|r| (r.0, leaves.get(&r.0).map(|l| l.iter().copied().collect()).unwrap_or_default()))
         .collect();
-    (results, leaves, fields)
+    (results, leaves, reads)
 }
 
 /// For a `v_cndmask_b32` that chooses by whether a node is an instance's
@@ -1136,6 +1139,11 @@ pub struct Query {
     /// The loads after the walk of the committed hit's fields, by code
     /// offset: each is the query's own field in the lowering.
     pub fields: Vec<(usize, Field)>,
+    /// Loads of the committed hit's fields that `fields` does not name: the
+    /// lanes of the other half of a branch wrote the registers of the
+    /// address before (`NodeReads::behind`). Not taken for the query's, such
+    /// a load reads memory at an address made of the query's number.
+    pub behind: Vec<(usize, Field)>,
     /// The scalar load whose first two dwords are the structure view's
     /// address (the view's descriptor in a table), by its code offset.
     pub view: Option<usize>,
@@ -1832,6 +1840,7 @@ pub fn substitute(p: &Program, site: &Site) -> Result<(Program, Query), &'static
         opaque,
         results,
         fields: site.fields.clone(),
+        behind: site.behind.clone(),
         view,
         view_also,
         root,
@@ -2371,6 +2380,17 @@ fn plus(a: &Abs, b: &Abs) -> Abs {
     Abs::Sum { node: an.or(bn), off, kinded: ak || bk }
 }
 
+/// The loads of a hit's fields, by code offset ([`node_reads`]).
+#[derive(Default)]
+struct NodeReads {
+    /// Those the uses of the node pointers lead to.
+    fields: Vec<(usize, Field)>,
+    /// Those in one half of a branch whose address registers the lanes of
+    /// the other half wrote before: a join in between brings the lanes' own
+    /// pointer and the others' value together, and no use leads there.
+    behind: Vec<(usize, Field)>,
+}
+
 /// The loads after the walk `body` of the committed hit's fields, through
 /// the node pointers `left` it leaves, by code offset; `None` where code
 /// after the walk does anything with a pointer but test it, copy it, make
@@ -2386,18 +2406,37 @@ fn node_reads(
     body: &BTreeSet<usize>,
     left: &HashMap<Value, Level>,
     tolerant: bool,
-) -> Option<Vec<(usize, Field)>> {
-    fn eval(p: &Program, flow: &Flow, body: &BTreeSet<usize>, left: &HashMap<Value, Level>, memo: &mut HashMap<Value, Abs>, v: Value, depth: u32) -> Abs {
+) -> Option<NodeReads> {
+    /// What `eval` made of the values.
+    #[derive(Default)]
+    struct Memo {
+        made: HashMap<Value, Abs>,
+        /// For a load in one half of a branch: EXEC of the other half, whose
+        /// lanes do not run it.
+        others: Option<Value>,
+        /// Whether a write of those lanes was passed over.
+        passed: bool,
+    }
+    fn eval(p: &Program, flow: &Flow, body: &BTreeSet<usize>, left: &HashMap<Value, Level>, memo: &mut Memo, v: Value, depth: u32) -> Abs {
         if let Some(&level) = left.get(&v) {
             return Abs::Ptr(level);
         }
-        if let Some(a) = memo.get(&v) {
+        if let (Some(others), Some(&Made::Inst(b, i))) = (memo.others, flow.made.get(&v))
+            && let inst = &p.blocks[b].insts[i]
+            && inst.read(Reg::S(super::EXEC)) == Some(others)
+            && let Some(old) =
+                inst.writes.iter().find(|w| w.1 == v && matches!(w.0, Reg::V(_))).and_then(|w| inst.read(w.0))
+        {
+            memo.passed = true;
+            return eval(p, flow, body, left, memo, old, depth + 1);
+        }
+        if let Some(a) = memo.made.get(&v) {
             return a.clone();
         }
         if depth > 24 {
             return Abs::Base;
         }
-        memo.insert(v, Abs::Base);
+        memo.made.insert(v, Abs::Base);
         let made = match flow.made.get(&v) {
             // A join: the one thing it brings that is not a base or 0 (the
             // other ways into it are a miss's).
@@ -2444,7 +2483,7 @@ fn node_reads(
                     Fields::Sop { src, .. } => src,
                     _ => &[],
                 };
-                let of = |o: &Operand, memo: &mut HashMap<Value, Abs>| -> Abs {
+                let of = |o: &Operand, memo: &mut Memo| -> Abs {
                     if let Some(k) = constant(o) {
                         return Abs::Const(vec![k]);
                     }
@@ -2524,10 +2563,49 @@ fn node_reads(
             let inst = &p.blocks[b].insts[i];
             eprintln!("eval {:#x} {} -> {:?}", inst.machine.offset, inst.name(), made);
         }
-        memo.insert(v, made.clone());
+        memo.made.insert(v, made.clone());
         made
     }
-    let mut memo: HashMap<Value, Abs> = HashMap::new();
+    // The field of a node that load `inst` reads.
+    let field_of = |inst: &super::Inst, memo: &mut Memo| -> Option<Field> {
+        let name = inst.name();
+        let Fields::Flat { addr: Some(Operand::Vector { reg, .. }), saddr, offset, .. } = &inst.fields else {
+            return None;
+        };
+        let based = matches!(saddr, Some(Operand::Scalar { code, .. }) if *code != crate::gfx10::NULL);
+        let at = eval(p, flow, body, left, memo, inst.read(Reg::V(*reg))?, 0);
+        #[cfg(test)]
+        if std::env::var("SITES_DEBUG").is_ok() {
+            eprintln!("node load at {:#x}: {name} of {:?} + {}", inst.machine.offset, at, offset);
+        }
+        if based {
+            return None;
+        }
+        let at = plus(&at, &Abs::Const(vec![*offset as i32 as u32]));
+        Some(match (name, &at) {
+            ("global_load_dword", Abs::Header(off)) if off[..] == [60] => Field::BottomFrame,
+            _ => {
+                let (node, off, kinded) = at.sum()?;
+                match (name, node?, &off[..], kinded) {
+                    ("global_load_dword", Level::Top, [60], false) => Field::InstanceBase,
+                    ("global_load_dword", Level::Top, [112], false) => Field::InstanceIndex,
+                    ("global_load_dword", Level::Top, [52], false) => Field::InstanceContribution,
+                    ("global_load_dword", Level::Top, [48], false) => Field::InstanceId,
+                    ("global_load_dword", Level::Bottom, [48], false) => Field::TriangleGeometry,
+                    ("global_load_dword", Level::Bottom, [52, 56], true) => Field::TrianglePrimitive,
+                    ("global_load_dword", Level::Bottom, [60], false) => Field::TriangleOrder,
+                    ("global_load_dwordx4", Level::Top, &[row @ (0 | 16 | 32)], false) => {
+                        Field::InstanceTransform((row / 16) as u8)
+                    }
+                    // (The slot's 12 bytes times its number are not
+                    // told: a base, as the bottom level's address.)
+                    ("global_load_dwordx3", Level::Bottom, [0], false) => Field::TriangleVertex,
+                    _ => return None,
+                }
+            }
+        })
+    };
+    let mut memo = Memo::default();
     let mut fields: std::collections::BTreeMap<usize, Field> = Default::default();
     // (`tolerant`) What a join outside the walk makes of a pointer and of
     // other values: on the ways there that lanes take it may be another
@@ -2579,39 +2657,7 @@ fn node_reads(
                 continue;
             }
             if name.starts_with("global_load_") {
-                let Fields::Flat { addr: Some(Operand::Vector { reg, .. }), saddr, offset, .. } = &inst.fields else {
-                    return None;
-                };
-                let based = matches!(saddr, Some(Operand::Scalar { code, .. }) if *code != crate::gfx10::NULL);
-                let at = eval(p, flow, body, left, &mut memo, inst.read(Reg::V(*reg))?, 0);
-                #[cfg(test)]
-                if std::env::var("SITES_DEBUG").is_ok() {
-                    eprintln!("node load at {:#x}: {name} of {:?} + {}", inst.machine.offset, at, offset);
-                }
-                if based {
-                    return None;
-                }
-                let at = plus(&at, &Abs::Const(vec![*offset as i32 as u32]));
-                let field = match (name, &at) {
-                    ("global_load_dword", Abs::Header(off)) if off[..] == [60] => Field::BottomFrame,
-                    _ => {
-                        let (node, off, kinded) = at.sum()?;
-                        match (name, node?, &off[..], kinded) {
-                            ("global_load_dword", Level::Top, [60], false) => Field::InstanceBase,
-                            ("global_load_dword", Level::Top, [112], false) => Field::InstanceIndex,
-                            ("global_load_dword", Level::Top, [52], false) => Field::InstanceContribution,
-                            ("global_load_dword", Level::Top, [48], false) => Field::InstanceId,
-                            ("global_load_dword", Level::Bottom, [48], false) => Field::TriangleGeometry,
-                            ("global_load_dword", Level::Bottom, [52, 56], true) => Field::TrianglePrimitive,
-                            ("global_load_dword", Level::Bottom, [60], false) => Field::TriangleOrder,
-                            ("global_load_dwordx4", Level::Top, &[row @ (0 | 16 | 32)], false) => Field::InstanceTransform((row / 16) as u8),
-                            // (The slot's 12 bytes times its number are not
-                            // told: a base, as the bottom level's address.)
-                            ("global_load_dwordx3", Level::Bottom, [0], false) => Field::TriangleVertex,
-                            _ => return None,
-                        }
-                    }
-                };
+                let field = field_of(inst, &mut memo)?;
                 fields.insert(inst.machine.offset, field);
                 // The bottom level's address goes on into the triangle
                 // loads' addresses; a field read is the program's to use.
@@ -2678,7 +2724,32 @@ fn node_reads(
             return None;
         }
     }
-    Some(fields.into_iter().collect())
+    // No operand leads from a pointer to a load in one half of a branch where
+    // the lanes of the other half wrote the registers of its address before:
+    // it is found from the load back.
+    // shortcut: only a load that runs with the half's own EXEC is found, not
+    // one behind a further branch in it.
+    let mut behind = Vec::new();
+    for (b, block) in p.blocks.iter().enumerate().filter(|(b, _)| !body.contains(b)) {
+        for (i, inst) in block.insts.iter().enumerate() {
+            if !inst.name().starts_with("global_load_") || fields.contains_key(&inst.machine.offset) {
+                continue;
+            }
+            let Some(&Made::Inst(fb, fi)) = p.blocks[b].insts[i].read(Reg::S(super::EXEC)).and_then(|v| flow.made.get(&v))
+            else {
+                continue;
+            };
+            let flip = &p.blocks[fb].insts[fi];
+            if feed::flips_exec(flip).is_none() {
+                continue;
+            }
+            let mut memo = Memo { others: flip.read(Reg::S(super::EXEC)), ..Memo::default() };
+            if let Some(field) = field_of(inst, &mut memo).filter(|_| memo.passed) {
+                behind.push((inst.machine.offset, field));
+            }
+        }
+    }
+    Some(NodeReads { fields: fields.into_iter().collect(), behind })
 }
 
 #[cfg(test)]
