@@ -488,6 +488,20 @@ pub(crate) fn guarded_texture_waterfall() -> bool {
     })
 }
 
+/// Whether bounds checks of group-shared memory that hold for every thread of a group are left out
+/// (`winmac_shader::emit::Options::lds_bounds_elision`): only with `WINMAC_LDS_BOUNDS_ELISION=1`. The same results; it
+/// changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn lds_bounds_elision() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_LDS_BOUNDS_ELISION").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_LDS_BOUNDS_ELISION=1: group-shared memory without the bounds checks that always hold");
+        }
+        on
+    })
+}
+
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`winmac_shader::emit::Options::halves_whole_wave`):

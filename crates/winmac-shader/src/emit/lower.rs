@@ -2024,6 +2024,9 @@ impl<'a> Lower<'a> {
             let masks = m.int_call_args(name, 4).into_iter().map(|x| x.map(|x| x as u32));
             offsets.into_iter().zip(masks).collect()
         };
+        if let Some(threads) = self.s.threads.filter(|_| self.x.mac.lds_bounds) {
+            self.s.m.prove_bounds(threads);
+        }
         Ok(Lowered {
             cmp_samplers,
             root_cbvs,
@@ -4220,6 +4223,7 @@ impl<'a> Lower<'a> {
             let index = l.s.m.bin(c, Bin::LShr, at, two);
             let n = l.s.m.i32(l.s.lds_dwords);
             let inside = l.s.m.cmp(c, pred::IULT, index, n);
+            l.s.m.shared_bounds.push(inside);
             let zero = l.s.m.i32(0);
             let index = l.s.m.select(c, inside, index, zero);
             let lds = l.s.lds();

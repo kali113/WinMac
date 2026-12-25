@@ -49,6 +49,9 @@
 
 use std::collections::HashMap;
 
+mod bounds;
+#[cfg(test)]
+mod bounds_tests;
 #[cfg(test)]
 pub(crate) mod check;
 #[cfg(test)]
