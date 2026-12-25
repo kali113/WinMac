@@ -1500,6 +1500,8 @@ pub(crate) fn take_pending_skips() -> u64 {
 }
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod no_depth_write;
+#[cfg(windows)]
+mod once;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod screen;

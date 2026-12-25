@@ -72,9 +72,11 @@ struct Waits {
 
 impl Waits {
     /// How much longer a screen pass may be waited for after `presents`
-    /// presents; `None` when it waits as the other pipelines do.
-    fn left(&mut self, presents: u64, now: Instant, budget: Duration) -> Option<Duration> {
-        if self.late {
+    /// presents; `None` when it waits as the other pipelines do. `once`: a
+    /// draw the title makes once ([`super::once`]), which another
+    /// pipeline's late wait does not cut short.
+    fn left(&mut self, presents: u64, now: Instant, budget: Duration, once: bool) -> Option<Duration> {
+        if self.late && !once {
             return None;
         }
         let end = match self.window {
@@ -115,9 +117,9 @@ fn waits() -> std::sync::MutexGuard<'static, Waits> {
 }
 
 /// How much longer a screen pass may be waited for before the next present;
-/// `None` when it waits as the other pipelines do.
-pub(super) fn left(presents: u64) -> Option<Duration> {
-    waits().left(presents, Instant::now(), budget()?)
+/// `None` when it waits as the other pipelines do ([`Waits::left`]).
+pub(super) fn left(presents: u64, once: bool) -> Option<Duration> {
+    waits().left(presents, Instant::now(), budget()?, once)
 }
 
 /// A screen pass was queued.
@@ -186,12 +188,12 @@ mod tests {
     fn waits_between_two_presents_share_one_end() {
         let (mut w, t, budget) = (new(), Instant::now(), Duration::from_secs(15));
         let s = Duration::from_secs;
-        assert_eq!(w.left(7, t, budget), Some(s(15)));
+        assert_eq!(w.left(7, t, budget, false), Some(s(15)));
         // A second thread, 14 s later: one second, not fifteen more.
-        assert_eq!(w.left(7, t + s(14), budget), Some(s(1)));
-        assert_eq!(w.left(7, t + s(15), budget), None);
-        assert_eq!(w.left(7, t + s(40), budget), None);
-        assert_eq!(w.left(8, t + s(40), budget), Some(s(15)));
+        assert_eq!(w.left(7, t + s(14), budget, false), Some(s(1)));
+        assert_eq!(w.left(7, t + s(15), budget, false), None);
+        assert_eq!(w.left(7, t + s(40), budget, false), None);
+        assert_eq!(w.left(8, t + s(40), budget, false), Some(s(15)));
     }
 
     /// A wait that runs out ends the long waits until every queued screen
@@ -200,16 +202,31 @@ mod tests {
     fn a_wait_that_runs_out_is_not_repeated() {
         let (mut w, t, budget) = (new(), Instant::now(), Duration::from_secs(15));
         (w.open, w.late) = (2, false);
-        assert!(w.left(1, t, budget).is_some());
+        assert!(w.left(1, t, budget, false).is_some());
         assert!(w.ran_out());
         // A second thread whose wait ends at the same time.
         assert!(!w.ran_out());
-        assert_eq!(w.left(1, t, budget), None);
-        assert_eq!(w.left(2, t, budget), None);
+        assert_eq!(w.left(1, t, budget, false), None);
+        assert_eq!(w.left(2, t, budget, false), None);
         assert!(!w.made());
-        assert_eq!(w.left(3, t, budget), None);
+        assert_eq!(w.left(3, t, budget, false), None);
         assert!(w.made());
-        assert_eq!(w.left(4, t, budget), Some(budget));
+        assert_eq!(w.left(4, t, budget, false), Some(budget));
+    }
+
+    /// A draw the title makes once has the long wait in a late spell too,
+    /// and shares its end with the others' before the same present.
+    #[test]
+    fn a_one_time_draw_waits_long_in_a_late_spell() {
+        let (mut w, t, budget) = (new(), Instant::now(), Duration::from_secs(15));
+        let s = Duration::from_secs;
+        w.open = 2;
+        assert_eq!(w.left(1, t, budget, false), Some(budget));
+        assert!(w.ran_out());
+        assert_eq!(w.left(1, t + s(5), budget, true), Some(s(10)));
+        assert_eq!(w.left(1, t + s(15), budget, true), None);
+        assert_eq!(w.left(2, t + s(16), budget, false), None);
+        assert_eq!(w.left(2, t + s(16), budget, true), Some(budget));
     }
 
     /// A pipeline made just as its wait ends leaves nothing late.
