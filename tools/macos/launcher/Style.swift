@@ -88,6 +88,19 @@ struct SidePanel<Main: View, Side: View>: View {
     }
 }
 
+/// Said where settings are changed while the game runs with the earlier ones.
+struct RunningNote: View {
+    @ObservedObject var s: Session
+    var body: some View {
+        if s.running && !s.settingUp {
+            Label("The game is running. What you change here is used the next time you start it.", systemImage: "info.circle")
+                .font(.callout).wraps().padding(.horizontal, 14).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(mint.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
 struct Heading: View {
     let text: String
     init(_ text: String) { self.text = text }

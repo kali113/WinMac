@@ -67,6 +67,7 @@ struct SettingsPage: View {
 
     private var chosenTab: some View {
         PageBody {
+            RunningNote(s: s)
             if tab == .picture { FramePath(settings: s.settings) }
             // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
             ViewThatFits(in: .horizontal) {
