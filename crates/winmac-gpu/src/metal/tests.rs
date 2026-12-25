@@ -4084,3 +4084,119 @@ fn a_dispatch_conflicts_with_what_was_written_before_it_since_the_last_point_of_
     s.run_poison();
     assert!(s.run_conflicts(&[], &[]));
 }
+
+/// `winmac_shader::emit::with_view_ends`: a scalar load at an offset the code works out gives 0 for every dword past
+/// the view's end, and what is there before it, with the memory behind the view full. Without it the same program
+/// reads that memory where the converter's bounds checks are off (Apple families 9 and 10).
+#[test]
+fn scalar_loads_stop_at_the_views_end_where_asked() {
+    use crate::descriptor::metal::Entry;
+    use winmac_shader::emit::{self, Options};
+    use winmac_shader::emit::root::{Visibility, with_root_signature};
+    use winmac_shader::native::{ComputeIo, StageIo};
+    use winmac_shader::{Container, HwStage, NativeProgram, ResourceType, RootParam, RootType, UsedResource};
+
+    let name = "scalar_loads_stop_at_the_views_end_where_asked";
+    let Some(m) = bridge(name) else { return };
+
+    // Wave32, 32 threads: s0 a byte offset, s4 the table (a raw view of pairs, then the output). Each thread stores
+    // the pair at s0 to its own eight bytes, as the makeup's blur reads its (offset, weight) pairs.
+    let words: Vec<u32> = vec![
+        0xBE85_0380,              // s_mov_b32 s5, 0
+        0xF408_0202, 0xFA00_0000, // s_load_dwordx4 s[8:11], s[4:5], 0
+        0xF408_0302, 0xFA00_0020, // s_load_dwordx4 s[12:15], s[4:5], 0x20
+        0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
+        0xF424_0404, 0x0000_0000, // s_buffer_load_dwordx2 s[16:17], s[8:11], s0
+        0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
+        0x3404_0083,              // v_lshlrev_b32 v2, 3, v0
+        0x7E02_0210,              // v_mov_b32 v1, s16
+        0x7E06_0211,              // v_mov_b32 v3, s17
+        0xE070_1000, 0x8003_0102, // buffer_store_dword v1, v2, s[12:15], 0 offen
+        0xE070_1004, 0x8003_0302, // buffer_store_dword v3, v2, s[12:15], 0 offen offset:4
+        0xBF81_0000,              // s_endpgm
+    ];
+    let mut empty = b"DXBC".to_vec();
+    empty.extend([0u8; 16]);
+    empty.extend([1u32, 32, 0].map(u32::to_le_bytes).concat());
+    let container_in = Container::parse(&empty).expect("an empty container");
+    let range = |kind, table_offset_dwords, stride| UsedResource {
+        kind, root: RootType::Table, table_offset_dwords, lower_bound: 0, stride, dwords: 4, user_data: 4, slot: 1,
+    };
+    let native = NativeProgram {
+        stage: HwStage::Cs,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![
+            RootParam { root: RootType::Constants, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 0, slot: 0 },
+            RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 1 },
+        ],
+        used: vec![range(ResourceType::Srv, 0, 8), range(ResourceType::Uav, 8, 0)],
+        io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [32, 1, 1] }),
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let ir = winmac_shader::ir::build(&native.code, false, 16).expect("ir");
+    let st = winmac_shader::structure::structure(&ir).expect("structure");
+    let res = winmac_shader::resource::track(&ir, &native.layout, HwStage::Cs, Some(&st)).expect("track");
+    let io = winmac_shader::io::raise(&ir, &native).expect("io");
+
+    // The view: two pairs, as the makeup's, with 0x7000_0000 + i in every dword of the memory it lies in.
+    const VIEW: u32 = 16;
+    let data = Memory::new(0x1_0000);
+    for (i, w) in data.bytes().chunks_exact_mut(4).enumerate() {
+        w.copy_from_slice(&(0x7000_0000 + i as u32).to_le_bytes());
+    }
+    let heap = Memory::new(0x1_0000);
+    let (wd, wh) = (m.wrap(data.at, data.len).expect("wrap the data"), m.wrap(heap.at, heap.len).expect("wrap the heap"));
+    let out = m.new_buffer(32 * 8).expect("the output");
+    // SAFETY: the heap's first two entries.
+    unsafe {
+        heap.at.cast::<Entry>().write(Entry { gpu: wd.gpu, view: 0, metadata: u64::from(VIEW) });
+        heap.at.cast::<Entry>().add(1).write(Entry { gpu: out.gpu, view: 0, metadata: 32 * 8 });
+    }
+    for wide_loads in [false, true] {
+        let options = Options { wide_loads, ..Default::default() };
+        let make = |ends: bool| {
+            let sh = emit::with_view_ends(ends, || emit::emit_with(&container_in, &native, &ir, &st, &io, &res, options)).expect("emit");
+            let built = crate::pipeline::layout::layout(&[(&sh, Visibility::All)], true, true);
+            m.compute_pipeline(&with_root_signature(&sh.dxil, &built.root.serialize()).expect("root signature"))
+        };
+        let (plain, ended) = match (make(false), make(true)) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(e), _) | (_, Err(e)) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            (a, b) => panic!("pipelines: {:?} {:?}", a.err(), b.err()),
+        };
+        let run = |pipe: ComputePipeline, offset: u32| -> [u32; 2] {
+            let mut root = [0u32; 16];
+            root[0] = offset;
+            let mut s = Stream::default();
+            s.dispatch(pipe.handle, pipe.threads, (wh.handle, 0), &root.map(u32::to_le_bytes).concat(), [1, 1, 1]);
+            s.barrier();
+            let serial = m.submit(&mut s).expect("submit");
+            assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+            assert_eq!(m.errors(), 0);
+            // SAFETY: the output's 64 dwords; the GPU is done.
+            let got = unsafe { std::slice::from_raw_parts(out.cpu as *const [u32; 2], 32) };
+            assert!(got.iter().all(|w| *w == got[0]), "every thread reads the same: {got:x?}");
+            got[0]
+        };
+        let mut read_past = 0;
+        for offset in [0, 8, 12, 16, 24, 48, 768] {
+            let there = [offset, offset + 4].map(|at| 0x7000_0000 + at / 4);
+            let console = [offset, offset + 4].map(|at| if at < VIEW { 0x7000_0000 + at / 4 } else { 0 });
+            assert_eq!(run(ended, offset), console, "wide_loads {wide_loads}, byte {offset}");
+            let without = run(plain, offset);
+            assert!(without == console || without == there, "byte {offset}: {without:x?}");
+            read_past += u32::from(without != console);
+        }
+        println!("{name}: wide_loads {wide_loads}: {read_past} of 5 loads past the end read the memory behind it without the fix");
+        for h in [plain.handle, ended.handle] {
+            m.release(h);
+        }
+    }
+    for h in [wd.handle, wh.handle, out.handle] {
+        m.release(h);
+    }
+}
