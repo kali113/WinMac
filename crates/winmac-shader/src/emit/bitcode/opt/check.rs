@@ -126,6 +126,94 @@ pub(crate) fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
+/// A module as it was written, to run beside another translation of the same program ([`same`]).
+pub(crate) struct Kept {
+    m: Module,
+    size: Option<[u32; 3]>,
+    bitcode: (usize, u64),
+}
+
+impl Kept {
+    /// Written blocks, instructions (joins included) and conditional branches.
+    pub(crate) fn shape(&self) -> (usize, usize, usize) {
+        self.m.written_shape()
+    }
+
+    /// How many calls of the DXIL operation `name` are written.
+    pub(crate) fn calls(&self, name: &str) -> usize {
+        self.m.written_calls(name)
+    }
+}
+
+thread_local! {
+    static KEEPING: Cell<bool> = const { Cell::new(false) };
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `make`, which translates a program, and gives what it gave with the module it wrote into the container
+/// `dxil` names.
+pub(crate) fn keeping<T>(make: impl FnOnce() -> T, dxil: impl FnOnce(&T) -> Option<&[u8]>) -> (T, Option<Kept>) {
+    KEPT.with(|k| k.borrow_mut().clear());
+    KEEPING.with(|k| k.set(true));
+    let made = make();
+    KEEPING.with(|k| k.set(false));
+    let all = KEPT.with(|k| std::mem::take(&mut *k.borrow_mut()));
+    let kept = dxil(&made).and_then(|dxil| {
+        let at = dxil.windows(4).position(|w| w == b"BC\xC0\xDE")?;
+        all.into_iter().rev().find(|k| dxil.get(at..at + k.bitcode.0).is_some_and(|b| fnv(b) == k.bitcode.1))
+    });
+    (made, kept)
+}
+
+/// Keeps the module `m` written as `bitcode`, if [`keeping`] asks.
+pub(crate) fn keep(m: Module, size: Option<[u32; 3]>, bitcode: &[u8]) {
+    if KEEPING.with(Cell::get) {
+        let kept = Kept { m, size, bitcode: (bitcode.len(), fnv(bitcode)) };
+        KEPT.with(|k| k.borrow_mut().push(kept));
+    }
+}
+
+/// What [`same`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Compared {
+    /// Every thread did the same in every run; the effects compared.
+    Same(usize),
+    Differs(String),
+    /// Not a compute program, a group too large to run in a test, or one the interpreter cannot run.
+    NotRun(String),
+}
+
+/// Runs whole thread groups of two translations of one compute program on the same made-up inputs, and compares what
+/// each thread stores outside group-shared memory, in order.
+pub(crate) fn same(want: &Kept, got: &Kept) -> Compared {
+    let Some(size) = want.size.filter(|s| (1..=256).contains(&s.iter().product::<u32>())) else {
+        return Compared::NotRun("not a compute program of at most 256 threads".into());
+    };
+    if got.size != Some(size) {
+        return Compared::Differs(format!("groups of {size:?} became {:?}", got.size));
+    }
+    if ssa(&want.m).is_ok()
+        && let Err(why) = ssa(&got.m)
+    {
+        return Compared::Differs(why);
+    }
+    let mut effects = 0;
+    // More inputs than [`GROUPS`]: user data must often be small for two lanes to name two views of the heap.
+    for n in 0..12u64 {
+        let (seed, back) = (n * 2 + 3 | if n % 4 == 3 { 0 } else { SMALL }, n % 2 == 1);
+        let a = Group::run(&want.m, seed, size, back);
+        if let Some(why) = a.fault {
+            return Compared::NotRun(why);
+        }
+        let b = Group::run(&got.m, seed, size, back);
+        if let Some(why) = differs(&a, &b) {
+            return Compared::Differs(format!("group {n}: {why}"));
+        }
+        effects += a.threads.iter().map(Vec::len).sum::<usize>();
+    }
+    Compared::Same(effects)
+}
+
 /// The state of a module before the passes, for [`after`].
 pub(crate) struct Before {
     shape: (usize, usize, usize),
@@ -518,12 +606,17 @@ pub(super) fn pure(m: &Module, seed: u64, inst: &Inst, args: &[u64]) -> u64 {
         }
         Op::Extract(_, n) => fit(m, ty, small(seed, hash(seed, &[5, args[0], u64::from(*n)]))),
         Op::Gep(t, ..) => {
-            let mut w = vec![6, u64::from(t.0)];
+            let mut w = vec![6, type_word(m, *t)];
             w.extend(args);
             hash(seed, &w)
         }
         _ => unreachable!("not a pure operation"),
     }
+}
+
+/// The address of global `g`: by its name, as [`type_word`].
+pub(super) fn global(m: &Module, g: u32, seed: u64) -> u64 {
+    hash(seed, &[1, name_word(&m.globals[g as usize].name)])
 }
 
 /// `x` as a value of type `ty` holds it.
@@ -533,6 +626,23 @@ pub(super) fn fit(m: &Module, ty: Ty, x: u64) -> u64 {
         TypeDef::Float => x & 0xFFFF_FFFF,
         TypeDef::Half => x & 0xFFFF,
         _ => x,
+    }
+}
+
+/// Type `ty` as a word that does not depend on when a module made it, so that runs of two translations of one
+/// program compare.
+pub(super) fn type_word(m: &Module, ty: Ty) -> u64 {
+    match &m.types[ty.0 as usize] {
+        TypeDef::Int(b) => hash(0, &[1, u64::from(*b)]),
+        TypeDef::Half => 2,
+        TypeDef::Float => 3,
+        TypeDef::Struct(Some(name), _) => hash(0, &[4, name_word(name)]),
+        TypeDef::Struct(None, of) => {
+            hash(0, &[5].into_iter().chain(of.iter().map(|&t| type_word(m, t))).collect::<Vec<_>>())
+        }
+        TypeDef::Array(n, of) => hash(0, &[6, u64::from(*n), type_word(m, *of)]),
+        TypeDef::Ptr(of, space) => hash(0, &[7, u64::from(*space), type_word(m, *of)]),
+        TypeDef::Void | TypeDef::Func(..) => 8,
     }
 }
 
@@ -546,7 +656,7 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
         },
         Const::Float(b) => u64::from(*b),
         Const::Undef => {
-            let x = hash(seed, &[0xBAD, u64::from(ty.0)]);
+            let x = hash(seed, &[0xBAD, type_word(m, *ty)]);
             match m.types[ty.0 as usize] {
                 TypeDef::Int(b) => x & mask(b),
                 TypeDef::Float => x & 0xFFFF_FFFF,
@@ -557,7 +667,7 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
             let f: Vec<u64> = fields.iter().map(|&f| constant(m, f, seed)).collect();
             hash(
                 seed,
-                &[u64::from(ty.0)].into_iter().chain(f).collect::<Vec<_>>(),
+                &[type_word(m, *ty)].into_iter().chain(f).collect::<Vec<_>>(),
             )
         }
     }
@@ -590,7 +700,7 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
         match v {
             V::Inst(i) => vals[i as usize].ok_or_else(|| format!("%{i} read before it ran")),
             V::Const(c) => Ok(constant(m, c, seed)),
-            V::Global(g) => Ok(hash(seed, &[1, u64::from(g)])),
+            V::Global(g) => Ok(global(m, g, seed)),
             V::Func(f) => Ok(hash(seed, &[2, u64::from(f)])),
         }
     };
