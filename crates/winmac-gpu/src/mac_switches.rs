@@ -474,6 +474,20 @@ pub(crate) fn texture_width_waterfall() -> bool {
     })
 }
 
+/// Whether each lane of a loop over textures inside one over samplers samples its own texture in one pass
+/// (`winmac_shader::emit::Options::guarded_texture_waterfall`): only with `WINMAC_GUARDED_TEXTURE_WATERFALL=1`. The
+/// same results; it changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn guarded_texture_waterfall() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_GUARDED_TEXTURE_WATERFALL").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_GUARDED_TEXTURE_WATERFALL=1: loops over textures inside loops over samplers are one pass");
+        }
+        on
+    })
+}
+
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`winmac_shader::emit::Options::halves_whole_wave`):

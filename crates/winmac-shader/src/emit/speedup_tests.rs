@@ -59,7 +59,10 @@ fn launcher() -> Options {
 
 /// The switches under test: a name, and the options with it on.
 type Switch = (&'static str, fn(Options) -> Options);
-const SWITCHES: &[Switch] = &[("texture width waterfall", |o| Options { texture_width_waterfall: true, ..o })];
+const SWITCHES: &[Switch] = &[
+    ("texture width waterfall", |o| Options { texture_width_waterfall: true, ..o }),
+    ("guarded texture waterfall", |o| Options { guarded_texture_waterfall: true, ..o }),
+];
 
 /// `options` with every switch of [`SWITCHES`] on.
 fn all_on(options: Options) -> Options {
@@ -371,4 +374,20 @@ fn a_width_asked_for_by_each_lane_is_the_loops() {
     // With the clean-up passes the loop itself does.
     let [_, (off, on)] = &both;
     assert_eq!([off, on].map(|m| m.shape().2), [1, 0]);
+}
+
+#[test]
+fn a_texture_sampled_by_each_lane_under_its_guard_is_the_loops() {
+    use crate::resource::nested_tests::{NESTED, sampler_outside};
+    for words in [NESTED.to_vec(), sampler_outside()] {
+        let both = exact(&wave(&words), |o| Options { guarded_texture_waterfall: true, ..o });
+        for (off, on) in &both {
+            // The outer loop's first lane stays.
+            assert_eq!([off, on].map(|m| m.calls("dx.op.waveReadLaneFirst.i32")), [2, 1]);
+            assert_eq!([off, on].map(|m| m.calls("dx.op.sampleLevel.f32")), [1, 1]);
+        }
+        // Behind the clean-up passes a branch over the sample is left of the inner loop.
+        let [_, (off, on)] = &both;
+        assert_eq!([off, on].map(|m| m.shape().2), [2, 2]);
+    }
 }

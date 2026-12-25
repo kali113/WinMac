@@ -1036,6 +1036,10 @@ pub struct Options {
     /// pass, with each lane asking for its own (`resource::width`; `WINMAC_TEXTURE_WIDTH_WATERFALL`). Exact, or the
     /// loop stays as it was. The shader cache keys on it. Mac.
     pub texture_width_waterfall: bool,
+    /// Mac: in a waterfall loop over textures inside one over samplers, every lane the outer loop picked samples its own
+    /// texture in one pass, behind that lane's condition (`resource::nested`, `lower::nested_image`). The same results.
+    /// With [`Self::host_wave32`], for wave32 compute programs whose samples have an explicit level.
+    pub guarded_texture_waterfall: bool,
     /// A traced ray must also have every component of its origin and
     /// direction finite and a direction that is not zero, or it is a miss
     /// (`lower::bvh`'s `ray_valid`; sahib453/WinMac#512). The console's walk of
@@ -1374,6 +1378,11 @@ pub fn translate_with(container: &[u8], options: Options) -> Result<HostShader, 
     // (A console wave of 32 lanes is one host wave there.)
     let more = resource::MoreLoops {
         width: options.texture_width_waterfall && options.host_wave32,
+        // (Neither marks nor gathers for a minimum are made behind a lane's condition.)
+        nested: options.guarded_texture_waterfall
+            && options.host_wave32
+            && !options.view_marks
+            && !options.min_gather_samples,
     };
     let prep = prepare_for(container, options.thread_counts, more)?;
     let made = emit_pruned(
@@ -1390,7 +1399,7 @@ pub fn translate_with(container: &[u8], options: Options) -> Result<HostShader, 
     );
     if made.is_err() && !prep.res.waterfall.more.is_empty() {
         // Refused with those loops taken, it may translate as it did without.
-        return translate_with(container, Options { texture_width_waterfall: false, ..options });
+        return translate_with(container, Options { texture_width_waterfall: false, guarded_texture_waterfall: false, ..options });
     }
     made
 }

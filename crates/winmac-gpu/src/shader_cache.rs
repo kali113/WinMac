@@ -676,6 +676,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And loops over textures inside loops over samplers taken in one pass
+    // (`WINMAC_GUARDED_TEXTURE_WATERFALL=1`); off, nothing.
+    let key = if options.guarded_texture_waterfall {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"guarded texture waterfall");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And lane-dependent inputs kept out of the values one per console wave
     // (`WINMAC_HALVES_UNIFORM_STRICT=1`); off, nothing.
     let key = if options.halves_uniform_strict {
@@ -886,6 +896,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         halves_uniform_strict: crate::mac_switches::uniform_strict(),
         uniform_first: crate::mac_switches::uniform_first(),
         texture_width_waterfall: crate::metal::on() && crate::mac_switches::texture_width_waterfall(),
+        guarded_texture_waterfall: crate::metal::on() && crate::mac_switches::guarded_texture_waterfall(),
         atomic_native: atomic_locks() && crate::mac_switches::native_atomics(),
         ray_strict: crate::mac_switches::ray_strict(),
         nan_bits: crate::mac_switches::nan_bits(),
@@ -1652,6 +1663,7 @@ mod tests {
         let off = winmac_shader::emit::Options::default();
         let on = [
             winmac_shader::emit::Options { texture_width_waterfall: true, ..off },
+            winmac_shader::emit::Options { guarded_texture_waterfall: true, ..off },
         ];
         let keys: std::collections::HashSet<_> = on.iter().chain([&off]).map(|o| *translation_build(*o)).collect();
         assert_eq!(keys.len(), on.len() + 1);

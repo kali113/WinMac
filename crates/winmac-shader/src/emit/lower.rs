@@ -42,6 +42,7 @@ pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
 mod mac;
 mod mesh;
+mod nested_image;
 mod quad_swap;
 mod thread_counts;
 mod together;
@@ -9686,8 +9687,11 @@ impl<'a> Lower<'a> {
     /// An image instruction, its reads of texture views marked (module
     /// notes, "Read marks") after it.
     fn image(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        if let Some(done) = self.nested_image(inst, b, i) {
+            return done;
+        }
         self.s.texture_reads.clear();
-        let lowered = self.image_op(inst, b, i);
+        let lowered = self.image_op(inst, b, i, false);
         for index in std::mem::take(&mut self.s.texture_reads) {
             if lowered.is_ok() {
                 self.mark_view_read(index);
@@ -9792,7 +9796,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn image_op(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+    fn image_op(&mut self, inst: &Inst, b: usize, i: usize, guarded: bool) -> Result<(), Why> {
         let Fields::Image {
             data,
             addr,
@@ -9819,7 +9823,7 @@ impl<'a> Lower<'a> {
         // A load or sample with no channel enabled returns the first.
         let dmask = if *dmask == 0 { &1 } else { dmask };
         let site = (b, i);
-        let guard = self.guard(b, i)?;
+        let guard = if guarded { None } else { self.guard(b, i)? };
         let c = self.cur;
         let (kind, coords) = match dim {
             0 => (1, 1),
