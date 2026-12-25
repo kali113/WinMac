@@ -106,6 +106,18 @@ pub(crate) fn scene_plane(colour_spaces: &[u32]) -> Option<usize> {
     colour_spaces.iter().position(|&c| c == HDR10)
 }
 
+/// What the "presented planes" log line calls the picture shown. `on`: HDR output is on
+/// ([`display_info`]); `scene`: a plane in colour space 12 is shown ([`scene_plane`]). Only the colour
+/// space tells HDR10: a 10-bit plane in an SDR colour space is an SDR picture.
+#[cfg(any(windows, test))]
+pub(crate) fn picture(on: bool, scene: bool) -> &'static str {
+    match (on, scene) {
+        (true, true) => "the title's own HDR10",
+        (true, false) => "SDR, converted for the HDR10 layer",
+        (false, _) => "SDR",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +128,16 @@ mod tests {
         assert_eq!(scene_plane(&[HDR10, 0]), Some(0));
         assert_eq!(scene_plane(&[0, 0]), None);
         assert_eq!(scene_plane(&[]), None);
+    }
+
+    #[test]
+    fn the_log_names_the_picture_by_its_colour_space() {
+        // 0: SDR (sRGB), 1: linear scRGB, 12: HDR10. A 10-bit plane in any but 12 is SDR.
+        for spaces in [vec![0], vec![1], vec![0, 0], vec![]] {
+            assert_eq!(picture(true, scene_plane(&spaces).is_some()), "SDR, converted for the HDR10 layer", "{spaces:?}");
+        }
+        assert_eq!(picture(true, scene_plane(&[0, HDR10]).is_some()), "the title's own HDR10");
+        assert_eq!(picture(false, true), "SDR");
     }
 
     #[test]
