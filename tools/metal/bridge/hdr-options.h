@@ -69,11 +69,16 @@ static float hdr_preset(int p, enum hdr_option_id o)
     }
 }
 
+// What the settings menu asks while the title runs, in thousandths and one more; 0: nothing, as the environment says.
+static _Atomic uint32_t hdr_menu[HDR_OPTIONS];
+
 // Option `o` as it stands now.
 static float hdr_option(enum hdr_option_id o)
 {
     static float env[HDR_OPTIONS];
     static _Atomic int read[HDR_OPTIONS];
+    uint32_t menu = atomic_load_explicit(&hdr_menu[o], memory_order_relaxed);
+    if (menu) return (float)(menu - 1) / 1000.0f;
     if (!atomic_load_explicit(&read[o], memory_order_acquire)) {
         env[o] = hdr_option_parse(o, getenv(hdr_options[o].name));
         atomic_store_explicit(&read[o], 1, memory_order_release);

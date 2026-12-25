@@ -530,6 +530,19 @@ If memory is tight or textures turn to coloured noise:
 
 **Screen effects.** The last four rows are screen-effect rows from earlier GPL-3.0-or-later projects (see [NOTICE](../NOTICE)), from Darner, ported in `crates/winmac-shader/src/emit/postfx.rs`: the console code of a program is patched before translation, and only where it has exactly the shape looked for. A switch that is off translates only the programs it changes again, under keys of their own; every other program keeps its translation. In WinMac.app they are **Graphics → Screen effects**, and a change applies on the next start. To check a cache's programs: `WINMAC_TEST_POSTFX_DIR=<cache>/shader-containers cargo test --release -p winmac-shader --lib postfx::tests::real_containers -- --ignored --nocapture`.
 
+### Fitting HDR10 to your screen
+
+With `WINMAC_HDR=1` on a screen with headroom, the F10 menu's Picture page has rows for the switches whose names start with `WINMAC_HDR_` in the table above. They change at once and are kept in `settings.ini`. In this order:
+
+1. **HDR preset**: the one for your screen. `xdr` lets macOS say the peak.
+2. **HDR before / after**: on, so the left half shows the title's own picture while you change the rest.
+3. **HDR paper white**, looking at a white wall in shade: lower it if the wall glows.
+4. **HDR peak** and **HDR tone mapper**, looking at clouds near the sun: the detail in them should stay.
+5. **HDR black level**, in a dark room: only if dark things run together.
+6. **HDR HUD brightness**, then **HDR before / after** off.
+
+They need the Metal 4 queue and presenter, which the launcher turns on from macOS 26. With all of them at default the HDR10 picture is shown as before.
+
 ### HDR10 with a separate HUD
 
 Applies to: Apple family 10 (M5), measured on M5 Pro only, macOS 26 or newer.

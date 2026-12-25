@@ -138,10 +138,17 @@ static id<MTLLibrary> hdr_library(NSString *present_source, int convert, NSError
 }
 
 // 30: what HDR10 output can show, in nits; `on` 0 for SDR. The headrooms are the screens' (for the log).
+// Called with `on` over 0 it sets option `on` - 1 of hdr-options.h instead, for the settings menu (hdr.rs): `max_nits` is its
+// value in thousandths and one more, 0 for what the environment says.
+#include "hdr-options.h"
 struct display_args { u64 on; double max_nits, paper_white, headroom_now, headroom_most; };
 static NTSTATUS hdr_display(void *p)
 {
     struct display_args *a = p;
+    if (a->on) {
+        if (a->on <= HDR_OPTIONS) atomic_store(&hdr_menu[a->on - 1], (uint32_t)a->max_nits);
+        return 0;
+    }
     @autoreleasepool {
         double h = hdr_headroom();
         a->on = h > 0.0;
