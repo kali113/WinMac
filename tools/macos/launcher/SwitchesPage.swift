@@ -125,6 +125,7 @@ struct SwitchesPage: View {
                         if let reason = s.settings.inactiveReason(info.key), !PadOptions.keys.contains(info.key) {
                             Text(reason).foregroundStyle(warning).wraps()
                         }
+                        if let option = allOptions.first(where: { $0.id == info.key }) { OptionPicker(s: s, option: option) }
                         Button("Open in " + (SettingsTab.holding(info.key) == nil ? "Controls" : "Settings")) { show(info.key) }
                     } else {
                         // A field of its own for each switch: a shared one would carry typed text over to the next.
@@ -201,7 +202,7 @@ private struct SwitchRow: View {
                 Text(chips).font(.callout).foregroundStyle(.secondary).frame(width: 128, alignment: .leading)
                     .help("The chips it was tested on")
             }
-            control.frame(width: 140, alignment: .trailing)
+            control.frame(width: 170, alignment: .trailing)
         }.padding(.vertical, 4)
     }
 
@@ -216,6 +217,8 @@ private struct SwitchRow: View {
     @ViewBuilder private var control: some View {
         if let decider = managed ? nil : s.settings.decider(info.key) {
             link(decider.name, help: "\(decider.name) decides this one") { open(decider.id) }
+        } else if let option = allOptions.first(where: { $0.id == info.key }) {
+            OptionPicker(s: s, option: option) { select(false) }.help(s.settings.inactiveReason(info.key) ?? info.key)
         } else if managed {
             link(s.settings.values[info.key].map(info.label) ?? standard, help: "Open where this option lives") { open(info.key) }
         } else if info.choices != nil {
