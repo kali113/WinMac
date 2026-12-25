@@ -30,6 +30,10 @@ mod after;
 pub mod callhook;
 #[cfg(windows)]
 pub mod detour;
+#[cfg(windows)]
+mod known_stop;
+#[cfg(windows)]
+pub use known_stop::name_stop;
 pub mod relocate;
 #[cfg(windows)]
 mod replay;
