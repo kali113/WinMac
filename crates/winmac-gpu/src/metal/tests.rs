@@ -803,6 +803,138 @@ fn rectangle_lists_draw_through_the_geometry_emulation() {
     }
 }
 
+/// `WINMAC_METAL_RECT_DIRECT`: rectangle lists drawn as triangles by a vertex program that completes them itself give
+/// the picture they give through the geometry emulation, drawn directly and by indirect records (one that ends within
+/// a rectangle, one that starts at the fifth). The vertex program is a console's: rectangle r = vertex / 3 in cell
+/// (r % 4, r / 4) of a 64x64 target, 8x8 pixels, with corners at the right angle, along x and along y.
+#[cfg(winmac_dxc_metal)]
+#[test]
+fn rectangle_lists_draw_the_same_as_triangles() {
+    use winmac_shader::dxbc::Container;
+    use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    use winmac_shader::emit::{Options, emit_with, rect_corners_why, rectangle_gs};
+    use winmac_shader::native::{HwStage, NativeProgram, StageIo};
+    use winmac_shader::{io, ir, resource, structure};
+    let name = "rectangle_lists_draw_the_same_as_triangles";
+    let Some(m) = bridge(name) else { return };
+    let vop1 = |op: u32, dst: u32, src: u32| 0x7E00_0000 | dst << 17 | op << 9 | src;
+    let vop2 = |op: u32, dst: u32, a: u32, b: u32| op << 25 | dst << 17 | b << 9 | a;
+    let (v, k) = (|n: u32| 256 + n, |n: u32| 128 + n);
+    let (add, sub, shr, shl, and) = (37, 38, 22, 26, 27);
+    let (add_floats, mul) = (3, 8);
+    let (to_float, to_whole) = (6, 7);
+    #[rustfmt::skip]
+    let words = [
+        vop1(to_float, 1, v(0)), vop2(mul, 1, 0xFF, 1), 0.3334f32.to_bits(),
+        vop1(to_whole, 1, v(1)), // v1: the rectangle, a third of the vertex
+        vop2(shl, 2, k(1), 1),
+        vop2(add, 2, v(2), 1), // v2: three times that
+        vop2(sub, 2, v(0), 2), // v2: the corner
+        vop2(and, 3, k(3), 1), // the column
+        vop2(shr, 4, k(2), 1), // the row
+        vop2(and, 5, k(1), 2), // along x
+        vop2(shr, 6, k(1), 2), // along y
+        vop1(to_float, 3, v(3)), vop1(to_float, 4, v(4)), vop1(to_float, 5, v(5)), vop1(to_float, 6, v(6)),
+        vop2(mul, 3, 0xF0, 3), vop2(mul, 4, 0xF0, 4), // halves
+        vop2(mul, 5, 0xFF, 5), 0.25f32.to_bits(), vop2(mul, 6, 0xFF, 6), 0.25f32.to_bits(),
+        vop2(add_floats, 3, v(3), 5), vop2(add_floats, 4, v(4), 6),
+        vop2(add_floats, 3, 0xFF, 3), (-0.875f32).to_bits(), vop2(add_floats, 4, 0xFF, 4), (-0.875f32).to_bits(),
+        vop1(1, 5, k(0)), vop1(1, 6, 0xF2),
+        0xF800_08CF, 0x0605_0403, 0xBF81_0000,
+    ];
+    let native = NativeProgram {
+        stage: HwStage::Vs,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Vs { inputs: vec![], outputs: vec![] },
+        code: words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    };
+    let container = Container::parse(DRAW_RECT).unwrap();
+    let program = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+    let flow = structure::structure(&program).unwrap();
+    let resources = resource::track(&program, &native.layout, native.stage, Some(&flow)).unwrap();
+    let inputs = io::raise(&program, &native).unwrap();
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let [vertex, direct] = [false, true].map(|rect_corners| {
+        let options = Options { rect_corners, ..Default::default() };
+        let shader = emit_with(&container, &native, &program, &flow, &inputs, &resources, options).unwrap();
+        assert_eq!(rect_corners_why(), None);
+        with_root_signature(&shader.dxil, &layout.for_stage(Visibility::Vertex).serialize()).unwrap()
+    });
+    assert_ne!(vertex, direct);
+    let geometry = rectangle_gs(&vertex).expect("the rectangle geometry shader");
+    let pixel = with_root_signature(DRAW_PS, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    // One, one, add: a corner drawn twice shows.
+    targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
+    let programs = [crate::metal::Program::Geometry { vertex: &vertex, geometry: &geometry }, crate::metal::Program::Vertex(&direct)];
+    let mut pipelines = Vec::new();
+    for program in programs {
+        match m.render_pipeline(program, Some(&pixel), &targets, &[]) {
+            Ok(p) => pipelines.push(p),
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        }
+    }
+    let memory = Memory::new(1 << 16);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    memory.words()[..8].copy_from_slice(&[13, 1, 0, 0, 12, 1, 12, 0]);
+    let colour = [0.25f32, 0.125, 0.375, 0.25];
+    let arguments: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+    let picture = |direct: bool, indirect: bool| {
+        let pipeline = &pipelines[usize::from(direct)];
+        let target = m
+            .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
+            .expect("target");
+        let mut s = Stream::default();
+        let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+        s.pass(&[(attachment, [0.0; 4])], None, None, (64, 64), 1, 1);
+        s.render_pipeline(pipeline.handle, 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, 64.0, 64.0, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, 64, 64]]);
+        s.args(if direct { stream::RenderStage::Vertex } else { stream::RenderStage::Object }, (0, 0), &[]);
+        s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+        match (direct, indirect) {
+            (false, false) => s.draw_geometry(pipeline.threads, None, 24, 1, 0, 0, 0),
+            (true, false) => s.draw(3, 0, crate::pipeline::rect_direct::vertices(24, 0).unwrap(), 1, 0),
+            (_, true) => {
+                let what = if direct { stream::Indirect::Rectangles } else { stream::Indirect::Geometry { sizes: pipeline.threads, indices: None } };
+                s.indirect(what, (w.handle, 0), 16, 2, None, 1 << 20);
+            }
+        }
+        s.end_pass();
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        m.texture_region(target.handle, false, (64, 64), pixels.as_mut_ptr(), 256);
+        m.release(target.handle);
+        pixels
+    };
+    for indirect in [false, true] {
+        let [by_geometry, by_triangles] = [false, true].map(|direct| picture(direct, indirect));
+        let covered = by_geometry.chunks(4).filter(|p| p[3] != 0).count();
+        assert!(indirect || covered == 8 * 64, "{covered} pixels of eight rectangles");
+        let wrong = by_geometry.chunks(4).zip(by_triangles.chunks(4)).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "indirect {indirect}: {wrong} of 4096 pixels differ");
+    }
+    for h in [w.handle, pipelines[0].handle, pipelines[1].handle] {
+        m.release(h);
+    }
+}
+
 #[cfg(winmac_dxc_metal)]
 const PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-pages.dxil"));
 
