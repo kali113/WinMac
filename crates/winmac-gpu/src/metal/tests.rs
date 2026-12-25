@@ -4295,3 +4295,133 @@ fn scalar_loads_stop_at_the_views_end_where_asked() {
         m.release(h);
     }
 }
+
+/// `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=5`: of two indirect dispatches the first, behind a drain, goes through the
+/// clamp and the second runs from the arguments themselves. The clamp cuts an axis to 65,535 groups, so a record of
+/// {1, 70000, 1} shows by its count which way it went. The record is written by a dispatch earlier in the same
+/// submission (memory holds zeros at the submit), so stale arguments would run nothing. Each value of the switch is
+/// checked in a process of its own; the test expects what the environment asks for.
+#[test]
+fn the_dispatch_behind_a_drain_keeps_its_clamped_copy() {
+    use crate::descriptor::metal::Entry;
+    use winmac_shader::emit::{self, Options};
+    use winmac_shader::emit::root::{Visibility, with_root_signature};
+    use winmac_shader::native::{ComputeIo, StageIo};
+    use winmac_shader::{Container, HwStage, NativeProgram, ResourceType, RootParam, RootType, UsedResource};
+
+    const ASKED: u32 = 70_000;
+    const CLAMPED: u32 = 65_535;
+    let name = "the_dispatch_behind_a_drain_keeps_its_clamped_copy";
+    let Some(m) = bridge(name) else { return };
+    let mut empty = b"DXBC".to_vec();
+    empty.extend([0u8; 16]);
+    empty.extend([1u32, 32, 0].map(u32::to_le_bytes).concat());
+    let container_in = Container::parse(&empty).expect("an empty container");
+    // One thread a group; the table in s4: the record at dword 0, the counter at dword 8.
+    let make = |words: &[u32]| -> Option<ComputePipeline> {
+        let range = |table_offset_dwords| UsedResource {
+            kind: ResourceType::Uav, root: RootType::Table, table_offset_dwords, lower_bound: 0, stride: 0, dwords: 4, user_data: 4, slot: 0,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 16,
+            layout: vec![RootParam { root: RootType::Table, table_offset_dwords: 0, sgprs: 1, base_register: 0, user_data: 4, slot: 0 }],
+            used: vec![range(0), range(8)],
+            io: StageIo::Cs(ComputeIo { rsrc2: 0, threads: [1, 1, 1] }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let ir = winmac_shader::ir::build(&native.code, false, 16).expect("ir");
+        let st = winmac_shader::structure::structure(&ir).expect("structure");
+        let res = winmac_shader::resource::track(&ir, &native.layout, HwStage::Cs, Some(&st)).expect("track");
+        let io = winmac_shader::io::raise(&ir, &native).expect("io");
+        let sh = emit::emit_with(&container_in, &native, &ir, &st, &io, &res, Options::default()).expect("emit");
+        let built = crate::pipeline::layout::layout(&[(&sh, Visibility::All)], true, true);
+        match m.compute_pipeline(&with_root_signature(&sh.dxil, &built.root.serialize()).expect("root signature")) {
+            Ok(p) => Some(p),
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                None
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        }
+    };
+    let Some(producer) = make(&[
+        0xBE85_0380,              // s_mov_b32 s5, 0
+        0xF408_0302, 0xFA00_0000, // s_load_dwordx4 s[12:15], s[4:5], 0
+        0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
+        0x7E04_0280,              // v_mov_b32 v2, 0
+        0x7E02_0281,              // v_mov_b32 v1, 1
+        0x7E06_02FF, ASKED,       // v_mov_b32 v3, 70000
+        0xE070_1000, 0x8003_0102, // buffer_store_dword v1, v2, s[12:15], 0 offen
+        0xE070_1004, 0x8003_0302, // buffer_store_dword v3, v2, s[12:15], 0 offen offset:4
+        0xE070_1008, 0x8003_0102, // buffer_store_dword v1, v2, s[12:15], 0 offen offset:8
+        0xBF81_0000,              // s_endpgm
+    ]) else { return };
+    let Some(counter) = make(&[
+        0xBE85_0380,              // s_mov_b32 s5, 0
+        0xF408_0302, 0xFA00_0020, // s_load_dwordx4 s[12:15], s[4:5], 0x20
+        0xBF8C_C07F,              // s_waitcnt lgkmcnt(0)
+        0x7E04_0280,              // v_mov_b32 v2, 0
+        0x7E02_0281,              // v_mov_b32 v1, 1
+        0xE0C8_1000, 0x8003_0102, // buffer_atomic_add v1, v2, s[12:15], 0 offen
+        0xBF81_0000,              // s_endpgm
+    ]) else { return };
+    let mode = std::env::var("WINMAC_METAL_DIRECT_INDIRECT_COMPUTE").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let (drained, plain) = match mode {
+        0 => (CLAMPED, CLAMPED),
+        5 => (CLAMPED, ASKED),
+        _ => (ASKED, ASKED),
+    };
+    let (heap, record, count) = (Memory::new(0x1_0000), Memory::new(0x1_0000), Memory::new(0x1_0000));
+    let [wh, wr, wc] = [&heap, &record, &count].map(|b| m.wrap(b.at, b.len).expect("wrap"));
+    // SAFETY: the heap's first two entries.
+    unsafe {
+        heap.at.cast::<Entry>().write(Entry { gpu: wr.gpu, view: 0, metadata: 256 });
+        heap.at.cast::<Entry>().add(1).write(Entry { gpu: wc.gpu, view: 0, metadata: 256 });
+    }
+    // `drains`: before which of the three dispatches the stream drains.
+    for (drains, want) in [([false; 3], 3 * plain), ([true, false, false], drained + 2 * plain), ([true, false, true], 2 * drained + plain)] {
+        for round in 0..8 {
+            record.words().fill(0);
+            count.words().fill(0);
+            let mut s = Stream::default();
+            s.dispatch(producer.handle, producer.threads, (wh.handle, 0), &[0u8; 64], [1, 1, 1]);
+            s.barrier();
+            for drain in drains {
+                if drain {
+                    s.drain(false);
+                }
+                let what = stream::Indirect::Dispatch { pipeline: counter.handle, threads: counter.threads, heaps: (wh.handle, 0), arguments: &[0u8; 64] };
+                s.indirect(what, (wr.handle, 0), 16, 1, None, 1 << 20);
+                s.barrier();
+            }
+            let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+            assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+            assert_eq!(m.errors(), 0);
+            assert_eq!(count.words()[0], want, "mode {mode}, drains {drains:?}, round {round}");
+        }
+    }
+    println!("{name}: mode {mode}: behind a drain {drained} groups, else {plain}");
+    // What the way costs: 400 dispatches of one group, a barrier after each and one drain, as a frame has them. GPU
+    // time a submission, over 31 (it is told a little after the wait). Printed only: it differs by chip and by load.
+    record.words()[..3].fill(1);
+    let before = GPU_NS.load(Ordering::Relaxed);
+    for _ in 0..31 {
+        let mut s = Stream::default();
+        s.drain(false);
+        for _ in 0..400 {
+            let what = stream::Indirect::Dispatch { pipeline: counter.handle, threads: counter.threads, heaps: (wh.handle, 0), arguments: &[0u8; 64] };
+            s.indirect(what, (wr.handle, 0), 16, 1, None, 1 << 20);
+            s.barrier();
+        }
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let spent = GPU_NS.load(Ordering::Relaxed) - before;
+    println!("{name}: mode {mode}: 400 small dispatches in {:.2} ms of GPU time", spent as f64 / 31e6);
+    for h in [wh.handle, wr.handle, wc.handle, producer.handle, counter.handle] {
+        m.release(h);
+    }
+}
