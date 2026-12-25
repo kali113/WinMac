@@ -58,4 +58,27 @@ OBJC
 } > "$root/check.m"
 /usr/bin/clang -fobjc-arc -Wall -Werror "$root/check.m" -framework Foundation -framework Metal -framework MetalFX -o "$root/check"
 "$root/check"
+
+# When the Metal 4 scaler may read the finished picture itself (WINMAC_METAL_PRESENT_DIRECT).
+{
+    printf '%s\n' '#include <assert.h>'
+    sed -n '/^static int present_direct_ok(/,/^}/p' tools/metal/bridge/present-scale.h
+    cat <<'C'
+int main(void)
+{
+    assert(present_direct_ok(1, 1, 5, 1, 1));
+    assert(!present_direct_ok(0, 1, 5, 1, 1)); // off: always the copy
+    assert(!present_direct_ok(1, 0, 5, 1, 1)); // nothing has signalled the fence yet
+    assert(!present_direct_ok(1, 1, 4, 1, 1)); // the scaler may not read it
+    assert(!present_direct_ok(1, 1, 5, 3, 1)); // not in every way it needs
+    assert(!present_direct_ok(1, 1, 5, 1, 0)); // an array or shared memory
+    return 0;
+}
+C
+} > "$root/direct.c"
+cc -Wall -Werror "$root/direct.c" -o "$root/direct"
+"$root/direct"
+# Both pictures go through it, and no other place makes the copy.
+[ "$(grep -c '^ *mtl4_fx4_encode(' tools/metal/bridge/mtl4-fx.h)" = 2 ] || { echo "the made and the real picture do not share the scaler's encoding" >&2; exit 1; }
+if grep -q 'toTexture:fx4_in' tools/metal/bridge/mtl4-fx.h; then echo "a copy outside present-scale.h" >&2; exit 1; fi
 echo 'Present filter tests passed'
