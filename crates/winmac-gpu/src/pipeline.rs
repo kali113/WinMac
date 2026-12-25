@@ -147,6 +147,33 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 #[cfg(any(windows, target_os = "macos"))]
 static SPILL_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 
+/// The containers earlier runs left in [`SPILL_DIR`], by their BLAKE3, with their files' sizes: read from its folders
+/// once at the start ([`list_spilled`]), so a container already there costs no look at the disk. Unset until the
+/// list is whole; a container that comes before then has its file opened, as every one of them had.
+#[cfg(any(windows, target_os = "macos"))]
+static SPILLED_BEFORE: OnceLock<HashMap<[u8; 32], u64>> = OnceLock::new();
+
+/// The whole containers in `dir`, by the names [`spill_path`] gives them. A folder that can't be read gives none.
+#[cfg(any(windows, target_os = "macos"))]
+fn list_spilled(dir: &std::path::Path) -> HashMap<[u8; 32], u64> {
+    let mut found = HashMap::new();
+    for shard in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(shard.path()).into_iter().flatten().flatten() {
+            let name = file.file_name();
+            // A file still under its temporary name ends in `.tmp`.
+            let Some(hash) = name.to_str().and_then(|n| n.strip_suffix(".bin")).and_then(|n| blake3::Hash::from_hex(n).ok())
+            else {
+                continue;
+            };
+            // On Windows the size comes with the name.
+            if let Ok(m) = file.metadata() {
+                found.insert(*hash.as_bytes(), m.len());
+            }
+        }
+    }
+    found
+}
+
 /// The file a container with BLAKE3 `full` is kept in.
 #[cfg(any(windows, target_os = "macos"))]
 fn spill_path(dir: &std::path::Path, full: &[u8; 32]) -> std::path::PathBuf {
@@ -160,15 +187,19 @@ fn spill_path(dir: &std::path::Path, full: &[u8; 32]) -> std::path::PathBuf {
 #[cfg(windows)]
 fn spill(shader: &Shader, full: &[u8; 32]) {
     if let Some(dir) = SPILL_DIR.get() {
-        spill_to(dir, shader, full);
+        spill_to(dir, SPILLED_BEFORE.get(), shader, full);
     }
 }
 
-/// [`spill`] into `dir`.
+/// [`spill`] into `dir`, which held `before` when the run started (`None`: not known yet). A file of another size
+/// than the container is written again.
 #[cfg(windows)]
-fn spill_to(dir: &std::path::Path, shader: &Shader, full: &[u8; 32]) {
+fn spill_to(dir: &std::path::Path, before: Option<&HashMap<[u8; 32], u64>>, shader: &Shader, full: &[u8; 32]) {
     let path = spill_path(dir, full);
-    let there = std::fs::File::open(&path).is_ok();
+    let there = match before.and_then(|b| b.get(full)) {
+        Some(&size) => size == shader.size as u64,
+        None => std::fs::File::open(&path).is_ok(),
+    };
     if !there {
         let Some(shard) = path.parent() else { return };
         let mut container = shader.container.lock().unwrap_or_else(|e| e.into_inner());
@@ -1532,7 +1563,15 @@ pub fn use_pipeline_cache(dir: std::path::PathBuf) {
         let spill = dir.with_file_name("shader-containers");
         if crate::make_dir(&spill).is_ok() {
             tracing::info!(dir = %spill.display(), "shader containers kept on disk until translated");
-            let _ = SPILL_DIR.set(spill);
+            if SPILL_DIR.set(spill).is_ok() {
+                // Beside the start, which doesn't wait for it.
+                let _ = std::thread::Builder::new().name("winmac-spill-list".into()).spawn(|| {
+                    let started = std::time::Instant::now();
+                    let Some(found) = SPILL_DIR.get().map(|dir| list_spilled(dir)) else { return };
+                    tracing::info!(containers = found.len(), ms = started.elapsed().as_millis() as u64, "shader containers on disk listed");
+                    let _ = SPILLED_BEFORE.set(found);
+                });
+            }
         }
     }
     library::use_pipeline_cache(dir);
@@ -1799,13 +1838,74 @@ mod tests {
         let bytes: Vec<u8> = (0..5000u32).map(|i| (i * 31) as u8).collect();
         let full = *blake3::hash(&bytes).as_bytes();
         let s = Shader::new("pixel", &bytes);
-        spill_to(dir.path(), &s, &full);
+        spill_to(dir.path(), None, &s, &full);
         assert!(s.container.lock().unwrap().is_empty(), "left memory");
         assert_eq!(s.spilled.get(), Some(&full));
         assert_eq!(crate::read_file(&spill_path(dir.path(), &full)).unwrap(), bytes);
         let again = Shader::new("pixel", &bytes);
-        spill_to(dir.path(), &again, &full);
+        spill_to(dir.path(), None, &again, &full);
         assert!(again.container.lock().unwrap().is_empty() && again.spilled.get() == Some(&full));
+    }
+
+    /// The list of an earlier run's containers names the whole ones only; one on it leaves memory without a look at
+    /// its file, one whose file has another size is written again, and one not on it is written as before.
+    #[cfg(windows)]
+    #[test]
+    fn containers_of_an_earlier_run_are_known_from_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let containers: Vec<Vec<u8>> = (0..40u32).map(|n| (0..700 + n).map(|i| (i * 7 + n) as u8).collect()).collect();
+        let full: Vec<[u8; 32]> = containers.iter().map(|b| *blake3::hash(b).as_bytes()).collect();
+        for (b, f) in containers.iter().zip(&full).take(30) {
+            spill_to(dir.path(), None, &Shader::new("pixel", b), f);
+        }
+        // Left over from a run that was cut off, and a file of someone else's.
+        std::fs::write(spill_path(dir.path(), &full[30]).with_extension("77.tmp"), b"half").unwrap_or_default();
+        std::fs::write(dir.path().join("notes.bin"), b"other").unwrap();
+        // One damaged since: its size is not its container's.
+        std::fs::write(spill_path(dir.path(), &full[3]), b"short").unwrap();
+        let before = list_spilled(dir.path());
+        assert_eq!(before.len(), 30);
+        assert!((0..30).all(|n| before[&full[n]] == if n == 3 { 5 } else { containers[n].len() as u64 }));
+        // Gone after the list was read: only the list says it is there, so nothing looked at the file.
+        std::fs::remove_file(spill_path(dir.path(), &full[4])).unwrap();
+        for (n, (b, f)) in containers.iter().zip(&full).enumerate() {
+            let s = Shader::new("pixel", b);
+            spill_to(dir.path(), Some(&before), &s, f);
+            assert!(s.container.lock().unwrap().is_empty() && s.spilled.get() == Some(f), "{n}");
+            assert_eq!(crate::read_file(&spill_path(dir.path(), f)).ok().as_ref(), (n != 4).then_some(b), "{n}");
+        }
+        assert!(list_spilled(&dir.path().join("missing")).is_empty());
+    }
+
+    /// What the list saves at a start whose containers are all on disk: `cargo test ... -- --ignored --nocapture
+    /// spill_list_time`. Under Wine an open goes through its server, which every other thread shares.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a measurement"]
+    fn spill_list_time() {
+        const N: u32 = 20_000;
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = |n: u32| n.to_le_bytes().repeat(256);
+        let full: Vec<[u8; 32]> = (0..N).map(|n| *blake3::hash(&bytes(n)).as_bytes()).collect();
+        for (n, f) in full.iter().enumerate() {
+            spill_to(dir.path(), None, &Shader::new("pixel", &bytes(n as u32)), f);
+        }
+        for round in 0..3 {
+            let time = |before: Option<&HashMap<[u8; 32], u64>>| {
+                let shaders: Vec<Shader> = (0..N).map(|n| Shader::new("pixel", &bytes(n))).collect();
+                let started = std::time::Instant::now();
+                for (s, f) in shaders.iter().zip(&full) {
+                    spill_to(dir.path(), before, s, f);
+                }
+                started.elapsed()
+            };
+            let opened = time(None);
+            let started = std::time::Instant::now();
+            let before = list_spilled(dir.path());
+            let listed = started.elapsed();
+            assert_eq!(before.len(), N as usize);
+            println!("round {round}, {N} containers: {opened:?} opening each, {listed:?} for the list and {:?} with it", time(Some(&before)));
+        }
     }
 
     fn shaders(p: This) -> Vec<(&'static str, Vec<u8>)> {
