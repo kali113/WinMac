@@ -10,12 +10,14 @@
 
 enum hdr_option_id {
     HDR_CAP,         // 1: nothing brighter than the screen can show now
+    HDR_TONE,        // 1: highlights are rolled off into that room
     HDR_OPTIONS
 };
 
 // A number outside `least` to `most` is held to them. `unset`: the value with nothing asked.
 static const struct { const char *name; float least, most, unset; } hdr_options[HDR_OPTIONS] = {
     [HDR_CAP] = { "WINMAC_HDR_CAP", 0, 1, 0 },
+    [HDR_TONE] = { "WINMAC_HDR_TONE_MAP", 0, 1, 0 },
 };
 
 // The number `text` asks for option `o`. NAN: none, or not one.
@@ -44,6 +46,8 @@ static float hdr_option(enum hdr_option_id o)
 // The present pass's constants, as HdrPicture in hdr-picture.h; light in units of 10000 nits.
 struct hdr_picture {
     float cap;        // nothing brighter; 0: no cap
+    float tone;       // the brightest the title draws, rolled off to `peak`; 0: no tone mapping
+    float peak;       // the brightest the screen shows now
 };
 
 // `headroom`: what the screen shows now over SDR white, 0 while it is not known. `white`: the nits SDR white counts as.
@@ -53,8 +57,12 @@ static int hdr_picture_now(struct hdr_picture *h, float headroom, float white, f
     memset(h, 0, sizeof(*h));
     float peak = headroom >= 1 ? headroom * white : 0;
     if (hdr_option(HDR_CAP) != 0) h->cap = peak / 10000.0f;
-    (void)title_peak;
-    return hdr_option(HDR_CAP) != 0;
+    // The title's curve ends at 1000 nits until its own HDR sliders move, whatever it is told.
+    if (hdr_option(HDR_TONE) != 0 && peak > 0) {
+        h->tone = fmaxf(title_peak, 1000.0f) / 10000.0f;
+        h->peak = peak / 10000.0f;
+    }
+    return hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0;
 }
 
 // The headroom goes toward what the screen says over about a quarter of a second, so a change of the screen's brightness
