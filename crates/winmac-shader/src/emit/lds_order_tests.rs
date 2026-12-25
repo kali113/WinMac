@@ -34,6 +34,7 @@ const ORDER: Mac = Mac {
     native_f16_rne: false,
     native_f16: false,
     f16_lean: false,
+    f16_const: false,
     quad_swap: false,
     bvh_miss: false,
     bvh_branch: 0,
