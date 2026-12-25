@@ -94,8 +94,13 @@ struct Launcher: View {
         } message: { Text(s.error ?? "") }
         .alert("Reset all launch options?", isPresented: $reset) {
             Button("Cancel", role: .cancel) {}
-            Button("Reset", role: .destructive) { s.settings = s.profile.reset(s.settings) }
-        } message: { Text("Settings, Controls and All switches go back to their defaults. Your game, its folder and your F10 choices stay.") }
+            Button("Reset", role: .destructive) {
+                SavedConfigs().add(SavedConfig(name: "Before the reset", from: s.settings, backup: true))
+                s.settings = s.profile.reset(s.settings)
+            }
+        } message: {
+            Text("Settings, Controls and All switches go back to their defaults. What you have now is kept in Configs → My configs as “Before the reset”. Your game, its folder and your F10 choices stay.")
+        }
     }
 
     // MARK: Sidebar
