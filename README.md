@@ -345,7 +345,7 @@ What it costs: nothing measurable on an M3 Max (24.1 fps with it, 21 to 26 fps w
 
 **Applies to Apple family 10, measured on M5 Pro only.** Other chips are untested.
 
-For testing at 1920×1080 with balanced scaling, `WINMAC_FRAME_BUDGET=adaptive` lets the title change the internal size after sustained GPU load. Output and lighting stay the same. The smaller image is softer, and each switch stutters for about a quarter of a second while the title rebuilds targets. This experiment is off by default. Remove the variable to return to fixed scaling or use `WINMAC_FRAME_BUDGET=observe` for timing alone. See the [measurements and limitations](docs/metal-frame-budget.md).
+For testing at 1920×1080 with balanced scaling, `WINMAC_FRAME_BUDGET=adaptive` lets the title change the internal size after sustained GPU load. Output and lighting stay the same. The smaller image is softer, and each switch stutters for about a quarter of a second while the title rebuilds targets. This experiment is off by default. Remove the variable to return to fixed scaling or use `WINMAC_FRAME_BUDGET=observe` for timing alone. `WINMAC_FRAME_BUDGET=steps`, not yet run on a Mac, picks from five sizes and holds a change until a cut or a pause when one comes soon. See the [measurements and limitations](docs/metal-frame-budget.md).
 
 ### Black squares on water, or nearby foliage popping in and out
 
