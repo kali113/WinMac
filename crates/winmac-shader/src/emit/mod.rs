@@ -1182,7 +1182,10 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// Checks of group-shared memory's bounds go where the thread's id, masks and loop limits already say that they
+    /// hold. Not in [`ALL`]: only by name.
+    pub const RANGE: u32 = super::bitcode::opt::RANGE;
+    /// Every pass that runs without being named.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 
