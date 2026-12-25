@@ -33,11 +33,13 @@
 <body>
 <main>
   <h1>WinMac community configs</h1>
-  <p class="lede">Launch settings shared by players, by Mac. Open the WinMac app → Presets to apply one, upload your own or prefer the ones that work for you. Here you can copy the switch line to paste in front of a launch script.</p>
+  <p class="lede">Launch settings shared by players, by Mac. Open Configs in the WinMac app to use one, share your own or prefer the ones that work for you. Here you can copy the switch line to paste in front of a launch script.</p>
   <div class="bar">
     <select id="sort" aria-label="Sort">
       <option value="preferred">Preferred by people</option>
-      <option value="new">Newest</option>
+      <option value="new">Date added, newest</option>
+      <option value="old">Date added, oldest</option>
+      <option value="fps">Highest frame rate</option>
       <option value="match">Closest to my Mac</option>
     </select>
     <select id="chip" aria-label="Chip">
@@ -52,7 +54,7 @@
 </main>
 <script>
 const chips = [];
-for (const n of [1, 2, 3, 4, 5]) for (const t of ["", " Pro", " Max", " Ultra"]) chips.push(`M${n}${t}`);
+for (const n of [1, 2, 3, 4, 5, 6]) for (const t of ["", " Pro", " Max", " Ultra"]) chips.push(`M${n}${t}`);
 const chipSel = document.getElementById("chip");
 for (const c of chips) chipSel.append(new Option(c, c));
 const family = (chip) => { const n = +(/^M(\d+)/.exec(chip) || [])[1]; return !n ? "" : n === 1 ? 7 : n === 2 ? 8 : n <= 4 ? 9 : 10; };
@@ -81,9 +83,9 @@ function card(c) {
   const box = el("section", "card"); box.id = c.id;
   const head = el("div", "head");
   const left = el("div");
-  left.append(el("div", "name", c.name));
-  const age = Math.max(0, Math.round((Date.now() - Date.parse(c.createdAt)) / 86400000));
-  left.append(el("div", "by", `${c.author ? "shared by " + c.author + " · " : ""}${age === 0 ? "today" : age + " d ago"} · ${c.prefers} prefer${c.prefers === 1 ? "" : "s"}`));
+  left.append(el("div", "name", c.title ?? c.name));
+  if (c.title && c.name !== c.title) left.append(el("div", null, c.name));
+  left.append(el("div", "by", `${c.author ? "shared by " + c.author + " · " : ""}${new Date(c.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })} · ${c.prefers} prefer${c.prefers === 1 ? "" : "s"}`));
   const copy = el("button", null, "Copy line");
   copy.onclick = async () => { await navigator.clipboard.writeText(c.line); copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy line"), 1500); };
   head.append(left, copy);
@@ -91,7 +93,8 @@ function card(c) {
   pills.append(el("span", "pill hw", c.hardware.chip ?? "All Macs"));
   pills.append(el("span", "pill ram", c.hardware.ramGB ? `${c.hardware.ramGB} GB` : "Any RAM"));
   if (c.hardware.macos) pills.append(el("span", "pill hw", `macOS ${c.hardware.macos}`));
-  if (c.fps) pills.append(el("span", "pill ram", `${c.fps} fps`));
+  if (c.hardware.model) pills.append(el("span", "pill hw", c.hardware.model + (c.hardware.fanless ? ", no fan" : "")));
+  if (c.fps) pills.append(el("span", "pill ram", `${c.fps} fps${c.fpsSource === "measured" ? ", measured" : ", typed by the player"}`));
   if (c.verified) pills.append(el("span", "pill ok", "Maintainer tested"));
   box.append(head, pills, el("pre", null, c.line));
   if (c.note) box.append(el("p", "note", c.note));
