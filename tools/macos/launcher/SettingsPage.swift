@@ -88,7 +88,13 @@ struct SettingsPage: View {
     }
 
     private var sections: some View {
-        Picker("Section", selection: $tab) { ForEach(SettingsTab.allCases) { Text($0.rawValue).tag($0) } }
+        Picker("Section", selection: $tab) {
+            ForEach(SettingsTab.allCases) { tab in
+                // How many of its settings are the player's own.
+                let own = tab.options.filter { s.settings.values[$0.id] != nil }.count
+                Text(own == 0 ? tab.rawValue : "\(tab.rawValue) (\(own))").tag(tab)
+            }
+        }
     }
 
     @ViewBuilder private var extras: some View {
@@ -161,7 +167,12 @@ struct OptionRow: View {
 
     private func words(_ reason: String?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(option.name).fontWeight(.medium)
+            HStack(spacing: 7) {
+                Text(option.name).fontWeight(.medium)
+                if s.settings.values[option.id] != nil {
+                    Circle().fill(mint).frame(width: 7, height: 7).help("You changed this one").accessibilityLabel("Changed by you")
+                }
+            }
             if let reason {
                 Text(reason).font(.callout).foregroundStyle(warning).wraps()
             } else if select == nil {
