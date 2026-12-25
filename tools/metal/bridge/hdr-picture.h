@@ -35,6 +35,7 @@ static NSString *const HDR_PICTURE_MATHS = @
     "struct HdrPicture {\n"
     "    float cap;\n"
     "    float tone, peak;\n"
+    "    float gain, black, saturation;\n"
     "    float hud;\n"
     "};\n"
     "static float3 hdr_light(float3 c) {\n"
@@ -60,6 +61,19 @@ static NSString *const HDR_PICTURE_MATHS = @
     "    return min(hdr_uncode(e * whole), to);\n"
     "}\n"
     "static float3 hdr_fit(float3 y, constant HdrPicture &h) {\n"
+    "    y *= h.gain;\n"
+    // More saturation stops where the weakest channel reaches 0: past that the colour would change, not deepen.
+    "    if (h.saturation != 1.0) {\n"
+    "        float grey = dot(y, float3(0.2627, 0.6780, 0.0593)), least = min(y.r, min(y.g, y.b));\n"
+    "        float s = least < grey ? min(h.saturation, grey / (grey - least)) : h.saturation;\n"
+    "        y = max(float3(grey) + (y - float3(grey)) * s, 0.0);\n"
+    "    }\n"
+    // Black goes to the darkest the screen shows and what is just over it stays apart (BT.2390's black level lift).
+    "    if (h.black > 0.0) {\n"
+    "        float m = max(y.r, max(y.g, y.b)), e = hdr_code(m), room = 1.0 - e;\n"
+    "        float lit = hdr_uncode(e + hdr_code(h.black) * room * room * room * room);\n"
+    "        y = y * (max(lit - h.black, 0.0) / max(m, 1e-9)) + h.black;\n"
+    "    }\n"
     "    float m = max(y.r, max(y.g, y.b)), to = m;\n"
     "    if (h.tone > 0.0) to = hdr_roll(to, h.tone, h.peak);\n"
     "    if (h.cap > 0.0) to = min(to, h.cap);\n"
@@ -142,7 +156,7 @@ static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRend
 {
     if (!pq || !hdr_on()) return NO;
     // Nothing is asked of the screen while nothing needs it.
-    BOOL live = hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0;
+    BOOL live = hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0 || hdr_option(HDR_PEAK) > 0;
     float headroom = live ? hdr_live_headroom() : 0;
     BOOL picture = hdr_picture_now(h, headroom, HDR_REFERENCE_WHITE, hdr_title_peak());
     if ((!picture && h->hud <= 0) || !hdr_picture_ready()) return NO;
@@ -163,8 +177,9 @@ static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRend
         said = now;
         said_headroom = headroom;
         fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits, tone mapping %.0f to %.0f nits, "
-                        "HUD %.0f nits\n",
-                headroom, h->cap * 10000, h->tone * 10000, h->peak * 10000, h->hud * 10000);
+                        "HUD %.0f nits, paper white %.0f nits, black %.3f nits, saturation %.0f %%\n",
+                headroom, h->cap * 10000, h->tone * 10000, h->peak * 10000, h->hud * 10000, hdr_scene_white(),
+                h->black * 10000, h->saturation * 100);
     }
     return YES;
 }
