@@ -1143,8 +1143,13 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
-    for (i, pc) in unwind(*context).into_iter().enumerate() {
+    let frames = unwind(*context);
+    for (i, &pc) in frames.iter().enumerate() {
         line(format!("  #{i:<2} {}", locate(pc as usize)));
+    }
+    let write_to = (code == EXCEPTION_ACCESS_VIOLATION && p[0] == 1).then_some(p[1]);
+    if let Some(says) = crate::known_stop::of(write_to, &frames) {
+        line(format!("  {says}"));
     }
     if to_file {
         let end = report_end();
@@ -1239,7 +1244,7 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
 /// return address can be anything, and the arm64 ntdll's lookup indexes its
 /// map of EC pages (`RtlIsEcCode`) with it unchecked: a word past the user
 /// range faulted there, and the stack dump of a stall ended the title.
-fn user_address(address: u64) -> bool {
+pub(crate) fn user_address(address: u64) -> bool {
     (0x1_0000..0x7fff_ffff_0000).contains(&address)
 }
 

@@ -248,6 +248,8 @@ pub fn run(
     }
     // The title's hang watchdog off, for world loads from slow storage.
     #[cfg(windows)]
+    let mut hang_watchdog_off = false;
+    #[cfg(windows)]
     if std::env::var_os("WINMAC_NO_HANG_WATCHDOG").is_some_and(|v| v != "0") {
         // All of them or none: every site is compared before the first is written.
         let (patches, origin) = crate::tables::hang_watchdog(None);
@@ -269,8 +271,14 @@ pub fn run(
                     }
                 }
                 println!("hang watchdog  off at {} sites ({origin})", patches.len());
+                hang_watchdog_off = true;
             }
         }
+    }
+    // Left on, the crash it ends the title with is named in the crash report.
+    #[cfg(windows)]
+    if !hang_watchdog_off {
+        crate::hang_check::name(image.base() as usize, image.info().size_of_image as usize);
     }
     // Masked stores redone as plain stores Rosetta can resume, so fault
     // tracking (`WINMAC_FAULT_TRACKING=1`) can run under Rosetta.
