@@ -1,11 +1,13 @@
 // WINMAC_METALFX_FG_SETTLE (fg-settle-source.h) on the Metal 4 presenter: the optical flow between the two real
 // pictures, encoded before the projection it helps. Included by mtl4-fx.h; its caller holds submit_lock.
+#include "fg-kept.h"
 enum { FG_FLOW_DIV = 2, FG_FLOW_LEVELS = 6, FG_FLOW_WIDE = 8, FG_FLOW_FINE = 4 };
-static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict, fg_flow_light, fg_flow_dim;
+static id<MTLComputePipelineState> fg_flow_luma, fg_flow_search[3], fg_flow_median, fg_flow_widen, fg_flow_half, fg_flow_histo, fg_flow_differ, fg_flow_verdict, fg_flow_light, fg_flow_dim, fg_flow_histo_new;
 static id<MTLTexture> fg_flow_pic[2], fg_flow_level[2][FG_FLOW_LEVELS], fg_flow_vec[2][FG_FLOW_LEVELS];
 static id<MTLBuffer> fg_flow_field, fg_flow_scene, fg_flow_bins;
 static NSUInteger fg_flow_w, fg_flow_h, fg_flow_ow, fg_flow_oh;
 static BOOL fg_flow_failed;
+static FGFlowKept fg_flow_kept;
 
 static void fg_flow_release(void)
 {
@@ -22,6 +24,18 @@ static void fg_flow_release(void)
     if (fg_flow_bins) defer_unresident(fg_flow_bins);
     fg_flow_field = fg_flow_scene = fg_flow_bins = nil;
     fg_flow_w = fg_flow_h = 0;
+    fg_flow_kept = (FGFlowKept){0};
+}
+
+// WINMAC_METALFX_FG_KEEP_FLOW=1 (off by default).
+static BOOL fg_flow_keeps(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_METALFX_FG_KEEP_FLOW");
+        on = e && !strcmp(e, "1");
+    }
+    return on;
 }
 
 static id<MTLComputePipelineState> fg_flow_kernel(id<MTLLibrary> lib, NSString *name, int radius, bool top, bool finest)
@@ -63,6 +77,7 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
         fg_flow_verdict = fg_flow_kernel(lib, @"verdict", 8, false, false);
         fg_flow_light = fg_flow_kernel(lib, @"light", 8, false, false);
         fg_flow_dim = fg_flow_kernel(lib, @"dim", 8, false, false);
+        if (fg_flow_keeps()) fg_flow_histo_new = fg_flow_kernel(lib, @"histo_new", 8, false, false);
         fg_flow_luma = fg_flow_kernel(lib, @"luma", 8, false, false);
         if (fg_flow_failed) return NO;
     }
@@ -114,23 +129,32 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH)
 }
 
 static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous,
-                           id<MTLTexture> motion, u64 scale)
+                           id<MTLTexture> motion, u64 scale, u64 frame)
     API_AVAILABLE(macos(26.0))
 {
 #define FLOW_SIZE(t) MTLSizeMake((t).width, (t).height, 1)
 #define FLOW_THEN(a, b) [ce barrierAfterEncoderStages:(a) beforeEncoderStages:(b) visibilityOptions:MTL4VisibilityOptionDevice]
     MTLSize eight = MTLSizeMake(8, 8, 1), one = MTLSizeMake(1, 1, 1);
     id<MTLTexture> pictures[2] = { current, previous };
+    const NSUInteger counts = fg_flow_bins.length / 2; // the newer picture's, then the older one's
+    BOOL kept = fg_flow_keeps() && fg_flow_same(&fg_flow_kept, (__bridge const void *)previous, frame);
+    int make = kept ? 1 : 2; // how many of the two pictures
+    if (kept) {
+        id<MTLTexture> t = fg_flow_pic[0]; fg_flow_pic[0] = fg_flow_pic[1]; fg_flow_pic[1] = t;
+        for (int k = 0; k < FG_FLOW_LEVELS; k++) { t = fg_flow_level[0][k]; fg_flow_level[0][k] = fg_flow_level[1][k]; fg_flow_level[1][k] = t; }
+        [ce copyFromBuffer:fg_flow_bins sourceOffset:0 toBuffer:fg_flow_bins destinationOffset:counts size:counts];
+    }
+    fg_flow_kept = (FGFlowKept){ (__bridge const void *)current, frame };
     [ce setComputePipelineState:fg_flow_luma];
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < make; i++) {
         [at setTexture:pictures[i].gpuResourceID atIndex:0];
         [at setTexture:fg_flow_level[i][0].gpuResourceID atIndex:1];
         [ce dispatchThreads:FLOW_SIZE(fg_flow_level[i][0]) threadsPerThreadgroup:eight];
     }
-    FLOW_THEN(MTLStageDispatch, MTLStageBlit);
-    for (int i = 0; i < 2; i++) [ce generateMipmapsForTexture:fg_flow_pic[i]];
+    FLOW_THEN(kept ? MTLStageDispatch | MTLStageBlit : MTLStageDispatch, MTLStageBlit);
+    for (int i = 0; i < make; i++) [ce generateMipmapsForTexture:fg_flow_pic[i]];
     [ce fillBuffer:fg_flow_field range:NSMakeRange(0, fg_flow_field.length) value:0];
-    [ce fillBuffer:fg_flow_bins range:NSMakeRange(0, fg_flow_bins.length) value:0];
+    [ce fillBuffer:fg_flow_bins range:NSMakeRange(0, kept ? counts : fg_flow_bins.length) value:0];
     FLOW_THEN(MTLStageBlit, MTLStageDispatch);
     for (int k = FG_FLOW_LEVELS - 1; k >= 0; k--) {
         int which = k == FG_FLOW_LEVELS - 1 ? 0 : k ? 1 : 2, side = 8 + 2 * (k ? FG_FLOW_WIDE : FG_FLOW_FINE);
@@ -173,7 +197,7 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
     [at setTexture:motion.gpuResourceID atIndex:2];
     [at setAddress:scale atIndex:1];
     [ce dispatchThreadgroups:one threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    [ce setComputePipelineState:fg_flow_histo];
+    [ce setComputePipelineState:kept ? fg_flow_histo_new : fg_flow_histo];
     [at setTexture:fg_flow_level[0][1].gpuResourceID atIndex:0];
     [at setTexture:fg_flow_level[1][1].gpuResourceID atIndex:1];
     [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
