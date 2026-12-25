@@ -2884,7 +2884,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         let reach = barrier_reach();
         let known = reach && r.dispatch_reach(p);
         let held = if reach && r.current.stream.holds_barrier() { r.barrier_before_dispatch(known) } else { None };
-        r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
+        r.current.stream.dispatch(p.compute_handle(), p.threads, heaps, &args, groups);
         r.current.stream.fix_bytes(&arg_fixes);
         if reach {
             if known {
@@ -4022,7 +4022,7 @@ impl Recording {
                 self.current.stream.drain(wait);
             }
             self.initialize_probe_rays(p);
-            let what = Indirect::Dispatch { pipeline: p.handle, threads: p.threads, heaps, arguments: &arguments };
+            let what = Indirect::Dispatch { pipeline: p.compute_handle(), threads: p.threads, heaps, arguments: &arguments };
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);
             self.current.stream.fix_bytes(&arg_fixes);

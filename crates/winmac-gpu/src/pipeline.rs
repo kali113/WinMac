@@ -80,6 +80,9 @@ pub(crate) struct Shader {
     /// builder's own forms under `WINMAC_BVH_BUILDER=1` ([`builder`]).
     #[cfg(any(windows, target_os = "macos"))]
     options: Option<winmac_shader::emit::Options>,
+    /// Its other forms, in a tuning run (`WINMAC_SHADER_TRIAL`, [`forms`]).
+    #[cfg(any(windows, target_os = "macos"))]
+    arms: OnceLock<Box<forms::Arms>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -207,6 +210,8 @@ impl Shader {
             translated: OnceLock::new(),
             #[cfg(any(windows, target_os = "macos"))]
             options: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            arms: OnceLock::new(),
         }
     }
 
@@ -692,6 +697,7 @@ impl Shader {
             spilled: OnceLock::new(),
             translated: cell,
             options: self.options,
+            arms: OnceLock::new(),
         })
     }
 }
