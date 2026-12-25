@@ -34,6 +34,9 @@
 //! - [`MEET`]: the group does not meet at a barrier to hand over what
 //!   nothing reads, or to go round code together that each thread can go
 //!   round by itself ([`meet`]).
+//! - [`RANGE`]: a check that a place lies in the program's group-shared
+//!   memory goes where the thread's id, masks and loop limits already say it
+//!   does ([`range`]).
 //!
 //! Which passes run is `emit::Options::shader_clean`
 //! (`WINMAC_SHADER_CLEAN=1`, `WINMAC_SHADER_CLEAN_PASSES`), part of the
@@ -58,6 +61,9 @@ mod meet;
 #[cfg(test)]
 mod meet_tests;
 mod need;
+mod range;
+#[cfg(test)]
+mod range_tests;
 mod same;
 
 use super::{
@@ -83,11 +89,15 @@ pub const TABLES: u32 = 32;
 pub const NEED: u32 = 64;
 /// Meetings of the thread group at a barrier that nothing needs ([`meet`]).
 pub const MEET: u32 = 128;
+/// Checks of group-shared memory's bounds that always hold, in programs that have such memory ([`range`]). (256 and
+/// 512: kept free, open work uses them.)
+pub const RANGE: u32 = 1024;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | RANGE;
 /// The passes a program gets when none are named: every pass but [`TABLES`], which measured no gain (Apple
-/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`).
-pub const ALL: u32 = MODULE & !TABLES;
+/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`), and [`RANGE`], which is not
+/// measured yet (`WINMAC_SHADER_CLEAN_PASSES=1247`: with the rest).
+pub const ALL: u32 = MODULE & !(TABLES | RANGE);
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -236,6 +246,11 @@ impl Module {
         // Without the old values, more of what is left is the same, and
         // conditions merged settle more of the guards.
         for _ in 0..3 {
+            // Old values gone ([`NEED`], a round before) no longer widen
+            // what a join may hold.
+            if passes & RANGE != 0 {
+                self.settle();
+            }
             if passes & (FOLD | REUSE | FACTS | LOADS) != 0 {
                 // Values merged in one round can make two joins the same in
                 // the next (a loop's registers that only go round), and a

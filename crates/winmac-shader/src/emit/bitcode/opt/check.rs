@@ -26,7 +26,7 @@ use std::collections::HashMap;
 
 use super::super::{Bin, Cast, Const, Inst, Op, Term, Ty, TypeDef, V, for_each_operand, pred};
 use super::group::{Did, Group, differs};
-use super::{Effect, MEET, Module, Tree, mask, signed};
+use super::{Effect, MEET, Module, RANGE, Tree, mask, signed};
 
 /// The blocks run before [`run`] stops a program (loops whose count comes
 /// from made-up values run long).
@@ -135,6 +135,8 @@ pub(crate) struct Before {
     /// Its thread groups' runs, where it has any that hand something over.
     groups: Vec<Did>,
     size: [u32; 3],
+    /// Whether [`RANGE`] runs: the one thread's numbers in its group are then real ones ([`run_in`]).
+    ids: bool,
 }
 
 /// The groups run: the input, and whether the waves run last to first.
@@ -153,14 +155,16 @@ pub(crate) fn before(m: &mut Module, passes: u32, size: Option<[u32; 3]>) -> Bef
     let (shape, bytes, ssa) = (m.written_shape(), if armed() { m.write().len() } else { 0 }, ssa(m).err());
     let meets = passes & MEET != 0 && !m.meetings.is_empty();
     // (The smaller groups: one of 1024 threads takes seconds.)
-    let size = size.filter(|s| meets && s.iter().product::<u32>() <= 256);
+    let ids = passes & RANGE != 0;
+    let shares = ids && m.globals.iter().any(|g| g.space == 3);
+    let size = size.filter(|s| (meets || shares) && s.iter().product::<u32>() <= 256);
     let groups = size.map_or(Vec::new(), |s| groups(m, s));
     if meets {
         m.optimise(MEET);
         m.meetings.clear();
     }
-    let runs = SEEDS.iter().map(|&s| run(m, s)).collect();
-    Before { shape, bytes, ssa, runs, groups, size: size.unwrap_or_default() }
+    let runs = SEEDS.iter().map(|&s| run_in(m, s, ids)).collect();
+    Before { shape, bytes, ssa, runs, groups, size: size.unwrap_or_default(), ids }
 }
 
 /// Compares `m` (after the passes) with what [`before`] found, and keeps the
@@ -177,7 +181,7 @@ pub(crate) fn after(m: &Module, before: Before, bitcode: &[u8], strict: bool) {
         ..Report::default()
     };
     for (n, (&seed, (want, cut))) in SEEDS.iter().zip(&before.runs).enumerate() {
-        let (got, cut_after) = run(m, seed);
+        let (got, cut_after) = run_in(m, seed, before.ids);
         report.cut |= *cut || cut_after;
         if &got != want || *cut != cut_after {
             let at = want
@@ -566,6 +570,13 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
+    run_in(m, seed, false)
+}
+
+/// [`run`]; with `ids`, the thread's ids and lane lie within its group ([`Module::group`]) and its wave, and it is the
+/// wave's first lane: what [`RANGE`] takes for granted.
+fn run_in(m: &Module, seed: u64, ids: bool) -> (Vec<Event>, bool) {
+    let group = m.group.filter(|_| ids);
     let mut trace: Vec<Event> = Vec::new();
     if m.blocks.is_empty() {
         return (trace, false);
@@ -721,6 +732,13 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                         ("dx.op.unary.f32", &[7, x]) => u64::from(f32::from_bits(x as u32).max(0.0).min(1.0).to_bits()),
                         ("dx.op.unary.f16", &[7, x]) => u64::from(rne16(ext16(x).max(0.0).min(1.0))),
                         _ => hash(seed, &w),
+                    };
+                    let x = match (group, func.name.as_str()) {
+                        (Some(size), "dx.op.threadIdInGroup.i32") => x % u64::from(size[args[1] as usize]),
+                        (Some(size), "dx.op.flattenedThreadIdInGroup.i32") => x % u64::from(size.iter().product::<u32>()),
+                        (Some(_), "dx.op.waveGetLaneIndex") => x % 32,
+                        (Some(_), "dx.op.waveReadLaneFirst.i32") => args[1],
+                        _ => x,
                     };
                     let read = matches!(effects[*f as usize], Effect::Reads | Effect::Lanes);
                     fit(ty, if read { small(seed, x) } else { x })
