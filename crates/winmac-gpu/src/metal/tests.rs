@@ -1019,6 +1019,101 @@ fn gpu_written_arguments_drive_indirect_dispatch_in_one_submission() {
     m.release(consumer.handle);
 }
 
+/// `WINMAC_RAY_TILE_SORT`'s pass (tools/metal/bridge/ray-tiles.h) on made-up lists of tiles in random order: the long
+/// ones come out in column order, the short ones as they were, each with exactly its tiles, and the table's copy names
+/// them. With a tile that is there twice, or a count past its class, the copy names the title's lists.
+#[test]
+fn ray_tile_lists_are_sorted_on_metal() {
+    use crate::ray_tiles::{CLASSES, REPORT, Report, verify};
+    let name = "ray_tile_lists_are_sorted_on_metal";
+    let Some(m) = bridge(name) else { return };
+    const W: usize = 70;
+    const H: usize = 39;
+    const LEAST: u32 = 512;
+    let bytes = W * H * CLASSES * 4;
+    // Entries, strides, addresses, counts, constants, report; the title's lists; ours.
+    let [strides, words, counts, grid, report, title, ours] = [0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0x10000, 0x80000];
+    let memory = Memory::new(0x100000);
+    let wrapped = m.wrap(memory.at, memory.len).expect("wrap");
+    let gpu = |at: usize| wrapped.gpu + at as u64;
+    let before = m.errors();
+    let mut seed = 20_261_226u32;
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    // The table is descriptors 2 to 33, its copy 40 to 71; the list its second, the constants descriptor 0.
+    for (wrong, state) in [(0, 1), (1, 16 + 8), (2, 16 + 6), (0, 1)] {
+        let all = memory.words();
+        all.fill(0xa3a3_a3a3);
+        let entry = |all: &mut [u32], i: usize, at: u64, view: u64, size: u64| {
+            for (k, v) in [at, view, size].into_iter().enumerate() {
+                (all[i * 6 + 2 * k], all[i * 6 + 2 * k + 1]) = (v as u32, (v >> 32) as u32);
+            }
+            all[strides / 4 + i] = i as u32 * 3;
+            all[words / 4 + 4 * i..][..4].fill(i as u32 * 5);
+        };
+        for i in 0..72 {
+            entry(all, i, i as u64 * 7, i as u64 * 11, i as u64 * 13);
+        }
+        entry(all, 0, gpu(grid), 0, 4096);
+        entry(all, 3, gpu(title), 77, bytes as u64);
+        (all[grid / 4 + 604], all[grid / 4 + 605]) = (W as u32, H as u32);
+        for c in 0..CLASSES {
+            let n = [W * H, 0, 100, 511, 512, 2000, 1][c % 7];
+            let list = &mut all[title / 4 + W * H * c..][..W * H];
+            for (k, tile) in list.iter_mut().enumerate() {
+                *tile = (k % W | (k / W) << 8 | (k & 0xffff) << 16) as u32;
+            }
+            for k in (1..W * H).rev() {
+                list.swap(k, random(k + 1));
+            }
+            if wrong == 1 && c == 5 {
+                list[7] = list[1999];
+            }
+            all[counts / 4 + 8 * c..][..3].copy_from_slice(&[n as u32, 1, 1]);
+        }
+        if wrong == 2 {
+            all[counts / 4 + 8 * 31] = (W * H) as u32 + 1;
+        }
+        let was = all[..report / 4].to_vec();
+        let lists = all[title / 4..][..bytes / 4].to_vec();
+        let two = |a: u64, b: u64| a | b << 32;
+        let mut list = Stream::default();
+        let words12 = [gpu(0), gpu(strides), gpu(words), gpu(counts), gpu(ours), gpu(report), 99, bytes as u64, two(3, 0), two(2, 40), two(32, LEAST.into()), 2416];
+        list.sort_ray_tiles(&words12, (memory.at as u64 + counts as u64, 1024));
+        let serial = m.submit(&mut list).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), before, "a command buffer ended in an error");
+        let all = memory.words();
+        let said: [u32; REPORT] = all[report / 4..][..REPORT].try_into().unwrap();
+        if said[0] == 0 {
+            println!("SKIPPED {name}: the kernels were not made");
+            break;
+        }
+        assert_eq!(said[0], state, "wrong {wrong}");
+        assert_eq!(all[title / 4..][..bytes / 4], lists, "the title's lists");
+        if state == 1 {
+            assert_eq!(verify(&Report::new(&said), &all[ours / 4..][..bytes / 4], LEAST), Ok(()));
+            let end = all[ours / 4 + W * H * 2 + 100];
+            assert_eq!(end, 0xa3a3_a3a3, "nothing after a list's end");
+        }
+        // The copy, and nothing else of the heap, is written.
+        for i in 0..72 {
+            let from = if (40..72).contains(&i) { i - 38 } else { i };
+            let mut want = was[from * 6..][..6].to_vec();
+            if i == 41 && state == 1 {
+                want = [gpu(ours), 99, bytes as u64].into_iter().flat_map(|v| [v as u32, (v >> 32) as u32]).collect();
+            }
+            assert_eq!(all[i * 6..][..6], want, "descriptor {i}, wrong {wrong}");
+            assert_eq!(all[strides / 4 + i], was[strides / 4 + from], "stride {i}");
+            assert_eq!(all[words / 4 + 4 * i..][..4], was[words / 4 + 4 * from..][..4], "address {i}");
+        }
+        assert_eq!(all[counts / 4..report / 4], was[counts / 4..], "the counts and the constants");
+    }
+    m.release(wrapped.handle);
+}
+
 /// Indirect dispatches of one record and no count,
 /// their arguments written by a dispatch earlier in the same submission:
 /// the kind `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE` runs from the title's own

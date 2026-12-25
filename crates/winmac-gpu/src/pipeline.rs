@@ -114,6 +114,10 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 // (`crate::alpha_light`; nothing while it is off).
                 #[cfg(windows)]
                 crate::alpha_light::note_program(stage, &full.to_hex()[..16], bytes);
+                // mac: the programs whose tile lists `WINMAC_RAY_TILE_SORT`
+                // sorts (`crate::ray_tiles`; nothing while it is off).
+                #[cfg(windows)]
+                crate::ray_tiles::note_program(stage, &full.to_hex()[..16], bytes);
                 // mac: upscaler programs (`crate::render_size`; nothing
                 // while `WINMAC_RENDER_SIZE_LOG` is off).
                 #[cfg(windows)]
