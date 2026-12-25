@@ -110,6 +110,8 @@ pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
+// mac: `WINMAC_LOD_FADE_ONCE=1`, off by default.
+mod lod_fade;
 // mac: `WINMAC_MASK_COUNT=1`, log only.
 mod mask_count;
 // mac: `WINMAC_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
