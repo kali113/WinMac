@@ -17,6 +17,7 @@ enum hdr_option_id {
     HDR_WHITE,       // the picture's paper white, in nits; 0: the title's own
     HDR_BLACK,       // the screen's darkest, in nits; 0: black is black
     HDR_SATURATION,  // in per cent; 100: as it is
+    HDR_PRESET,      // 0 none, 1 xdr, 2 oled, 3 hdr400: what the others are where nothing else is asked
     HDR_OPTIONS
 };
 
@@ -30,18 +31,40 @@ static const struct { const char *name; float least, most, unset; } hdr_options[
     [HDR_WHITE] = { "WINMAC_HDR_SCENE_WHITE", 80, 500, 0 },
     [HDR_BLACK] = { "WINMAC_HDR_BLACK", 0, 1, 0 },
     [HDR_SATURATION] = { "WINMAC_HDR_SATURATION", 0, 200, 100 },
+    [HDR_PRESET] = { "WINMAC_HDR_PRESET", 0, 3, 0 },
 };
 
 // The number `text` asks for option `o`. NAN: none, or not one.
 static float hdr_option_parse(enum hdr_option_id o, const char *text)
 {
     if (!text || !*text) return NAN;
+    if (o == HDR_PRESET) {
+        static const char *const names[] = { "0", "xdr", "oled", "hdr400" };
+        for (int i = 0; i < 4; i++) if (!strcmp(text, names[i])) return (float)i;
+        return NAN;
+    }
     char *end = NULL;
     float v = strtof(text, &end);
     if (end == text || *end || !isfinite(v) || v < 0) return NAN;
     if (o == HDR_HUD && v == 1) return 200; // `1`: on, at the brightness meant for it
     if (v == 0 && hdr_options[o].unset == 0) return 0; // off, below `least` or not
     return fminf(fmaxf(v, hdr_options[o].least), hdr_options[o].most);
+}
+
+// What preset `p` makes of option `o`; NAN where it has no say. xdr leaves the peak to macOS, because a built-in XDR
+// screen's headroom moves with its brightness. A desktop OLED holds about 800 nits on the small bright parts of a picture;
+// a DisplayHDR 400 screen promises 400, and its black is a dark grey. Those two get the tone mapper too: far less room than
+// the title's 1000 nits, so a cap alone would flatten clouds.
+static float hdr_preset(int p, enum hdr_option_id o)
+{
+    switch (o) {
+    case HDR_CAP: return p ? 1 : NAN;
+    case HDR_TONE: return p >= 2 ? 1 : NAN;
+    case HDR_HUD: return p ? 200 : NAN;
+    case HDR_PEAK: return p == 2 ? 800 : p == 3 ? 400 : NAN;
+    case HDR_BLACK: return p == 3 ? 0.1f : NAN;
+    default: return NAN;
+    }
 }
 
 // Option `o` as it stands now.
@@ -54,6 +77,8 @@ static float hdr_option(enum hdr_option_id o)
         atomic_store_explicit(&read[o], 1, memory_order_release);
     }
     if (!isnan(env[o])) return env[o];
+    float made = o == HDR_PRESET ? NAN : hdr_preset((int)hdr_option(HDR_PRESET), o);
+    if (!isnan(made)) return made;
     return hdr_options[o].unset;
 }
 
