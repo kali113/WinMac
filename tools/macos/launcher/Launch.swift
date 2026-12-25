@@ -524,6 +524,9 @@ struct Settings: Codable {
         return options
     }
 
+    /// Switches that the game takes as on whenever they are there, 0 included. Off means leaving them out.
+    static let onWhenSet: Set<String> = ["WINMAC_METAL_NO_CACHE", "WINMAC_METAL_ZERO_SCAN"]
+
     /// Why an option of `allOptions` is not used now, or nil while it is. Said beside its dimmed menu.
     func inactiveReason(_ id: String) -> String? {
         guard !active.contains(where: { $0.id == id }) else { return nil }
@@ -563,6 +566,7 @@ struct Settings: Codable {
         for (key, value) in extra where key == "WINEMSYNC" || Self.validCustomKey(key) {
             if !PadOptions.keys.contains(key) { result[key] = value }
         }
+        for key in Self.onWhenSet where result[key] == "0" { result.removeValue(forKey: key) }
         if let translator = arm64Translator {
             result["WINMAC_WINE_ARM64"] = "1"
             result["WINMAC_ARM64_TRANSLATOR"] = translator

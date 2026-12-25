@@ -85,6 +85,8 @@ struct CatalogueTests {
                     let sent = try! launch(s)[info.key]
                     if let decider = s.decider(info.key) {
                         precondition(allOptions.contains { $0.id == decider.id }, info.key)
+                    } else if Settings.onWhenSet.contains(info.key) && value == "0" {
+                        precondition(sent == nil, "\(info.key): Off would turn it on")
                     } else {
                         precondition(sent == value, "\(info.key)=\(value) with \(values) became \(sent ?? "nothing")")
                     }
@@ -133,6 +135,8 @@ struct CatalogueTests {
                             precondition(env["WINMAC_FSR4_MODE"] == String(value.dropFirst(5)) && env[upscaler.id] == "temporal")
                         case wineRuntime.id:
                             precondition(env["WINMAC_ARM64_TRANSLATOR"] == String(value.dropFirst(6)) && env["WINMAC_WINE_ARM64"] == "1")
+                        case _ where Settings.onWhenSet.contains(option.id) && value == "0":
+                            precondition(env[option.id] == nil, "\(option.id): Off would turn it on")
                         default:
                             precondition(env[option.id] == value, "\(option.id)=\(value) with \(values) became \(env[option.id] ?? "nothing")")
                         }
