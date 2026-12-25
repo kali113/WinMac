@@ -1026,6 +1026,11 @@ impl Metal {
             unsafe { self.bridge.call(Call::Panel, &mut args) };
             crate::live::answered(slot, args.value, args.ok != 0);
         }
+        for (option, value) in crate::hdr::take() {
+            let mut args = DisplayArgs { on: option + 1, max_nits: f64::from(value), ..Default::default() };
+            // SAFETY: the entry's struct.
+            unsafe { self.bridge.call(Call::HdrDisplay, &mut args) };
+        }
         for change in crate::overlay::mac::changes(size.0 as u32, size.1 as u32) {
             let mut args = match &change.picture {
                 Some((width, height, pixels, inset)) => PanelArgs {
@@ -1135,7 +1140,7 @@ impl Metal {
         }
         HAS_LAYER.store(true, Ordering::Release);
         // The settings menu's panel and what it changed, ahead of the present that shows them.
-        if crate::overlay::mac::wanted() || crate::live::pending() {
+        if crate::overlay::mac::wanted() || crate::live::pending() || crate::hdr::pending() {
             self.panels(p.size);
         }
         // `WINMAC_METAL_RT`: its counters' line, once a second.
