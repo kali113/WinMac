@@ -101,6 +101,85 @@ static int edges_dark(id<MTLDevice> d)
     }
     return 0;
 }
+// A car's shadow that stays where it is while the road runs under it, in PQ (HDR10), with the HUD in the picture: the made
+// frame must not move it along with the road. Plain C but for the run, against the scene drawn at half time.
+enum { SHW = 1024, SHH = 640, SHN = SHW * SHH };
+static float shadow_pq(float nits) { float y = powf(nits / 10000, 0.1593017578125f); return powf((0.8359375f + 18.8515625f * y) / (1 + 18.6875f * y), 78.84375f); }
+static float shadow_in(float at, float low, float high, float soft) { return fminf(1, fmaxf(0, fminf(at - low, high - at) / soft)); }
+static const float shadow_top = SHH * 0.4f, shadow_f = 700; // (the horizon; pixels for a road 1 m down and 1 m away)
+static int shadow_scene(float metres, uint8_t *pic, float *z, float *mv, float step)
+{
+    int inside = 0;
+    for (int y = 0; y < SHH; y++) for (int x = 0; x < SHW; x++) {
+        int i = y * SHW + x; float d = 0, vx = 0, vy = 0, nits = 220, dy = y + 0.5f - shadow_top;
+        if (dy > 4) {
+            float away = shadow_f / dy, side = (x + 0.5f - SHW / 2) * away / shadow_f, road = away + metres;
+            float cover = shadow_in(side, -1.4f, 1.9f, 0.1f) * shadow_in(away, 2.6f, 6, 0.1f);
+            float dirt = 1 + 0.06f * sinf(road * 9 + sinf(side * 5)) + 0.04f * sinf(side * 23 + road * 2), then = shadow_f / (away + step);
+            nits = dirt * (160 - 115 * cover); inside += cover > 0;
+            d = 0.1f / away; vx = (x + 0.5f - SHW / 2) * (then / dy - 1); vy = then - dy;
+        }
+        if (z) { z[i] = d; mv[i * 2] = vx; mv[i * 2 + 1] = vy; }
+        for (int c = 0; c < 4; c++) pic[i * 4 + c] = c == 3 ? 255 : (uint8_t)(shadow_pq(nits) * 255 + 0.5f);
+    }
+    return inside;
+}
+static void shadow_land(const float *z, const float *mv, uint32_t *mid) // as wmProject does
+{
+    for (int i = 0; i < SHN; i++) {
+        float fx = i % SHW + 0.5f + 0.5f * mv[i * 2], fy = i / SHW + 0.5f + 0.5f * mv[i * 2 + 1];
+        if (fx < 0 || fy < 0 || fx >= SHW || fy >= SHH) continue;
+        uint32_t bits; float near = fmaxf(z[i], 4.7e-10f); memcpy(&bits, &near, 4);
+        uint32_t key = (1u + ((bits - 0x30000000u) >> 18)) << 22 | (uint32_t)i, *to = mid + (int)fy * SHW + (int)fx;
+        if (*to < key) *to = key;
+    }
+}
+static int shadow_wrong(const uint8_t *made, const uint8_t *truth)
+{
+    int wrong = 0;
+    for (int i = 0; i < SHN; i++) wrong += abs(made[i * 4] - truth[i * 4]) > 12;
+    return wrong;
+}
+static int shadow_check(float step, id<MTLDevice> d, id<MTLLibrary> lib)
+{
+    enum { W = SHW, H = SHH, N = SHN };
+    static uint8_t pic[N * 4], old[N * 4], blank[N * 4], truth[N * 4], back[N * 4]; static float z[N], mv[N * 2];
+    struct { uint32_t w, h, ow, oh; float sx, sy; uint32_t reverse, flags; float f, invF, aspect, pad; } a = { W, H, W, H, 1, 1, 1, 1, shadow_f, 1 / shadow_f, 1, 0 };
+    id<MTLBuffer> mid = [d newBufferWithLength:N * 4 options:0], camera = [d newBufferWithLength:16 options:0], field = [d newBufferWithLength:N * 8 options:0];
+    id<MTLBuffer> scene = [d newBufferWithLength:256 + (W / 8) * (H / 8) * 16 options:0];
+    memset(mid.contents, 0, N * 4); memset(camera.contents, 0, 16); memset(scene.contents, 0, scene.length);
+    shadow_scene(20, old, NULL, NULL, 0); shadow_scene(20 + step / 2, truth, NULL, NULL, 0);
+    int inside = shadow_scene(20 + step, pic, z, mv, step);
+    shadow_land(z, mv, (uint32_t *)mid.contents);
+    id<MTLTexture> t[9];
+    for (int i = 0; i < 9; i++) {
+        BOOL depth = i == 0 || i == 6, motion = i == 1 || i == 7;
+        MTLTextureDescriptor *q = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:depth ? MTLPixelFormatR32Float : motion ? MTLPixelFormatRG32Float : MTLPixelFormatRGBA8Unorm width:W height:H mipmapped:NO];
+        q.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        t[i] = [d newTextureWithDescriptor:q];
+        [t[i] replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:depth ? (void *)z : motion ? (void *)mv : i == 8 ? (void *)blank : i == 3 ? (void *)old : (void *)pic bytesPerRow:W * (motion ? 8 : 4)];
+    }
+    NSError *e = nil;
+    id<MTLComputePipelineState> run = [d newComputePipelineStateWithFunction:[lib newFunctionWithName:@"wmSettle"] error:&e];
+    id<MTLComputePipelineState> light = [d newComputePipelineStateWithFunction:[[d newLibraryWithSource:FG_FLOW_SOURCE options:nil error:&e] newFunctionWithName:@"light"] error:&e];
+    if (!run || !light) { fprintf(stderr, "shadow: %s\n", e.localizedDescription.UTF8String); return 1; }
+    id<MTLCommandBuffer> cb = [[d newCommandQueue] commandBuffer];
+    id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+    [ce setComputePipelineState:light]; [ce setTexture:t[2] atIndex:0]; [ce setTexture:t[3] atIndex:1]; [ce setBuffer:scene offset:0 atIndex:0];
+    [ce dispatchThreads:MTLSizeMake(W / 8, H / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding]; ce = [cb computeCommandEncoder];
+    int32_t fl[4] = { W / 16, H / 16, 2, 32 }; // (WINMAC_METALFX_FG_SHADOWS=1)
+    [ce setComputePipelineState:run]; [ce setTextures:t withRange:NSMakeRange(0, 9)];
+    [ce setBuffer:mid offset:0 atIndex:0]; [ce setBytes:&a length:sizeof a atIndex:1]; [ce setBuffer:camera offset:0 atIndex:2];
+    [ce setBuffer:field offset:0 atIndex:3]; [ce setBuffer:scene offset:0 atIndex:4]; [ce setBytes:fl length:sizeof fl atIndex:5];
+    [ce dispatchThreads:MTLSizeMake(W, H, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [ce endEncoding]; [cb commit]; [cb waitUntilCompleted];
+    if (cb.error) { fprintf(stderr, "shadow: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
+    [t[5] getBytes:back bytesPerRow:W * 4 fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+    int wrong = shadow_wrong(back, truth);
+    printf("shadow in HDR10, %.1f m a frame: %d of %d wrong\n", step, wrong, inside);
+    return wrong > inside / 100;
+}
 // Read the inferred vectors instead of colour. A plane receding toward the horizon
 // has a known midpoint even where it crosses the right or lower edge.
 static int road_check(int step, id<MTLDevice> d, id<MTLLibrary> lib)
@@ -251,6 +330,7 @@ int main(void)
         if (edges_dark(d)) return 1;
         id<MTLLibrary> lib = [d newLibraryWithSource:projection() options:nil error:nil];
         if (still_car(d, lib)) return 1;
+        if (shadow_check(0.5f, d, lib) || shadow_check(1.0f, d, lib)) return 1;
         if (@available(macOS 26.0, *)) {
             if (![d supportsFamily:(MTLGPUFamily)1010]) return 0;
             for (int k = 0; k < 5; ++k)
