@@ -134,6 +134,30 @@ int main(void)
         eased = next;
     }
     assert(eased == 8 && hdr_ease(8, 2, 10) == 2 && hdr_ease(8, 0, 1) == 0 && hdr_ease(8, 2, 1 / 30.0) < 8);
+
+    // The tone mapper: 1000 nits into 400, 507 (2.5 times SDR white) and 203.
+    for (float to : { 400.0f, 507.5f, 203.0f }) {
+        struct hdr_picture t = {};
+        t.tone = 0.1f;
+        t.peak = to / 10000;
+        HdrPicture s = of(t);
+        float before = -1, knee = 0;
+        int steps = 0, last = -1;
+        for (int i = 0; i <= 4096; i++) {
+            float c = i / 4096.0f, n = nits(c), out = shown(float3(c), s).r;
+            assert(out >= before - 1e-5f && on_screen(out) <= to * 1.003f); // never darker for more light, never over the screen
+            if (code10(out) == code10(out_colour(float3(c)).r)) knee = n;
+            if (n >= to && n <= 1000) steps += code10(out) != last; // bright clouds: a cap makes one flat white of all of this
+            last = code10(out);
+            before = out;
+        }
+        assert(steps >= 10);
+        every([&](float3 c) { assert(same_colour(c, shown(c, s))); });
+        printf("tone mapping 1000 to %.0f nits: as it was up to %.0f nits, %d steps left for what the screen cannot show\n", to, knee, steps);
+    }
+    struct hdr_picture room = {}; // a screen with room for all of it: untouched
+    room.tone = 0.1f, room.peak = 0.16f;
+    every([&](float3 c) { float3 a = shown(c, of(room)), b = out_colour(c); assert(a.r == b.r && a.g == b.g && a.b == b.b); });
     puts("hdr picture: ok");
 }
 CPP
@@ -151,6 +175,7 @@ int main(void)
     const char *headroom = getenv("HEADROOM");
     int asked = hdr_picture_now(&h, headroom ? strtof(headroom, NULL) : 2.5f, 203, 1000);
     printf("%d cap=%.0f", asked, h.cap * 10000);
+    printf(" tone=%.0f to %.0f", h.tone * 10000, h.peak * 10000);
     puts("");
 }
 C
@@ -166,6 +191,7 @@ check '1 cap=508' WINMAC_HDR_CAP=1
 check '1 cap=1624' WINMAC_HDR_CAP=1 HEADROOM=8
 check '1 cap=0' WINMAC_HDR_CAP=1 HEADROOM=0
 check '0 cap=0' WINMAC_HDR_CAP=0
+check '1 cap=0 tone=1000 to 508' WINMAC_HDR_TONE_MAP=1
 
 
 [ "$(uname)" = Darwin ] || exit 0
