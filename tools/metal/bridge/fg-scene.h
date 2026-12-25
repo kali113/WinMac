@@ -99,6 +99,21 @@ static BOOL fg_scene_pass(const u64 *o, const u64 *w, u64 at, u64 count)
     return NO;
 }
 
+// WINMAC_METALFX_FG_SHADOWS (off by default): the settle step's checks for a shadow that stays with a car, which came with
+// the pictures above, for made frames that have the HUD in them too. 1: in HDR10 only. PQ steps between a shadow and the
+// road beside it are a third of SDR's, so the older checks take the two for one light and move the shadow along with the
+// road. all: in SDR too, where fewer shadows go wrong and far road markings get a little softer.
+static BOOL fg_shadow_checks(void)
+{
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("WINMAC_METALFX_FG_SHADOWS");
+        mode = !e ? 0 : !strcmp(e, "1") ? 1 : !strcmp(e, "all") ? 2 : 0;
+        if (mode) fprintf(stderr, "winmac_metal: FG settle: fixed shadows are looked for in %s\n", mode == 1 ? "HDR10 pictures" : "every picture");
+    }
+    return mode == 2 || (mode == 1 && fg_scene_out.pq);
+}
+
 static void fg_scene_next(id<MTLTexture> src, BOOL pq)
 {
     fg_scene_target = NULL;
