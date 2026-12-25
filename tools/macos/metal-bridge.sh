@@ -3396,6 +3396,7 @@ static NSString *ir_cache_key(u64 dxil, u64 len, int mode, int dual)
 
 #include "msc-pool.h"
 
+#include "ir-keep.h"
 static id<MTLLibrary> ir_load_file(NSString *path, uint32_t magic, NSString **out_entry, NSString **out_reflected)
 {
     NSData *blob = [NSData dataWithContentsOfFile:path];
@@ -3432,9 +3433,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
     NSString *entry = nil, *reflected = nil;
 
     // 1. In-memory IR cache lookup.
-    os_unfair_lock_lock(&ir_cache_lock);
-    NSArray *cached = ir_cache[key];
-    os_unfair_lock_unlock(&ir_cache_lock);
+    NSArray *cached = ir_find(key);
     if (cached) {
         library = cached[0];
         entry = cached[1];
@@ -3450,9 +3449,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
         while ([ir_inflight containsObject:key]) {
             pthread_cond_wait(&ir_inflight_cv, &ir_inflight_lock);
         }
-        os_unfair_lock_lock(&ir_cache_lock);
-        NSArray *cached2 = ir_cache[key];
-        os_unfair_lock_unlock(&ir_cache_lock);
+        NSArray *cached2 = ir_find(key);
         if (cached2) {
             library = cached2[0];
             entry = cached2[1];
@@ -3472,9 +3469,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
         id<MTLLibrary> lib = ir_load_file(file_path, IR_MAGIC, &entry, &reflected);
         if (lib) {
             library = lib;
-            os_unfair_lock_lock(&ir_cache_lock);
-            ir_cache[key] = @[library, entry, reflected ?: @""];
-            os_unfair_lock_unlock(&ir_cache_lock);
+            ir_keep(key, library, entry, reflected, file_path);
         }
     }
     if (!library && ir_fallback_dirs) {
@@ -3483,9 +3478,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
             id<MTLLibrary> lib = ir_load_file(fb_path, IR_MAGIC, &entry, &reflected);
             if (lib) {
                 library = lib;
-                os_unfair_lock_lock(&ir_cache_lock);
-                ir_cache[key] = @[library, entry, reflected ?: @""];
-                os_unfair_lock_unlock(&ir_cache_lock);
+                ir_keep(key, library, entry, reflected, fb_path);
                 if (file_path && external_cache_path(file_path)) {
                     (void)link(fb_path.UTF8String, file_path.UTF8String);
                 }
@@ -3595,9 +3588,7 @@ static id<MTLFunction> convert_as_ex(u64 dxil, u64 len, int mode, long *vertex_o
             ir_inflight_release(key, owns_inflight);
             return nil;
         }
-        os_unfair_lock_lock(&ir_cache_lock);
-        ir_cache[key] = @[library, entry, reflected ?: @""];
-        os_unfair_lock_unlock(&ir_cache_lock);
+        ir_keep(key, library, entry, reflected, file_path);
         if (file_path && external_cache_path(file_path)) {
             NSData *e_data = [entry dataUsingEncoding:NSUTF8StringEncoding];
             NSData *j_data = reflected ? [reflected dataUsingEncoding:NSUTF8StringEncoding] : [NSData data];
