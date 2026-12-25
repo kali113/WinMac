@@ -2245,6 +2245,37 @@ fn setting(value: Option<&str>, default: bool) -> bool {
     }
 }
 
+/// The least anisotropy of the title's anisotropic samplers on native Metal
+/// (`WINMAC_METAL_ANISOTROPY=2..16`, 16 for more): roads, floors and walls stay
+/// sharper at low angles. Unset, or anything else, 1: the title's own.
+pub(crate) fn metal_anisotropy() -> u32 {
+    static LEAST: OnceLock<u32> = OnceLock::new();
+    *LEAST.get_or_init(|| {
+        let least = least_anisotropy(std::env::var("WINMAC_METAL_ANISOTROPY").ok().as_deref());
+        if least > 1 {
+            tracing::info!("WINMAC_METAL_ANISOTROPY: the title's anisotropic samplers filter at {least}x at least");
+        }
+        least
+    })
+}
+
+fn least_anisotropy(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse().ok()).filter(|n| *n >= 2).map_or(1, |n: u32| n.min(16))
+}
+
+/// The anisotropy Metal's sampler gets for one of `D3D12_FILTER` `filter` that
+/// the title gives `own`, raised to `least`. Only a sampler that filters
+/// anisotropically already, by more than one sample: one with a single sample
+/// stands for a point sampler. Comparisons, minima and maxima read depth, not
+/// surfaces, and stay as they are.
+pub(crate) fn anisotropy(filter: u32, own: u32, least: u32) -> u64 {
+    if filter & 0x40 == 0 {
+        return 1;
+    }
+    let own = own.clamp(1, 16);
+    u64::from(if filter & 0x180 == 0 && own > 1 { own.max(least) } else { own })
+}
+
 /// mac: why `WINMAC_AB` (`crate::ab`) cannot flip switch `name` in this
 /// run (side B's `value`, if given), asked at the first present: a side
 /// the switch's own rules refuse would measure nothing, or a picture the
@@ -2770,6 +2801,40 @@ pub(crate) mod tests {
         three.update(b"atomic lock helpers");
         three.update(b"atomic lock keys");
         assert_eq!(of(&build, 7), *three.finalize().as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod anisotropy_tests {
+    use super::{anisotropy, least_anisotropy};
+
+    #[test]
+    fn the_switch_takes_2_to_16() {
+        for (value, least) in [(None, 1), (Some(""), 1), (Some("0"), 1), (Some("1"), 1), (Some("-4"), 1), (Some("on"), 1)] {
+            assert_eq!(least_anisotropy(value), least, "{value:?}");
+        }
+        for (value, least) in [("2", 2), (" 8 ", 8), ("16", 16), ("64", 16)] {
+            assert_eq!(least_anisotropy(Some(value)), least, "{value}");
+        }
+    }
+
+    /// Unset, every sampler is as before: the title's own number where it
+    /// filters anisotropically, else 1.
+    #[test]
+    fn without_the_switch_samplers_are_the_titles() {
+        for own in 0..20 {
+            assert_eq!(anisotropy(0x55, own, 1), u64::from(own.clamp(1, 16)));
+            assert_eq!(anisotropy(0x15, own, 1), 1);
+        }
+    }
+
+    #[test]
+    fn only_the_titles_anisotropic_samplers_are_raised() {
+        assert_eq!([0x54, 0x55].map(|f| anisotropy(f, 4, 16)), [16, 16], "point and linear mips");
+        assert_eq!(anisotropy(0x55, 16, 8), 16, "never lowered");
+        assert_eq!(anisotropy(0x55, 1, 16), 1, "one sample: a point sampler");
+        assert_eq!([0x00, 0x14, 0x15].map(|f| anisotropy(f, 8, 16)), [1, 1, 1], "point, bilinear, trilinear");
+        assert_eq!([0xD5, 0x155, 0x1D5].map(|f| anisotropy(f, 4, 16)), [4, 4, 4], "comparison, minimum, maximum");
     }
 }
 
