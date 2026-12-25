@@ -1144,6 +1144,8 @@ impl Shader {
         if let Some(before) = check {
             opt::check::after(&self.m, before, &bitcode, clean_in_tests() != 0);
         }
+        #[cfg(test)]
+        opt::check::keep(std::mem::take(&mut self.m), self.threads, &bitcode);
         let mut dxil = Vec::with_capacity(24 + bitcode.len());
         dxil.extend((kind << 16 | 0x66).to_le_bytes());
         dxil.extend((((24 + bitcode.len()) / 4) as u32).to_le_bytes());

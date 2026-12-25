@@ -666,6 +666,46 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And loops that only read a texture's width taken in one pass
+    // (`WINMAC_TEXTURE_WIDTH_WATERFALL=1`); off, nothing.
+    let key = if options.texture_width_waterfall {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"texture width waterfall");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And loops over textures inside loops over samplers taken in one pass
+    // (`WINMAC_GUARDED_TEXTURE_WATERFALL=1`); off, nothing.
+    let key = if options.guarded_texture_waterfall {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"guarded texture waterfall");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And group-shared memory without the bounds checks that always hold
+    // (`WINMAC_LDS_BOUNDS_ELISION=1`); off, nothing.
+    let key = if options.lds_bounds_elision {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lds bounds elision");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And one ballot for every read of a condition in a block
+    // (`WINMAC_WAVE64_BALLOT_REUSE=1`); off, nothing.
+    let key = if options.wave64_ballot_reuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"wave64 ballot reuse");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And lane-dependent inputs kept out of the values one per console wave
     // (`WINMAC_HALVES_UNIFORM_STRICT=1`); off, nothing.
     let key = if options.halves_uniform_strict {
@@ -875,6 +915,10 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         thread_counts: false,
         halves_uniform_strict: crate::mac_switches::uniform_strict(),
         uniform_first: crate::mac_switches::uniform_first(),
+        texture_width_waterfall: crate::metal::on() && crate::mac_switches::texture_width_waterfall(),
+        guarded_texture_waterfall: crate::metal::on() && crate::mac_switches::guarded_texture_waterfall(),
+        lds_bounds_elision: crate::metal::on() && crate::mac_switches::lds_bounds_elision(),
+        wave64_ballot_reuse: crate::metal::on() && crate::mac_switches::wave64_ballot_reuse(),
         atomic_native: atomic_locks() && crate::mac_switches::native_atomics(),
         ray_strict: crate::mac_switches::ray_strict(),
         nan_bits: crate::mac_switches::nan_bits(),
@@ -1658,6 +1702,20 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..off }));
         let fast = winmac_shader::emit::Options { fast_math: true, fast_flush: true, ..off };
         assert_ne!(translation_build(fast), translation_build(winmac_shader::emit::Options { fast_minmax: true, ..fast }));
+    }
+
+    /// Each switch that leaves work out changes translations, so each has a cache key of its own.
+    #[test]
+    fn the_cache_keys_on_the_switches_that_leave_work_out() {
+        let off = winmac_shader::emit::Options::default();
+        let on = [
+            winmac_shader::emit::Options { texture_width_waterfall: true, ..off },
+            winmac_shader::emit::Options { guarded_texture_waterfall: true, ..off },
+            winmac_shader::emit::Options { lds_bounds_elision: true, ..off },
+            winmac_shader::emit::Options { wave64_ballot_reuse: true, ..off },
+        ];
+        let keys: std::collections::HashSet<_> = on.iter().chain([&off]).map(|o| *translation_build(*o)).collect();
+        assert_eq!(keys.len(), on.len() + 1);
     }
 
     /// The depth pyramid build's minimum gathers change its translation, so
