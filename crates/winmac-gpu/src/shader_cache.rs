@@ -762,6 +762,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a compute program's first reads of the textures it writes through
+    // read-only views (`WINMAC_UNFENCED_READS`); off, nothing.
+    let key = if options.first_reads {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first reads");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     let key = if let Some(limit) = options.reflection_limit {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&key);
@@ -887,6 +897,8 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         fast_minmax: crate::mac_switches::fast_minmax(),
         fast_legacy_mul: crate::mac_switches::fast_legacy_mul(),
         dxil_fast_math: crate::mac_switches::dxil_fast_math(),
+        // Per program (`host_shader_with`, `WINMAC_UNFENCED_READS`).
+        first_reads: false,
         reflection_limit: None,
         // mac (prep115): `WINMAC_READ_MARKS`, `WINMAC_WRITE_MARKS`.
         no_read_marks: crate::marks::read_marks() == crate::marks::ReadMarks::Off,
@@ -971,6 +983,9 @@ pub(crate) fn host_shader_with(
     // The order switches, per program when they list hashes (mac).
     options.lds_order = crate::mac_switches::lds_order_for(container);
     options.halves_order = crate::mac_switches::halves_order_for(container);
+    // Its first reads of the textures it writes without a fence, in the programs asked for
+    // (`WINMAC_UNFENCED_READS`).
+    options.first_reads = crate::first_reads::asked_for(container);
     // The depth pyramid build's taps as minimum gathers (`WINMAC_CONSERVATIVE_HIZ`).
     options.min_gather_samples = conservative_hiz(container);
     if options.min_gather_samples {
@@ -1035,6 +1050,9 @@ pub(crate) fn host_shader_with(
                 (_, Some(why)) => tracing::info!(hash = %hash, why = %why, "ray queries: not used for this program"),
                 _ => {}
             }
+        }
+        if options.first_reads {
+            crate::first_reads::note(c, winmac_shader::emit::last_first_reads());
         }
         made.map_err(|e| e.to_string())
     };
@@ -1815,6 +1833,17 @@ mod tests {
         let strict = winmac_shader::emit::Options { halves_uniform_strict: true, ..off };
         assert_ne!(translation_build(strict), translation_build(winmac_shader::emit::Options { halves_order: true, ..strict }));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { halves_order: false, ..off }));
+    }
+
+    /// First reads through read-only views (`Options::first_reads`) change
+    /// translations, so the cache keys on them; off, the key is the one
+    /// without them.
+    #[test]
+    fn the_cache_keys_on_first_reads() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { first_reads: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { first_reads: false, ..off }));
     }
 
     /// The float shortcuts (`Options::fast_math`) change translations, so
