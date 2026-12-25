@@ -257,7 +257,7 @@ impl Shader {
                     let _ = winmac_shader::emit::code_table_loads();
                     let _ = winmac_shader::emit::halves_order_sites();
                     let options = self.options.or_else(|| lighting_options(self.stage, &self.hash));
-                    let done = translate(self.stage, &container, options);
+                    let done = forms::translate(self, &container, options);
                     note_code_table_loads(&self.hash, &done);
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
@@ -1478,6 +1478,8 @@ pub(crate) mod metal;
 pub(crate) mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(any(windows, target_os = "macos"))]
+mod forms;
 
 /// What identifies a title pipeline across runs: its shader containers
 /// and graphics state.
