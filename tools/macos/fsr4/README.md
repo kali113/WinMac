@@ -22,7 +22,7 @@ outside the adapter; frame generation stays MetalFX's.
 sh tools/macos/fsr4/install.sh
 ```
 
-In WinMac.app the same is **System → FSR 4 upscaler → Install FSR 4**, offered
+In WinMac.app the same is **Setup → FSR 4 upscaler → Install FSR 4**, offered
 once WinMac itself is set up. **Skip for now** puts it off; the panel keeps an
 **Install** button, and **Reinstall** once it is there.
 
@@ -80,7 +80,7 @@ the bridge it says so and MetalFX temporal upscales as before. An explicit
 `BRIDGE_DIR` or `WINMAC_METAL_DLL` still wins.
 
 WinMac.app asks for FSR 4 Lite by default on every Apple Silicon Mac, so it is
-used as soon as it is installed; **Graphics → Upscaler** lists the modes below
+used as soon as it is installed; **Settings → Upscaler** lists the modes below
 and the MetalFX choices. M1 to M4 run it on the port's slower kernels, so it
 costs more GPU time there than on M5, and the launcher says so: choose MetalFX
 temporal on that menu if the frame rate matters more. If FSR 4 cannot start,

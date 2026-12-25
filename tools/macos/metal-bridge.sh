@@ -195,6 +195,8 @@ static int mfx_fg_enabled;
 static BOOL fg_project_enabled;
 static BOOL fg_ui_split_enabled;
 static char fg_composite_tag;
+static char fg_ui_blend_key; // on a pipeline: its first target's blend word (graphics_args)
+static void fg_ui_note_present(id<MTLTexture> src, BOOL split); // fg-ui-split.h
 static BOOL fg_ui_split_env(BOOL proj, const char *uopt)
 {
     // Opt-in: on main the split ran only with M5 projection. Unset stays off on every chip until it is
@@ -718,6 +720,8 @@ static NTSTATUS init(void *p)
             if (@available(macOS 26.0, *)) {
                 const char *opt = getenv("WINMAC_METALFX_FG_PROJECT");
                 fg_project_enabled = opt && !strcmp(opt, "1") && gpu_family == 1010;
+                const char *scene_opt = getenv("WINMAC_METALFX_FG_SCENE");
+                fg_scene_enabled = fg_project_enabled && scene_opt && !strcmp(scene_opt, "1");
                 fg_ui_split_enabled = fg_ui_split_env(fg_project_enabled, getenv("WINMAC_METALFX_FG_UI_SPLIT"));
             }
 #endif
@@ -1279,6 +1283,7 @@ static void fg_motion_result(BOOL fast)
         if (left) atomic_compare_exchange_strong(&fg_motion_hold, &left, left - 1);
     }
 }
+#include "fg-split-repeat.h"
 static void fg_drop_projection(void)
 {
     fg_composite_target = nil;
@@ -2437,9 +2442,10 @@ static NTSTATUS present(void *p)
             fprintf(stderr, "pace32 projection frame=%llu enabled=%d failed=%d captured=%d split=%d overlay=%d\n",
                     a->frame, (int)fg_project_enabled, (int)fg_project_failed, fg_composite_target != nil, (int)split, !!a->overlay);
         fg_composite_target = nil;
+        if (mfx_fg_enabled) fg_ui_note_present(src, split || a->overlay);
         int fg_seeded_this_frame = 0;
         BOOL replayGuard = NO;
-        int fg_paced_real = 0;
+        int fg_paced_real = 0, fg_bailed = 0;
         double fg_pace_dt = 0.0;
         id<MTLTexture> fg_seed_dst = nil;
         if (__builtin_expect(mfx_fg_enabled && mfx_fg_ok, 0)) {
@@ -2460,23 +2466,30 @@ static NTSTATUS present(void *p)
                 if (@available(macOS 26.0, *)) {
                     NSUInteger in_w = snap_w, in_h = snap_h;
                     NSUInteger out_w = src.width, out_h = src.height;
+                    BOOL mfx_split = split;
                     id<MTLFXFrameInterpolator> fg = mfx_get_frame_interpolator(
                         src.pixelFormat, MTLPixelFormatR32Float, fg_motion_snap.pixelFormat,
-                        split ? src.pixelFormat : MTLPixelFormatInvalid, src.pixelFormat,
+                        mfx_split ? src.pixelFormat : MTLPixelFormatInvalid, src.pixelFormat,
                         in_w, in_h, out_w, out_h);
                     if (fg) fg_ui_color_extra_usage |= fg.colorTextureUsage;
                     // The native interpolator remains available if projection cannot encode.
-                    if (split && (!fg || (src.usage & fg.uiTextureUsage) != fg.uiTextureUsage
-                                  || (fg_curr_color.usage & fg.colorTextureUsage) != fg.colorTextureUsage
-                                  || (fg_depth_r32f.usage & fg.depthTextureUsage) != fg.depthTextureUsage
-                                  || (fg_motion_snap.usage & fg.motionTextureUsage) != fg.motionTextureUsage)) {
+                    if (mfx_split && (!fg || (src.usage & fg.uiTextureUsage) != fg.uiTextureUsage
+                                      || (fg_curr_color.usage & fg.colorTextureUsage) != fg.colorTextureUsage
+                                      || (fg_depth_r32f.usage & fg.depthTextureUsage) != fg.depthTextureUsage
+                                      || (fg_motion_snap.usage & fg.motionTextureUsage) != fg.motionTextureUsage)) {
                         static dispatch_once_t m3_split_fb_once;
                         dispatch_once(&m3_split_fb_once, ^{
                             fprintf(stderr, "winmac_metal: FG UI split fallback (m3): fg=%d src_u=0x%lx/0x%lx cur_u=0x%lx/0x%lx\n",
                                     fg != nil, (unsigned long)src.usage, (unsigned long)(fg ? fg.uiTextureUsage : 0),
                                     (unsigned long)fg_curr_color.usage, (unsigned long)(fg ? fg.colorTextureUsage : 0));
                         });
-                        split = NO;
+                        BOOL keep_proj_split = fg_scene_enabled && fg_project_enabled && !fg_project_failed && fg_split_refusals < 8 && fg
+                            && fg_project_color_format(src.pixelFormat)
+                            && (fg_curr_color.usage & fg.colorTextureUsage) == fg.colorTextureUsage
+                            && (fg_depth_r32f.usage & fg.depthTextureUsage) == fg.depthTextureUsage
+                            && (fg_motion_snap.usage & fg.motionTextureUsage) == fg.motionTextureUsage;
+                        mfx_split = NO;
+                        if (!keep_proj_split) split = NO;
                         fg = mfx_get_frame_interpolator(src.pixelFormat, MTLPixelFormatR32Float,
                             fg_motion_snap.pixelFormat, MTLPixelFormatInvalid, src.pixelFormat, in_w, in_h, out_w, out_h);
                         if (fg) fg_ui_color_extra_usage |= fg.colorTextureUsage;
@@ -2490,12 +2503,13 @@ static NTSTATUS present(void *p)
                         // The normal history blit copies src into cur_c. Passing src as
                         // the comparison texture leaves all scene pixels eligible for
                         // projection. The overlay is drawn once on each drawable below.
+                        BOOL fmt_ok = fg_project_color_format(src.pixelFormat);
                         BOOL separate = fg_project_enabled && !fg_project_failed && a->overlay && overlay_pipeline
                             && fg_project_size(in_w, in_h, out_w, out_h)
-                            && fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead);
-                        BOOL project = fg_project_enabled && !fg_project_failed
+                            && fmt_ok && fg_project_match(src, src.pixelFormat, out_w, out_h, MTLTextureUsageShaderRead);
+                        BOOL project = fg_project_enabled && !fg_project_failed && fmt_ok
                             && ((split && fg_project_size(in_w, in_h, out_w, out_h)
-                                 && fg_project_match(src, MTLPixelFormatRGBA8Unorm, out_w, out_h, MTLTextureUsageShaderRead))
+                                 && fg_project_match(src, src.pixelFormat, out_w, out_h, MTLTextureUsageShaderRead))
                                 || separate);
                         if (project) out_u |= MTLTextureUsageShaderWrite;
                         BOOL cut = project && (fg_snap_reset || fg_snap_dt > 0.180f
@@ -2603,14 +2617,19 @@ static NTSTATUS present(void *p)
                                 BOOL projected = project && !risky && fg_project_encode(cb_interp, fence, cur_c, fg_prev_color,
                                     src, out_c, fg_depth_r32f, fg_motion_snap, mv_sx, mv_sy, fov_d,
                                     fg_snap_depth_rev != 0, reset_fg);
-                                if (!projected) {
+                                BOOL repeated = !projected && split && !mfx_split;
+                                fg_split_refused(split && !mfx_split && !reset_fg && !risky, projected);
+                                if (repeated) {
+                                    fg_project_ready = NO;
+                                    fg_repeat_picture(cb_interp, fence, src, out_c);
+                                } else if (!projected) {
                                     fg_project_ready = NO;
                                     fg.colorTexture = cur_c;
                                     fg.prevColorTexture = fg_prev_color;
                                     fg.depthTexture = fg_depth_r32f;
                                     fg.motionTexture = fg_motion_snap;
                                     // The cache keys on UI format. Unsplit entries never bind UI.
-                                    if (split) {
+                                    if (mfx_split) {
                                         fg.uiTexture = src;
                                         fg.uiTextureComposited = YES;
                                     }
@@ -2634,7 +2653,7 @@ static NTSTATUS present(void *p)
                                     fg.prevColorTexture = nil;
                                     fg.depthTexture = nil;
                                     fg.motionTexture = nil;
-                                    if (split) fg.uiTexture = nil;
+                                    if (mfx_split) fg.uiTexture = nil;
                                     fg.outputTexture = nil;
                                 } else if (!fg_was_projected) {
                                     static dispatch_once_t notice;
@@ -2644,7 +2663,7 @@ static NTSTATUS present(void *p)
                                             (unsigned long)out_w, (unsigned long)out_h);
                                     });
                                 }
-                                fg_was_projected = projected;
+                                fg_was_projected = projected || repeated; // MetalFX starts afresh after either
                                 fg_need_reset = 0;
 
                                 u64 fg_seq = ++fg_interp_count;
@@ -2657,7 +2676,7 @@ static NTSTATUS present(void *p)
                                             near_p, far_p, fov_d, dt, (int)split,
                                             (unsigned long)drawable_interp.texture.width, (unsigned long)drawable_interp.texture.height);
                                 }
-                                if (split && !projected) {
+                                if (mfx_split && !projected) {
                                     static dispatch_once_t m3_ui_split_once;
                                     dispatch_once(&m3_ui_split_once, ^{
                                         fprintf(stderr, "winmac_metal: FG single-plane UI split active (m3, %lux%lu fmt=%lu)\n",
@@ -2783,6 +2802,7 @@ static NTSTATUS present(void *p)
 
                                 if (bail_hold) {
                                     fg_paced_real = 0;
+                                    fg_bailed = 1; // made all the same: the history stays
                                     fg_pace_dt = 0.0;
                                 } else {
                                     fg_paced_real = 1;
@@ -2819,7 +2839,7 @@ static NTSTATUS present(void *p)
                                "needs the temporal upscaler: upscaler = temporal in settings.ini, WINMAC_FIDELITYFX_METALFX=temporal)");
             }
         }
-        if (fg_project_enabled && !fg_seeded_this_frame && !fg_paced_real) {
+        if (fg_project_enabled && !fg_seeded_this_frame && !fg_paced_real && !fg_bailed) {
             fg_drop_projection();
             atomic_store_explicit(&fg_prev_ready, 0, memory_order_release);
             fg_need_reset = 1;
@@ -3897,7 +3917,18 @@ static BOOL fg_composite_blend(const struct graphics_args *a)
     const u64 over = 1 | (MTLBlendFactorOne << 1) | (MTLBlendFactorOneMinusSourceAlpha << 6)
         | (MTLBlendFactorOne << 14) | (MTLBlendFactorOneMinusSourceAlpha << 19)
         | ((u64)MTLColorWriteMaskAll << 27);
-    return a->colors[0] == MTLPixelFormatRGBA8Unorm && a->blend[0] == over;
+    if (a->colors[0] == MTLPixelFormatRGBA8Unorm)
+        return a->blend[0] == over;
+    if (fg_scene_enabled && (a->colors[0] == MTLPixelFormatRGB10A2Unorm || a->colors[0] == MTLPixelFormatBGR10A2Unorm)) {
+        u64 b = a->blend[0];
+        u64 srgb = (b >> 1) & 31, drgb = (b >> 6) & 31, orgb = (b >> 11) & 7, mask = (b >> 27) & 15;
+        return (b & 1)
+            && (srgb == MTLBlendFactorOne || srgb == MTLBlendFactorSourceAlpha)
+            && drgb == MTLBlendFactorOneMinusSourceAlpha
+            && orgb == MTLBlendOperationAdd
+            && (mask & 7) == 7;
+    }
+    return NO;
 }
 
 #if WINMAC_HAVE_MTL4
@@ -4292,6 +4323,9 @@ static NTSTATUS make_graphics(void *p)
             // parallel pipeline creation cannot leave a stale HUD match.
             if (fg_ui_split_enabled && fg_composite_blend(a))
                 objc_setAssociatedObject(pipeline, &fg_composite_tag, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (fg_ui_split_enabled && (a->colors[0] == MTLPixelFormatRGBA8Unorm
+                                        || a->colors[0] == MTLPixelFormatRGB10A2Unorm || a->colors[0] == MTLPixelFormatBGR10A2Unorm))
+                objc_setAssociatedObject(pipeline, &fg_ui_blend_key, @(a->blend[0]), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             if (fg_pass_capture_enabled() && a->fragment) {
                 unsigned cwrites = 0;
                 for (int ci = 0; ci < 8; ci++) {
@@ -4416,106 +4450,7 @@ enum {
 
 #include "fg-ui-split.h"
 
-// Indirect records are clamped on the GPU before they run, as the D3D12
-// path clamps them (src/indirect-clamp.hlsl, the same rules): vertex and
-// index counts to 2^24, instances to 2^26 vertex instances, groups to
-// 65,535 a dimension (x up to `widest`) and 2^20 a dispatch, mesh
-// dispatches one-dimensional, and a budget of 2^27 vertex instances or
-// threads per command buffer past which records run empty. Records past
-// the count run empty too. The clamped records go to the command buffer's
-// scratch, 20 bytes each (a budget word first); indirect draws are clamped
-// before their render pass, so that nothing comes between its draws.
-static const char *CLAMP_SOURCE =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices) {\n"
-    "    if (kind <= 1 || kind >= 4) {\n"
-    "        uint indexed = (kind == 1 || kind == 5) ? 1u : 0u;\n"
-    "        uint count = min(a[0], 1u << 24);\n"
-    "        uint instances = min(a[1], (1u << 26) / max(count, 1u));\n"
-    "        d[0] = count; d[1] = instances; d[2] = a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
-    "        if (kind >= 4) {\n"
-    "            uint gx = (count && instances && vertices) ? (count + vertices - 1u) / vertices : 0u;\n"
-    "            d[5] = gx; d[6] = gx ? instances : 0u; d[7] = gx ? 1u : 0u;\n"
-    "        }\n"
-    "        return count * instances;\n"
-    "    }\n"
-    "    uint3 g = uint3(a[0], a[1], a[2]);\n"
-    "    if (kind == 2) {\n"
-    "        g = uint3(g.x <= widest ? g.x : 65535u, min(g.y, 65535u), min(g.z, 65535u));\n"
-    "        if ((g.y != 0 && g.x > (1u << 20) / g.y) || (g.z != 0 && g.x * g.y > (1u << 20) / g.z)) g = uint3(0);\n"
-    "    } else {\n"
-    "#ifdef MESH_N00\n"
-    "        g = uint3(min(g.x, 65535u), g.x ? 1u : min(g.y, 1u), g.x ? 1u : min(g.z, 1u));\n"
-    "#else\n"
-    "        g = uint3(min(g.x, 65535u), min(g.y, 1u), min(g.z, 1u));\n"
-    "#endif\n"
-    "    }\n"
-    "    d[0] = g.x; d[1] = g.y; d[2] = g.z; d[3] = 0; d[4] = 0;\n"
-    "    return g.x * g.y * g.z * (kind == 2 ? 64u : 128u);\n"
-    "}\n"
-    "struct ClampJob {\n"
-    "    ulong in_gpu;\n"
-    "    ulong count_gpu;\n"
-    "    uint out_off, kind, stride, records, counted, widest, vertices, _pad;\n"
-    "};\n"
-    "kernel void clamp_batch(device const ClampJob *jobs [[buffer(0)]], device atomic_uint *budget [[buffer(1)]],\n"
-    "                        device uchar *dest_base [[buffer(2)]], uint tg [[threadgroup_position_in_grid]],\n"
-    "                        uint lane [[thread_index_in_threadgroup]]) {\n"
-    "    ClampJob r = jobs[tg];\n"
-    "    device const uchar *args = (device const uchar *)r.in_gpu;\n"
-    "    device const uint *count = (device const uint *)r.count_gpu;\n"
-    "    device uint *dest = (device uint *)(dest_base + r.out_off);\n"
-    "    threadgroup uint costs[64];\n"
-    "    uint walked = r.counted ? min(r.records, count[0]) : r.records;\n"
-    "    uint words = r.kind >= 4 ? 8u : 5u;\n"
-    "#ifdef FAST_SINGLE_RECORD\n"
-    "    // A single record needs no threadgroup scratch exchange or prefix walk.\n"
-    "    if (r.records == 1u) {\n"
-    "        if (lane != 0u) return;\n"
-    "        if (!walked) {\n"
-    "            for (uint j = 0; j < words; j++) dest[j] = 0;\n"
-    "            return;\n"
-    "        }\n"
-    "        uint cost = clamped((device const uint *)args, dest, r.kind, r.widest, r.vertices);\n"
-    "        if (cost) {\n"
-    "            uint used = atomic_load_explicit(budget, memory_order_relaxed);\n"
-    "            if (cost <= (1u << 27) - min(used, 1u << 27)) {\n"
-    "                atomic_fetch_add_explicit(budget, cost, memory_order_relaxed);\n"
-    "            } else {\n"
-    "                dest[0] = 0;\n"
-    "                if (r.kind >= 4) { dest[5] = 0; dest[6] = 0; dest[7] = 0; }\n"
-    "            }\n"
-    "        }\n"
-    "        return;\n"
-    "    }\n"
-    "#endif\n"
-    "    for (uint tile = 0; tile < (r.records + 63) / 64; tile++) {\n"
-    "        uint record = tile * 64 + lane;\n"
-    "        device uint *d = dest + record * words;\n"
-    "        uint cost = 0;\n"
-    "        if (record < walked) cost = clamped((device const uint *)(args + record * r.stride), d, r.kind, r.widest, r.vertices);\n"
-    "        else if (record < r.records) {\n"
-    "            for (uint j = 0; j < words; j++) d[j] = 0;\n"
-    "        }\n"
-    "        costs[lane] = cost;\n"
-    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-    "        if (lane == 0 && tile * 64 < walked) {\n"
-    "            uint used = atomic_load_explicit(budget, memory_order_relaxed);\n"
-    "            uint left = (1u << 27) - min(used, 1u << 27);\n"
-    "            uint spent = 0;\n"
-    "            for (uint i = 0; i < 64; i++) {\n"
-    "                if (costs[i] > left) { costs[i] = 0xffffffffu; left = 0; } else { left -= costs[i]; spent += costs[i]; }\n"
-    "            }\n"
-    "            if (spent) atomic_fetch_add_explicit(budget, spent, memory_order_relaxed);\n"
-    "        }\n"
-    "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-    "        if (costs[lane] == 0xffffffffu) {\n"
-    "            d[0] = 0;\n"
-    "            if (r.kind >= 4) { d[5] = 0; d[6] = 0; d[7] = 0; }\n"
-    "        }\n"
-    "    }\n"
-    "}\n";
+#include "clamp-source.h"
 
 // Compute kernels that sync a depth/stencil texture with its compute-writable twin
 // (matching crates/winmac-gpu/src/twin.rs, including the 16-bit 0x37800080 scale).
@@ -6196,7 +6131,11 @@ static NTSTATUS submit(void *p)
         // Encoded and committed under the submit lock, in one piece: fence
         // waits are ordered as encoded (see `present`).
         pthread_mutex_lock(&submit_lock);
-        if (fg_composite_target && fg_tail_target_write_op(fg_composite_target, w, 0, a->words)) fg_composite_target = nil;
+        if (fg_composite_target) {
+            unsigned later = fg_tail_target_write_op(fg_composite_target, w, 0, a->words);
+            if (later) { fg_ui_note_late(fg_composite_target, later); fg_composite_target = nil; }
+        }
+        fg_ui_note_stream(w, a->words);
         id<MTLCommandBuffer> commands = nil;
         // WINMAC_METAL_ERROR_ENCODERS: the encoders' states kept for an error, and what is noted for a labelled one.
         NSMutableDictionary<NSString *, NSMutableString *> *enc_notes = nil;

@@ -1,0 +1,29 @@
+{
+ "families": [
+  {"family": 7, "label": "M1", "hardwareRays": false, "ownFrameGeneration": false, "goals": [{"minGB": 32, "goal": "smooth"}, {"minGB": 0, "goal": "cool"}]},
+  {"family": 8, "label": "M2", "hardwareRays": false, "ownFrameGeneration": false, "goals": [{"minGB": 24, "goal": "smooth"}, {"minGB": 0, "goal": "cool"}]},
+  {"family": 9, "label": "M3 and M4", "hardwareRays": true, "ownFrameGeneration": false, "goals": [{"minGB": 24, "goal": "smooth"}, {"minGB": 0, "goal": "cool"}]},
+  {"family": 10, "label": "M5 and later", "hardwareRays": true, "ownFrameGeneration": true, "goals": [{"minGB": 24, "goal": "balanced"}, {"minGB": 0, "goal": "cool"}]}
+ ],
+ "chips": [
+  {"id": "m1", "name": "M1", "family": 7},
+  {"id": "m1-pro", "name": "M1 Pro", "family": 7},
+  {"id": "m1-max", "name": "M1 Max", "family": 7},
+  {"id": "m1-ultra", "name": "M1 Ultra", "family": 7},
+  {"id": "m2", "name": "M2", "family": 8},
+  {"id": "m2-pro", "name": "M2 Pro", "family": 8},
+  {"id": "m2-max", "name": "M2 Max", "family": 8},
+  {"id": "m2-ultra", "name": "M2 Ultra", "family": 8},
+  {"id": "m3", "name": "M3", "family": 9},
+  {"id": "m3-pro", "name": "M3 Pro", "family": 9},
+  {"id": "m3-max", "name": "M3 Max", "family": 9},
+  {"id": "m3-ultra", "name": "M3 Ultra", "family": 9},
+  {"id": "m4", "name": "M4", "family": 9},
+  {"id": "m4-pro", "name": "M4 Pro", "family": 9},
+  {"id": "m4-max", "name": "M4 Max", "family": 9},
+  {"id": "m5", "name": "M5", "family": 10},
+  {"id": "m5-pro", "name": "M5 Pro", "family": 10},
+  {"id": "m5-max", "name": "M5 Max", "family": 10},
+  {"id": "m6", "name": "M6", "family": 10}
+ ]
+}

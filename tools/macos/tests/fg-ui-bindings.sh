@@ -30,6 +30,7 @@ int main(void) {
         for (int split = 1; split >= 0; --split) {
             binds = clears = flags = 0;
             composited = NO;
+            const int mfx_split = split; // what the presenter gives MetalFX
 OBJC
         echo "Spy *$name = [Spy new];"
         sed -n "/$name\\.motionTexture = fg_motion_snap;/,/$name\\.outputTexture = out_c;/{ /motionTexture =/d; /outputTexture =/d; p; }" "$file"

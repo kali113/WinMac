@@ -148,6 +148,16 @@ fn conservative_grid_on() -> bool {
     *ON.get_or_init(|| crate::switch::on("WINMAC_CONSERVATIVE_GRID"))
 }
 
+/// The layers a grid is drawn in (`WINMAC_CONSERVATIVE_GRID_LAYERS`, a power of two up to 64; 8 unless set, 1: one as the
+/// title has it). A grid is as large as a tile or two of the chip's, so in one layer one or two cores do all of it.
+pub(crate) fn grid_layers() -> u32 {
+    static LAYERS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *LAYERS.get_or_init(|| {
+        let asked = std::env::var("WINMAC_CONSERVATIVE_GRID_LAYERS").ok().and_then(|v| v.trim().parse::<u32>().ok());
+        if conservative_grid_on() { asked.filter(|n| n.is_power_of_two() && *n <= 64).unwrap_or(8) } else { 1 }
+    })
+}
+
 /// Whether a pipeline with rasterizer state `r` and targets `t` draws volumes into a grid: conservative
 /// triangles of a vertex program without an input layout, and no target.
 fn volume_draw(r: &D3D12_RASTERIZER_DESC, t: &RenderTargets, vertex: bool, inputs: usize) -> bool {
@@ -788,7 +798,7 @@ impl MetalPipeline {
                 2 => winmac_shader::emit::Culled::Back,
                 _ => winmac_shader::emit::Culled::None,
             };
-            winmac_shader::emit::conservative_gs(&host[0].0.dxil, culled, raster.winding == 1)
+            winmac_shader::emit::conservative_gs(&host[0].0.dxil, culled, raster.winding == 1, grid_layers())
                 .inspect_err(|e| tracing::warn!(error = %e, ?shaders, "WINMAC_CONSERVATIVE_GRID: no geometry shader; drawn as before"))
                 .ok()
         } else {
