@@ -315,6 +315,8 @@ mod lower;
 #[cfg(test)]
 mod clean_tests;
 #[cfg(test)]
+mod first_active_tests;
+#[cfg(test)]
 mod mac_tests;
 #[cfg(test)]
 mod mark_tests;
@@ -1121,6 +1123,11 @@ pub struct Options {
     /// every lane, so narrowed lanes counted as active. The
     /// shader cache keys on it. Mac.
     pub halves_exec_ballot: bool,
+    /// In a compute program of 32-lane console waves, a first-lane read (`v_readfirstlane_b32`) where the
+    /// program has turned lanes off without a branch reads the first lane still on, as the console does
+    /// ([`lower::first_active`]). Off: the first lane that runs the block, which may be one that was turned
+    /// off. The shader cache keys on it. Mac.
+    pub first_active: bool,
     /// The console's flush of 32-bit denormals (`Lower::ftz`, five
     /// instructions) is left out where the value cannot be one
     /// (`lower::fast_math`, "Values known flushed"): the result of a
@@ -1838,6 +1845,7 @@ fn emit_form_with(
             fast_math: options.fast_math,
             fast_first: options.halves_fast_first,
             exec_half_ballot: options.halves_exec_ballot,
+            first_active: options.first_active,
             fast_flush: options.fast_flush,
             fast_minmax: options.fast_minmax,
             fast_legacy_mul: options.fast_legacy_mul,

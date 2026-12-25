@@ -264,6 +264,20 @@ pub(crate) fn exec_ballot() -> bool {
     })
 }
 
+/// Whether, in compute programs of 32-lane waves, a first-lane read where the program has turned lanes off
+/// without a branch reads the first lane still on (`winmac_shader::emit::Options::first_active`): only with
+/// `WINMAC_FIRST_ACTIVE_LANE=1`. A correction, not a speed-up; it changes translations.
+pub(crate) fn first_active() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_FIRST_ACTIVE_LANE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_FIRST_ACTIVE_LANE=1: a first-lane read under a narrowed EXEC reads EXEC's first lane");
+        }
+        on
+    })
+}
+
 /// Whether the console's flush of 32-bit denormals is left out where the
 /// value cannot be one (`winmac_shader::emit::Options::fast_flush`): the
 /// result of a minimum, maximum or median, after an output modifier, a

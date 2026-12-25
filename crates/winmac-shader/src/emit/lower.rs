@@ -34,6 +34,7 @@ mod f16_lean;
 mod f64_cvt;
 mod f64_sum;
 mod fast_math;
+mod first_active;
 mod halves;
 mod host16;
 mod native16;
@@ -1149,7 +1150,7 @@ impl<'a> Lower<'a> {
             level: 0,
             alike: if halves {
                 computed_alike.unwrap_or_else(|| halves::lane_uniform_with(x, lockstep))
-            } else if x.mac.uniform_first {
+            } else if x.mac.uniform_first || x.mac.first_active {
                 halves::lane_uniform_with(x, None)
             } else {
                 HashSet::new()
@@ -7931,6 +7932,10 @@ impl<'a> Lower<'a> {
                         if inst.read(Reg::V(reg)).is_some_and(|x| self.alike.contains(&x)))
                 {
                     return int(self, a);
+                }
+                // Mac (`first_active`): under a narrowed EXEC, its first lane.
+                if let Some(r) = self.first_active_lane(inst, a) {
+                    return int(self, r);
                 }
                 // shortcut: without console lanes, the first lane of the host
                 // wave (whose waves are the driver's choice): the console's

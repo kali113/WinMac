@@ -776,6 +776,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And first-lane reads under a narrowed EXEC taken from its first lane
+    // (`WINMAC_FIRST_ACTIVE_LANE=1`); off, nothing.
+    let key = if options.first_active {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first active lane");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And no flush of values that cannot be denormals
     // (`WINMAC_FAST_FLUSH=1`); off, nothing.
     let key = if options.fast_flush {
@@ -938,6 +948,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         fast_math: crate::mac_switches::fast_math(),
         halves_fast_first: crate::mac_switches::fast_first(),
         halves_exec_ballot: crate::mac_switches::exec_ballot(),
+        first_active: crate::mac_switches::first_active(),
         fast_flush: crate::mac_switches::fast_flush(),
         fast_minmax: crate::mac_switches::fast_minmax(),
         fast_legacy_mul: crate::mac_switches::fast_legacy_mul(),
@@ -1747,6 +1758,17 @@ mod tests {
         let on = winmac_shader::emit::Options { halves_whole_wave: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { halves_whole_wave: false, ..off }));
+    }
+
+    /// `WINMAC_FIRST_ACTIVE_LANE` changes translations, so the cache keys on
+    /// it; off, the key is the one without it.
+    #[test]
+    fn the_cache_keys_on_first_active() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { first_active: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_ne!(translation_build(on), translation_build(winmac_shader::emit::Options { uniform_first: true, ..off }));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { first_active: false, ..off }));
     }
 
     /// `WINMAC_SHADER_CLEAN` changes translations, so the cache keys on it
