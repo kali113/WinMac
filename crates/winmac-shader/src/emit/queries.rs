@@ -22,6 +22,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod own_lanes;
+
 use super::{EmitInput, HostShader, Options, emit_form, walk::Form};
 use crate::ir::sites::{Query, fed, feed, sites, substitute};
 use crate::native::HwStage;
@@ -253,14 +255,18 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
     }
     WHY.with(|w| *w.borrow_mut() = None);
     LAST_TAKEN.with(|t| *t.borrow_mut() = false);
-    let Some((p, queries)) = take_all(input.p) else {
+    let Some((p, mut queries)) = take_all(input.p) else {
         return None;
     };
     if queries.is_empty() {
         return None;
     }
     let st = structure::structure(&p).map_err(|e| note(format!("not structured: {e}"))).ok()?;
-    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).map_err(|e| note(format!("not tracked: {e}"))).ok()?;
+    let mut res = resource::track(&p, &native.layout, native.stage, Some(&st)).map_err(|e| note(format!("not tracked: {e}"))).ok()?;
+    if options.ray_own_lanes {
+        own_lanes::candidates(&p, &queries, &mut res);
+        own_lanes::fields(&mut queries);
+    }
     let io = io::raise(&p, native).map_err(|e| note(format!("io: {e}"))).ok()?;
     let site_at = |offset: usize| {
         p.blocks.iter().enumerate().find_map(|(b, block)| {
@@ -342,6 +348,9 @@ pub(super) fn form(input: &EmitInput<'_>, options: Options) -> Option<HostShader
         let id = planned.len() as u32 + 1;
         planned.push(Planned { query, structure, id });
     }
+    if options.ray_own_lanes {
+        roots.extend(own_lanes::roots(&p, &native.layout, &res, &views));
+    }
     let form = Form { p, st, io, res };
     let input = EmitInput { c: input.c, native, p: &form.p, st: &form.st, io: &form.io, res: &form.res };
     // The loads of a committed hit's field that more than one query names.
@@ -392,6 +401,9 @@ pub fn last_why() -> Option<String> {
 pub fn last_taken() -> bool {
     LAST_TAKEN.with(|t| std::mem::take(&mut *t.borrow_mut()))
 }
+
+#[cfg(test)]
+mod walk_tests;
 
 #[cfg(test)]
 mod tests {
