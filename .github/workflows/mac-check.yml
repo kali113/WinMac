@@ -1,0 +1,59 @@
+# A build check for branches of this fork. It is on a branch of its own and never part of a pull request.
+name: Mac check
+
+on:
+  push:
+    branches: [ci/mac-check]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-check
+  cancel-in-progress: true
+
+jobs:
+  bridge:
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        ref: [main]
+    name: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Machine
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          echo "SDK $(xcrun --sdk macosx --show-sdk-version)"
+          system_profiler SPDisplaysDataType | grep -iE 'chipset|metal|cores' || true
+          xcrun -f metal || true
+      - name: Windows compiler
+        run: brew install --quiet mingw-w64
+      - name: Metal bridge, x86_64
+        if: always()
+        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Metal bridge, arm64 library
+        if: always()
+        run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Mac tests
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          for t in tools/macos/tests/*.sh; do
+            n=$(basename "$t" .sh)
+            case "$n" in bench-dualsense|frame-replay) echo "SKIP $n (needs a controller or a recording)"; continue ;; esac
+            log="$RUNNER_TEMP/logs/$n.log"
+            s=$(date +%s)
+            sh_line=$(head -1 "$t"); case "$sh_line" in *bash*) sh=bash ;; *) sh=sh ;; esac
+            if perl -e 'alarm 180; exec @ARGV' "$sh" "$t" >"$log" 2>&1 </dev/null; then r=PASS; else r="FAIL($?)"; fi
+            echo "$r $n $(( $(date +%s) - s ))s"
+            case "$r" in FAIL*) echo "::group::$n"; tail -n 25 "$log"; echo "::endgroup::" ;; esac
+          done
