@@ -200,6 +200,8 @@ pub fn balanced_size(allocating: bool, request: impl FnOnce()) -> i32 {
         if let Some(r) = RESIZE.lock().unwrap().as_mut() {
             r.1 = Some(std::time::Instant::now());
         }
+        LAYOUTS.fetch_add(1, Ordering::Relaxed);
+        RUN.lock().unwrap().1 = 0;
         tracing::info!(percent, "allocating render targets");
     }
     percent
@@ -209,6 +211,29 @@ pub fn balanced_size(allocating: bool, request: impl FnOnce()) -> i32 {
 static UPSCALES: [AtomicU32; steps::SIZES.len()] = [const { AtomicU32::new(0) }; steps::SIZES.len()];
 static SEEN: AtomicU32 = AtomicU32::new(0);
 
+/// How often the title's targets were laid out, for [`laid_out`].
+static LAYOUTS: AtomicU32 = AtomicU32::new(0);
+/// The size of the last temporal dispatch and how many in a row had it, for [`settled`].
+static RUN: Mutex<(usize, u32)> = Mutex::new((0, 0));
+
+/// `WINMAC_SIZE_CENSUS` with `steps`: which of [`steps::SIZES`] the title draws at, some frames after its
+/// last change and with none under way.
+pub(crate) fn settled() -> Option<usize> {
+    const FRAMES: u32 = 8;
+    let (size, run) = *RUN.lock().unwrap();
+    (mode() == Mode::Steps && run >= FRAMES && STEPS.lock().unwrap().steady() == Some(size)).then_some(size)
+}
+
+/// `WINMAC_SIZE_CENSUS` with `steps`: between a layout of the targets and the first upscale with them, which
+/// layout it is and the size it is for.
+pub(crate) fn laid_out() -> Option<(u64, usize)> {
+    if mode() != Mode::Steps || RUN.lock().unwrap().1 != 0 {
+        return None;
+    }
+    let size = STEPS.lock().unwrap().steady()?;
+    Some((u64::from(LAYOUTS.load(Ordering::Relaxed)), size))
+}
+
 /// One temporal dispatch; `cut`: the title resets its history (a cut of the camera).
 pub(crate) fn temporal(input: [u32; 2], output: [u32; 2], cut: bool) {
     if !enabled() || output != [1920, 1080] {
@@ -216,6 +241,10 @@ pub(crate) fn temporal(input: [u32; 2], output: [u32; 2], cut: bool) {
     }
     let Some(size) = steps::index_of(input) else { return };
     UPSCALES[size].fetch_add(1, Ordering::Relaxed);
+    {
+        let mut run = RUN.lock().unwrap();
+        *run = (size, if run.0 == size { run.1.saturating_add(1) } else { 1 });
+    }
     if mode() == Mode::Steps {
         let said = STEPS.lock().unwrap().upscale(seconds(), cut);
         say(said);
@@ -254,6 +283,7 @@ pub(crate) struct Budget {
 }
 impl Budget {
     pub(crate) fn report(&mut self, frames: u32, gpu_ms: f64, fps: f64) {
+        crate::size_census::tick();
         let upscales: [u32; steps::SIZES.len()] = std::array::from_fn(|i| UPSCALES[i].swap(0, Ordering::Relaxed));
         let (balanced, half) = (upscales[0], upscales[steps::SIZES.len() - 1]);
         match mode() {

@@ -22,6 +22,18 @@
 pub const SIZES: [(i32, [u32; 2]); 5] =
     [(58, [1120, 624]), (56, [1072, 608]), (54, [1040, 592]), (52, [992, 560]), (50, [960, 544])];
 
+/// [`SIZES`]' render sizes alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) static RENDERS: [[u32; 2]; SIZES.len()] = {
+    let mut sizes = [[0; 2]; SIZES.len()];
+    let mut i = 0;
+    while i < SIZES.len() {
+        sizes[i] = SIZES[i].1;
+        i += 1;
+    }
+    sizes
+};
+
 /// GPU time a rendered frame at 30 fps has, milliseconds.
 const BUDGET: f64 = 1000.0 / 30.0;
 /// What a decrease aims at, and the most an increase may be estimated to take.
@@ -159,6 +171,11 @@ impl Steps {
     /// The size a change waits for, so that what can be made ahead is (the upscaler's scaler).
     pub(super) fn next(&self) -> Option<[u32; 2]> {
         self.waiting.map(|w| SIZES[w.to].1)
+    }
+
+    /// The size the targets are laid out for, while no other is asked for.
+    pub(super) fn steady(&self) -> Option<usize> {
+        self.allocated.filter(|&a| a == self.target)
     }
 
     fn clear(&mut self) {
@@ -513,9 +530,10 @@ mod tests {
         s.size(true);
         for want in [1, 2, 3, 4, 0, 1] {
             assert_eq!(s.force(), Some(want));
-            assert_eq!(s.force(), None);
+            assert_eq!((s.force(), s.steady()), (None, None));
             assert!(s.size(false).1);
             assert_eq!(s.size(true), (SIZES[want].0, false));
+            assert_eq!(s.steady(), Some(want));
         }
     }
 
