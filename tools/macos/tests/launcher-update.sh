@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Run only the launcher step with a stand-in build command. A setup
-# started from the System page must leave the running launcher intact.
+# started from the Setup page must leave the running launcher intact.
 mkdir "$work/setup"
 sed -n '/^# Leave the running app intact/,$p' setup.sh >"$work/setup/launcher-step"
 (
