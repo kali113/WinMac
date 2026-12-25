@@ -28,6 +28,8 @@ mod atomics;
 mod buffer;
 mod bvh;
 mod code_table;
+mod cube_array;
+pub use cube_array::reads_cube_array;
 mod pages;
 mod exchange;
 mod f16_lean;
@@ -9836,6 +9838,7 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
+            5 if self.reads_cube_array(name) => (9, 3),
             5 => (7, 3),
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
@@ -10257,7 +10260,10 @@ impl<'a> Lower<'a> {
                 let x = addr_val(self, first + grads + k)?;
                 *slot = to_float(self, x);
             }
-            if kind == 5 {
+            if kind == 9 {
+                (cs[2], cs[3]) = self.cube_of_layer(cs[2]);
+            }
+            if matches!(kind, 5 | 9) {
                 if *unorm || op == 81 {
                     return Err("a cube sample with texel coordinates or a level query");
                 }
@@ -10299,7 +10305,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if matches!(kind, 5 | 9) {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -10603,7 +10609,7 @@ impl<'a> Lower<'a> {
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
     /// host's cube sampling turns back into the same texel.
     // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 × the slice).
+    // operand adds 8 × the slice), but in the programs `cube_array` lists.
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());

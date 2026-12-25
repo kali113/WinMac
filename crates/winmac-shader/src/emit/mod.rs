@@ -271,6 +271,8 @@ mod capture_scan_tests;
 mod bvh_tests;
 mod container;
 #[cfg(test)]
+mod cube_array_tests;
+#[cfg(test)]
 mod code_table_tests;
 /// A translated pipeline's root signature as data, and its `RTS0` form.
 pub mod root;
@@ -338,6 +340,7 @@ mod view_end;
 mod water;
 pub use view_end::{view_ends_for, with_view_ends};
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
+pub use lower::reads_cube_array;
 #[cfg(all(test, target_os = "macos"))]
 mod msc_tests;
 #[cfg(test)]
@@ -871,6 +874,13 @@ pub struct Options {
     /// reduction bilinear sampler returns, made by hand where the host
     /// ignores reduction (`lower::Mac::min_gather`). Set per program by the caller; the shader cache keys on it.
     pub min_gather_samples: bool,
+    /// A pixel program's `image_sample_lz` of the console's 2D array
+    /// dimension reads an array of cubes, whose third coordinate is the face
+    /// plus 8 times the cube, not a plain 2D array (`lower::cube_array`;
+    /// `WINMAC_CUBE_ARRAYS=1`). Set per program by the caller
+    /// ([`reads_cube_array`]): the instruction does not say which it is. The
+    /// shader cache keys on it.
+    pub cube_arrays: bool,
     /// With [`Options::halves_exchange`]: a program whose hand-overs sit
     /// in code only some lanes run (behind an early-out, inside `if`
     /// bodies) is translated with those skips left out, every lane walking
@@ -1812,6 +1822,7 @@ fn emit_form_with(
             exchange: options.halves_exchange,
             uav_level0: options.uav_size_level0,
             min_gather: options.min_gather_samples,
+            cube_arrays: options.cube_arrays,
             typed_gap: options.typed_gap,
             walk: options.halves_walk,
             across: options.halves_across,

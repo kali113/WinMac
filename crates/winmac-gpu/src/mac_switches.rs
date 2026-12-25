@@ -612,6 +612,20 @@ pub(crate) fn typed_gap() -> bool {
     *ON.get_or_init(|| crate::switch::on("WINMAC_METAL_TYPED") && crate::switch::on("WINMAC_METAL_TYPED_FOLD"))
 }
 
+/// Whether the far lamps' programs read the shapes of their light from an array of cubes, as the title binds it, and
+/// not from a plain 2D array (`winmac_shader::emit::Options::cube_arrays`): only with `WINMAC_CUBE_ARRAYS=1`. Off until
+/// the picture with it has been compared.
+pub(crate) fn cube_arrays() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_CUBE_ARRAYS").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_CUBE_ARRAYS=1: the far lamps' programs read their light shapes as an array of cubes");
+        }
+        on
+    })
+}
+
 /// Whether a size query on a writable image asks for level 0 in every
 /// program (`winmac_shader::emit::Options::uav_size_level0`): only with
 /// `WINMAC_UAV_SIZE_LEVEL0=1`. D3DMetal answers the undefined level DXC
