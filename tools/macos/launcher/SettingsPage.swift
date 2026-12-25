@@ -6,35 +6,27 @@ struct SettingsPage: View {
     /// The option to show, set when All switches sends the player here.
     @Binding var selection: String?
     @State private var tab = SettingsTab.picture
+    @State private var search = ""
     @AppStorage("settingsInspector") private var inspector = true
 
     private var shown: [Option] {
         let active = Set(s.settings.active.map(\.id))
         return tab.options.filter { option in
             // Options of a lighting mode that is not chosen would only confuse; the others stay, dimmed.
-            active.contains(option.id) || !(compute + hybrid).contains { $0.id == option.id }
+            // The one that All switches opened is shown too, with what it needs.
+            active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }
         }
     }
 
     var body: some View {
-        PageBody {
-            if tab == .picture { FramePath(settings: s.settings) }
-            // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
-            ViewThatFits(in: .horizontal) {
-                sections.pickerStyle(.segmented).labelsHidden().fixedSize()
-                sections.pickerStyle(.menu).fixedSize()
-            }
-            VStack(spacing: 0) {
-                ForEach(shown) { option in
-                    if option.id != shown.first?.id { Divider().padding(.leading, 16) }
-                    OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
-                }
-            }.card().clipShape(RoundedRectangle(cornerRadius: 12))
-            extras
+        SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
+            let list = search.isEmpty ? shown : found.flatMap(\.options)
+            Explanation(s: s, option: list.first { $0.id == selection } ?? list.first)
         }
-        .inspector(isPresented: $inspector) {
-            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
-                .inspectorColumnWidth(min: 250, ideal: 290, max: 380)
+        .searchable(text: $search, prompt: "Find a setting")
+        .onChange(of: search) {
+            if search.isEmpty { if let selection, let holding = SettingsTab.holding(selection) { tab = holding } }
+            else if let first = found.first?.options.first { selection = first.id }
         }
         .toolbar {
             ToolbarItem {
@@ -49,8 +41,61 @@ struct SettingsPage: View {
         .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
     }
 
+    private var found: [(place: String, options: [Option])] { SettingsTab.search(search, in: .app) }
+
+    @ViewBuilder private var page: some View {
+        if search.isEmpty { chosenTab } else { results }
+    }
+
+    /// What the search finds, on all tabs and on Controls, ready to change.
+    private var results: some View {
+        let found = found
+        return PageBody {
+            if found.isEmpty {
+                ContentUnavailableView {
+                    Label("No setting found", systemImage: "magnifyingglass")
+                } description: { Text("Try another word. All switches holds the rarer ones.") } actions: {
+                    Button("Open All switches") { open(.switches) }
+                }
+            }
+            ForEach(found, id: \.place) { place, options in
+                Heading(place)
+                card(options)
+            }
+        }
+    }
+
+    private var chosenTab: some View {
+        PageBody {
+            RunningNote(s: s)
+            if tab == .picture { FramePath(settings: s.settings) }
+            // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
+            ViewThatFits(in: .horizontal) {
+                sections.pickerStyle(.segmented).labelsHidden().fixedSize()
+                sections.pickerStyle(.menu).fixedSize()
+            }
+            card(shown)
+            extras
+        }
+    }
+
+    private func card(_ options: [Option]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(options) { option in
+                if option.id != options.first?.id { Divider().padding(.leading, 16) }
+                OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
+            }
+        }.card().clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
     private var sections: some View {
-        Picker("Section", selection: $tab) { ForEach(SettingsTab.allCases) { Text($0.rawValue).tag($0) } }
+        Picker("Section", selection: $tab) {
+            ForEach(SettingsTab.allCases) { tab in
+                // How many of its settings are the player's own.
+                let own = tab.options.filter { s.settings.values[$0.id] != nil }.count
+                Text(own == 0 ? tab.rawValue : "\(tab.rawValue) (\(own))").tag(tab)
+            }
+        }
     }
 
     @ViewBuilder private var extras: some View {
@@ -102,38 +147,58 @@ struct OptionRow: View {
     }
 
     var body: some View {
-        let active = s.settings.active.contains { $0.id == option.id }
+        let reason = s.settings.inactiveReason(option.id)
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(option.name).fontWeight(.medium)
-                // With an explanation beside the list one line is enough. Controls has none, so it shows the whole hint.
-                if select == nil {
-                    let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
-                    if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
-                } else if let info = Catalogue.app[option.id] {
-                    Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-            Spacer(minLength: 12)
+            // Only the words choose the row. A gesture around the menu and the button could take their clicks.
+            if let select {
+                Button(action: select) { words(reason).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityHint("Explains this option")
+            } else { words(reason) }
             if s.settings.values[option.id] != nil {
-                Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { s.settings.values[option.id] = nil; select?() } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            picker.frame(width: 230, alignment: .trailing).disabled(!active)
+            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 50)
+        .padding(.horizontal, 16).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { select?() }
-        .accessibilityAction(named: "Explain") { select?() }
         .help(option.id)
     }
+
+    private func words(_ reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 7) {
+                Text(option.name).fontWeight(.medium)
+                if s.settings.values[option.id] != nil {
+                    Circle().fill(mint).frame(width: 7, height: 7).help("You changed this one").accessibilityLabel("Changed by you")
+                }
+            }
+            if let reason {
+                Text(reason).font(.callout).foregroundStyle(warning).wraps()
+            } else if select == nil {
+                // Controls has no explanation beside the list, so it shows the whole hint.
+                let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
+                if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
+            } else if let info = Catalogue.app[option.id] {
+                Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The menu of an option, the same wherever the option is shown.
+struct OptionPicker: View {
+    @ObservedObject var s: Session
+    let option: Option
+    var changed: () -> Void = {}
+
+    var body: some View { picker.disabled(s.settings.inactiveReason(option.id) != nil) }
 
     private func set(_ value: String?) {
         s.settings.values[option.id] = value
         if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) { s.settings.values["WINMAC_OUTPUT"] = nil }
-        select?()
+        changed()
     }
 
     private var picker: some View {

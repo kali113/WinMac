@@ -57,6 +57,50 @@ struct PageBody<Content: View>: View {
     }
 }
 
+/// A page with a column beside it that explains or edits what is selected.
+///
+/// This is not SwiftUI's own `inspector`. In an app built with the macOS 15 SDK, as the releases are, macOS 27 draws a
+/// ScrollView inside an inspector a toolbar's height below the place where it takes clicks, so its buttons and fields
+/// seem dead. A plain column has no such offset. Its bar also keeps the ScrollView under it away from the toolbar.
+struct SidePanel<Main: View, Side: View>: View {
+    let title: String
+    @Binding var shown: Bool
+    var width: CGFloat = 300
+    @ViewBuilder var main: () -> Main
+    @ViewBuilder var side: () -> Side
+    var body: some View {
+        HStack(spacing: 0) {
+            main().frame(maxWidth: .infinity, maxHeight: .infinity)
+            if shown {
+                Divider()
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+                        Spacer()
+                        Button { shown = false } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.borderless).help("Hide").accessibilityLabel("Hide \(title)")
+                    }.padding(.horizontal, 18).padding(.vertical, 10)
+                    Divider()
+                    side().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }.frame(width: width)
+            }
+        }
+    }
+}
+
+/// Said where settings are changed while the game runs with the earlier ones.
+struct RunningNote: View {
+    @ObservedObject var s: Session
+    var body: some View {
+        if s.running && !s.settingUp {
+            Label("The game is running. What you change here is used the next time you start it.", systemImage: "info.circle")
+                .font(.callout).wraps().padding(.horizontal, 14).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(mint.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+}
+
 struct Heading: View {
     let text: String
     init(_ text: String) { self.text = text }
