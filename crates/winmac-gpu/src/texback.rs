@@ -705,7 +705,9 @@ impl MetalTarget {
             refused(format_args!("a depth/stencil texture"));
             return None;
         }
-        if !crate::metal::format::holds_title_texels(texture.format, crate::resource::pc_format(texture.console_format)) {
+        // mac (`WINMAC_METAL_SMALL_ATOMICS`): one kept as R32Uint goes back through its twin of the title's format.
+        let own = texture.small_format().unwrap_or(texture.format);
+        if !crate::metal::format::holds_title_texels(own, crate::resource::pc_format(texture.console_format)) {
             refused(format_args!("texels of another size than its memory's (a B4G4R4A4 target made RGBA8)"));
             return None;
         }
@@ -849,6 +851,8 @@ pub(crate) fn record_metal(
     if element == 0 {
         return None;
     }
+    // mac (`WINMAC_METAL_SMALL_ATOMICS`): one kept as R32Uint goes back through its twin of the title's format.
+    let from = if t.small_format().is_some() { t.small_twin()?.handle } else { t.handle };
     let mut subs = Vec::with_capacity((mips * slices) as usize);
     let mut total = 0u64;
     for _slice in 0..slices {
@@ -876,13 +880,21 @@ pub(crate) fn record_metal(
             (b.handle, b.cpu)
         }
     };
+    if from != t.handle {
+        for slice in 0..slices {
+            for mip in 0..mips {
+                t.record_small_sync(true, mip, slice, stream);
+            }
+        }
+        stream.barrier();
+    }
     for slice in 0..slices {
         for mip in 0..mips {
             let s = subs[(slice * mips + mip) as usize];
             let mip_w = (t.width >> mip).max(1);
             let mip_h = (t.height >> mip).max(1);
             let image = u64::from(s.pitch) * u64::from(s.rows);
-            stream.download(t.handle, mip, slice, [0, 0, 0], [mip_w, mip_h, 1], buf_handle, s.offset, u64::from(s.pitch), image);
+            stream.download(from, mip, slice, [0, 0, 0], [mip_w, mip_h, 1], buf_handle, s.offset, u64::from(s.pitch), image);
         }
     }
     count(RECORDED, 1);
