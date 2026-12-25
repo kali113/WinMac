@@ -231,6 +231,7 @@ int main(void)
     printf(" tone=%.0f to %.0f", h.tone * 10000, h.peak * 10000);
     printf(" hud=%.0f x%.3f", h.hud * 10000, hdr_hud_factor());
     printf(" gain=%.3f black=%.2f saturation=%.2f", h.gain, h.black * 10000, h.saturation);
+    printf(" split=%.0f", h.split);
     puts("");
 }
 C
@@ -258,7 +259,10 @@ check '1 cap=508 tone=0 to 0 hud=200 x0.667 gain=1.000 black=0.00 saturation=1.0
 check '1 cap=508 tone=1000 to 508 hud=200 x0.667' WINMAC_HDR_PRESET=oled
 check '1 cap=400 tone=1000 to 400 hud=200 x0.667 gain=1.000 black=0.10' WINMAC_HDR_PRESET=hdr400
 check '1 cap=600 tone=0 to 0 hud=0 ' WINMAC_HDR_PRESET=xdr WINMAC_HDR_HUD=0 WINMAC_HDR_PEAK=600 HEADROOM=4
+check '1 cap=508 tone=0 to 0 hud=0 x1.000 gain=1.000 black=0.00 saturation=1.00 split=1' WINMAC_HDR_CAP=1 WINMAC_HDR_SPLIT=1
+check '0 cap=0' WINMAC_HDR_SPLIT=1
 
+check '1 cap=0 tone=0 to 0 hud=200 x0.667 gain=1.000 black=0.00 saturation=1.00 split=1' WINMAC_HDR_HUD=1 WINMAC_HDR_SPLIT=1
 
 # The HUD's layer in the title's passes: hdr_hud_pass as it is, on made-up command streams, with a texture that is a plain struct.
 {

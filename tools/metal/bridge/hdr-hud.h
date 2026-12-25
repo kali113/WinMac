@@ -109,6 +109,8 @@ static void hdr_hud_dim(id<MTL4CommandBuffer> commands, id<MTLTexture> layer) AP
     if (layer.pixelFormat != MTLPixelFormatRGBA8Unorm_sRGB) k = powf(k, 1.0f / 2.2f);
     [encoder setRenderPipelineState:pipeline];
     [encoder setBlendColorRed:k green:k blue:k alpha:1];
+    if (hdr_option(HDR_SPLIT) != 0) // the split view's left half stays as the title drew it
+        [encoder setScissorRect:(MTLScissorRect){ layer.width / 2, 0, layer.width - layer.width / 2, layer.height }];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder updateFence:mtl4_fence afterEncoderStages:render];
     [encoder endEncoding];
