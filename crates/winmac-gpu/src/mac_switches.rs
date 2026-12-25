@@ -459,6 +459,21 @@ pub(crate) fn uniform_first() -> bool {
     })
 }
 
+/// Whether a loop that only reads the width of each lane's own 1D texture is one pass
+/// (`winmac_shader::emit::Options::texture_width_waterfall`): only with
+/// `WINMAC_TEXTURE_WIDTH_WATERFALL=1`. The same results; it changes translations. Not measured alone on any Apple
+/// family yet.
+pub(crate) fn texture_width_waterfall() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_TEXTURE_WIDTH_WATERFALL").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_TEXTURE_WIDTH_WATERFALL=1: loops that only read a texture's width are one pass");
+        }
+        on
+    })
+}
+
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`winmac_shader::emit::Options::halves_whole_wave`):

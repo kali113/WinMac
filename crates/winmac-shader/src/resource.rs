@@ -18,6 +18,10 @@ use crate::ir::{EXEC, Exit, Inst, Program, Reg, Value};
 use crate::native::{HwStage, RootParam, RootType};
 use crate::structure::{Bool, LaneExit, Structured};
 
+mod width;
+#[cfg(test)]
+pub(crate) mod width_tests;
+
 /// An instruction: block and index in [`crate::ir::Block::insts`].
 pub type Site = (usize, usize);
 
@@ -149,6 +153,8 @@ pub struct Waterfall {
     /// Descriptor loads at a table offset among `reads` (the console
     /// compiler's form): each lane loads its own entry.
     pub loads: Vec<Site>,
+    /// Those among `loads` taken only because [`MoreLoops`] asked.
+    pub(crate) more: Vec<Site>,
 }
 
 /// Traces every descriptor and scalar address of `p`, which runs as
@@ -162,6 +168,25 @@ pub fn track(
     layout: &[RootParam],
     stage: HwStage,
     lanes: Option<&Structured>,
+) -> Result<Resources, ShaderError> {
+    track_with(p, layout, stage, lanes, MoreLoops::default())
+}
+
+/// Waterfall loops [`track_with`] also takes for one, beyond those a per-lane descriptor needs to be traced at all.
+/// Each is exact: every lane gets what the loop gave it. Off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MoreLoops {
+    /// Loops that only read a texture's width ([`width`]).
+    pub width: bool,
+}
+
+/// [`track`], with the loops `more` names taken too.
+pub(crate) fn track_with(
+    p: &Program,
+    layout: &[RootParam],
+    stage: HwStage,
+    lanes: Option<&Structured>,
+    more: MoreLoops,
 ) -> Result<Resources, ShaderError> {
     let t = Tracer::new(p, layout, stage, lanes)?;
     let mut out = Resources {
@@ -295,6 +320,18 @@ pub fn track(
             out.waterfall.compares.extend(proof.compares);
             out.waterfall.reads.extend(proof.reads);
             out.waterfall.loads.extend(loads);
+        }
+    }
+    // (One lane of a wave32 host wave is one console lane; every thread of a group starts with EXEC set.)
+    if p.wave64 || p.thread_counts || stage != HwStage::Cs {
+        return Ok(out);
+    }
+    if more.width {
+        for proof in t.width_loops(&out) {
+            out.waterfall.compares.extend(proof.compares);
+            out.waterfall.reads.extend(proof.reads);
+            out.waterfall.loads.extend(proof.loads);
+            out.waterfall.more.extend(proof.more);
         }
     }
     Ok(out)

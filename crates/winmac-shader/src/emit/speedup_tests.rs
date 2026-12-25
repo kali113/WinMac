@@ -59,7 +59,7 @@ fn launcher() -> Options {
 
 /// The switches under test: a name, and the options with it on.
 type Switch = (&'static str, fn(Options) -> Options);
-const SWITCHES: &[Switch] = &[];
+const SWITCHES: &[Switch] = &[("texture width waterfall", |o| Options { texture_width_waterfall: true, ..o })];
 
 /// `options` with every switch of [`SWITCHES`] on.
 fn all_on(options: Options) -> Options {
@@ -124,6 +124,35 @@ impl Program {
     fn translated(&self, options: Options) -> (HostShader, Kept) {
         let (made, kept) = made(&self.container(), options).unwrap();
         (made.unwrap(), kept.expect("the module written"))
+    }
+}
+
+/// Translates `program` with `on` and without, on the plain translation and on the launcher's, asserts that every
+/// thread of a group does the same, and gives the modules without and with for each.
+fn exact(program: &Program, on: fn(Options) -> Options) -> [(Kept, Kept); 2] {
+    let plain = Options { host_wave32: true, narrow_waves: true, ..launcher_halves() };
+    [plain, launcher()].map(|options| {
+        let (off, want) = program.translated(options);
+        let (with, got) = program.translated(on(options));
+        assert_eq!((off.user_data, off.samplers), (with.user_data, with.samplers));
+        match same(&want, &got) {
+            Compared::Same(effects) => assert!(effects > 0, "the program stores nothing"),
+            other => panic!("{other:?}"),
+        }
+        (want, got)
+    })
+}
+
+/// What a wave64 program needs to run exactly in halves, and nothing else.
+fn launcher_halves() -> Options {
+    Options {
+        halves_local: true,
+        halves_shared_lds: true,
+        halves_exchange: true,
+        halves_walk: true,
+        halves_whole_wave: true,
+        lds_rounds: true,
+        ..Options::default()
     }
 }
 
@@ -287,10 +316,14 @@ fn scan_files(files: &[PathBuf]) -> (BTreeSet<String>, Vec<(&'static str, Tally)
     (lines.into_inner().unwrap(), names.zip(tallies.into_inner().unwrap()).collect())
 }
 
-/// Each lane of a wave32 group samples the texture its own offset names (`resource::tests`).
+/// A wave32 program of one 32-thread wave without group-shared memory.
+fn wave(words: &[u32]) -> Program {
+    Program { words: words.to_vec(), wave64: false, threads: [32, 1, 1], lds: 0 }
+}
+
+/// Each lane samples the texture its own offset names.
 fn sampling() -> Program {
-    let words = crate::resource::tests::WATERFALL_INDEXED_WAVE32.to_vec();
-    Program { words, wave64: false, threads: [32, 1, 1], lds: 0 }
+    wave(crate::resource::tests::WATERFALL_INDEXED_WAVE32)
 }
 
 #[test]
@@ -324,4 +357,18 @@ fn the_scan_translates_every_container_of_a_folder() {
         assert_eq!((t.translated, t.refused, t.refused_otherwise), (1, 0, 0), "{name}");
         assert!(t.differ.is_empty(), "{name}: {t:?}");
     }
+}
+
+#[test]
+fn a_width_asked_for_by_each_lane_is_the_loops() {
+    let program = wave(crate::resource::width_tests::SIZED_AND_LOADED);
+    let both = exact(&program, |o| Options { texture_width_waterfall: true, ..o });
+    for (off, on) in &both {
+        // The loop's wave operation goes, not the size query.
+        assert_eq!([off, on].map(|m| m.calls("dx.op.waveReadLaneFirst.i32")), [1, 0]);
+        assert_eq!([off, on].map(|m| m.calls("dx.op.getDimensions")), [1, 1]);
+    }
+    // With the clean-up passes the loop itself does.
+    let [_, (off, on)] = &both;
+    assert_eq!([off, on].map(|m| m.shape().2), [1, 0]);
 }
