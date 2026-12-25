@@ -96,6 +96,8 @@ pub(crate) enum Kind {
     RainResolve = 48,
     /// `WINMAC_CONES_SMOOTH`: smooths the contact darkening right after its pass ([`Stream::smooth_cones`]).
     SmoothCones = 49,
+    /// `WINMAC_RAY_TILE_SORT`: the lists of the ray-traced light's tiles, sorted ([`Stream::sort_ray_tiles`]).
+    SortRayTiles = 50,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -878,6 +880,31 @@ impl Stream {
         );
     }
 
+    /// `WINMAC_RAY_TILE_SORT`: copies the lists of the ray-traced light's tiles, the long ones sorted, and the table of
+    /// the programs that read them (tools/metal/bridge/ray-tiles.h). `words`: its `Args`; word 3 names the title's
+    /// counts, `counts` its address and length. Outside a render pass.
+    pub(crate) fn sort_ray_tiles(&mut self, words: &[u64; 12], counts: (u64, u64)) {
+        self.push(Kind::SortRayTiles, words);
+        self.fix_gpu(3, counts.0, counts.1);
+    }
+
+    /// The words recorded so far, to ask [`Stream::only_barriers_since`] later.
+    pub(crate) fn mark(&self) -> usize {
+        self.words.len()
+    }
+
+    /// Whether nothing but barriers was recorded since [`Stream::mark`] gave `mark`.
+    pub(crate) fn only_barriers_since(&self, mark: usize) -> bool {
+        let mut at = mark;
+        while let Some(&header) = self.words.get(at) {
+            if header & 0xffff != Kind::Barrier as u64 {
+                return false;
+            }
+            at += (header >> 16 & 0xffff) as usize;
+        }
+        at == self.words.len()
+    }
+
     /// `other`'s commands after this stream's, with its argument bytes and title-address fixups.
     pub(crate) fn append(&mut self, other: &Stream) {
         if other.commands == 0 {
@@ -1269,6 +1296,23 @@ mod tests {
             }
             assert_eq!(stream.bytes, expected);
         }
+    }
+
+    #[test]
+    fn a_mark_tells_barriers_from_other_commands() {
+        let mut s = Stream::default();
+        s.barrier();
+        s.dispatch(9, [8, 4, 1], (3, 4), &[0; 24], [1, 1, 1]);
+        let mark = s.mark();
+        assert!(s.only_barriers_since(mark) && !s.only_barriers_since(0));
+        s.barrier();
+        s.barrier();
+        assert!(s.only_barriers_since(mark));
+        s.copy((7, 0x10), (8, 0x20), 32);
+        s.barrier();
+        assert!(!s.only_barriers_since(mark));
+        // A mark of a stream that is gone is no mark of a shorter one.
+        assert!(!Stream::default().only_barriers_since(mark));
     }
 
     #[test]
