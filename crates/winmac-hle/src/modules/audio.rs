@@ -32,12 +32,15 @@ use crate::{HleModule, hle_export};
 
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod capture;
+mod join_log;
 #[cfg(windows)]
 pub(crate) mod silent;
 #[cfg(windows)]
 pub(crate) mod steady;
 #[cfg(windows)]
 pub mod patience;
+#[cfg(test)]
+mod joins;
 
 // The APU heap.
 
@@ -452,6 +455,7 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 // shortcut: each enabled context decodes from a cold state and the overlap
 // buffer is ignored (titles copy it between consecutive contexts of one
 // voice); keep decoder state there if a title's seams turn out audible.
+// `audio/joins.rs` measures such a seam, `WINMAC_XMA_JOINS=1` logs a title's.
 
 use winmac_formats::xma;
 
@@ -592,6 +596,9 @@ impl Xma {
             words = ?(0..10).map(|w| format!("{:08x}", context.get(w))).collect::<Vec<_>>(),
             "XMA voice enabled"
         );
+        if join_log::on() {
+            join_log::arrive(index, context);
+        }
         #[cfg(feature = "diagnostics")]
         dump_input(index, context);
         *slot = Some(Box::new(Voice {
@@ -841,6 +848,9 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
             if let Some(decoder) = &mut voice.decoder {
                 let mut tail = Vec::new();
                 decoder.flush(&mut tail);
+                if join_log::on() {
+                    join_log::leave(context, true, &tail);
+                }
                 voice.pcm.extend(tail);
             }
             voice.ended = true;
@@ -924,6 +934,9 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         context.set_field(0, 20 + current, 1, 0);
     }
     context.set_field(2, 0, 26, next as u32);
+    if join_log::on() {
+        join_log::leave(context, false, &pcm);
+    }
     true
 }
 
