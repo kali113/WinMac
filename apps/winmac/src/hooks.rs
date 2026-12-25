@@ -970,6 +970,14 @@ fn balanced_render_dimensions() {
     }
 }
 
+/// The sizes the frame budget's `steps` counts and plans with are the ones this hook gives the title.
+#[test]
+fn the_frame_budgets_sizes_are_this_hooks() {
+    for (percent, [w, h]) in winmac_gpu::frame_budget::steps::SIZES {
+        assert_eq!((scaled_side(1920, percent), scaled_height(1080, percent)), (w as i32, h as i32));
+    }
+}
+
 #[test]
 fn render_percent_is_bounded_and_grid_aligned() {
     assert_eq!(render_percent("balanced"), Some(58));
