@@ -114,25 +114,24 @@ struct ConfigsPage: View {
 
     var body: some View {
         let shown = list
-        GeometryReader { space in
-            let wide = space.size.width > 760
-            VStack(spacing: 0) {
-                bar(wide: wide, count: shown.count)
-                Divider()
-                notices
-                if tab == "community" { community(shown, wide: space.size.width > 560) } else { mine }
+        SidePanel(title: "Details", shown: $inspector, width: 310) {
+            GeometryReader { space in
+                let wide = space.size.width > 760
+                VStack(spacing: 0) {
+                    bar(wide: wide, count: shown.count)
+                    Divider()
+                    notices
+                    if tab == "community" { community(shown, wide: space.size.width > 560) } else { mine }
+                }
+            }
+        } side: {
+            if tab == "community" {
+                detail(shown.first { $0.id == selection } ?? shown.first)
+            } else {
+                mineDetail(store.saved.first { $0.id == mineSelection } ?? store.saved.first)
             }
         }
         .searchable(text: $search, prompt: "Chip, setting or name")
-        .inspector(isPresented: $inspector) {
-            Group {
-                if tab == "community" {
-                    detail(shown.first { $0.id == selection } ?? shown.first)
-                } else {
-                    mineDetail(store.saved.first { $0.id == mineSelection } ?? store.saved.first)
-                }
-            }.inspectorColumnWidth(min: 270, ideal: 310, max: 420)
-        }
         .toolbar {
             ToolbarItem {
                 Button("Share my settings…") { sharing = SavedConfig(name: "", from: s.settings) }
