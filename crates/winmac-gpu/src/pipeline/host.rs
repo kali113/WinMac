@@ -35,6 +35,9 @@ pub(crate) struct GraphicsState {
     pub(crate) rasterizer: D3D12_RASTERIZER_DESC,
     pub(crate) depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
+    /// The title's depth format is the console's 16-bit one with stencil, which 32-bit float depth stands in for
+    /// (`super::depth16_bias`).
+    pub(crate) d16_stencil: bool,
     /// Input elements, their names pointing into `names`.
     pub(crate) inputs: Vec<D3D12_INPUT_ELEMENT_DESC>,
     names: Vec<CString>,
@@ -87,6 +90,7 @@ impl Default for GraphicsState {
                 ..Default::default()
             },
             depth_bounds: false,
+            d16_stencil: false,
             inputs: Vec::new(),
             names: Vec::new(),
             strip_cut: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
@@ -268,6 +272,7 @@ impl GraphicsState {
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.d16_stencil = f == 118;
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => {}

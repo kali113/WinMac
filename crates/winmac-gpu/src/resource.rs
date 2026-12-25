@@ -246,7 +246,8 @@ fn footprint(desc: &ResourceDesc) -> Option<AllocationInfo> {
 /// (`crate::twin`) arrives as the very float a draw rasterises; copied into
 /// 24-bit depth it never tested EQUAL against a draw on the RX 6700 XT.
 /// shortcut: a depth bias on such a target counts in float steps, not
-/// 1/65535; scale it if a title's 16-bit depth biased draws show acne.
+/// 1/65536, unless `WINMAC_DEPTH16_BIAS` scales it (`crate::pipeline`'s
+/// `depth16_bias`): elsewhere headlights' shadows showed stripes without.
 pub(crate) fn pc_format(format: u32) -> u32 {
     match format {
         118 => 20,
