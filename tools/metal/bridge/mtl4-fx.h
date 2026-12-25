@@ -639,8 +639,8 @@ static BOOL fg_project_encode_mtl4(
                 visibilityOptions:MTL4VisibilityOptionDevice];
     if (settle) {
         // Flow blocks across and down, luma's scale, and what is on: the flow, the scene check, the swap mode's dot,
-        // the HUD's cover beside a scene without it (fg-scene.h).
-        int32_t flow[4] = { (int32_t)fg_flow_vec[0][0].width, (int32_t)fg_flow_vec[0][0].height, FG_FLOW_DIV, (fg_settle_mode() == 2 ? 7 : 3) | (layered ? 16 : 0) };
+        // the HUD's cover beside a scene without it, the checks for fixed shadows elsewhere (both fg-scene.h).
+        int32_t flow[4] = { (int32_t)fg_flow_vec[0][0].width, (int32_t)fg_flow_vec[0][0].height, FG_FLOW_DIV, (fg_settle_mode() == 2 ? 7 : 3) | (layered ? 16 : fg_shadow_checks() ? 32 : 0) };
         [at_c setAddress:fg_flow_field.gpuAddress atIndex:3];
         [at_c setAddress:fg_flow_scene.gpuAddress atIndex:4];
         [at_c setAddress:mtl4_pres_push(ubuf, uused, flow, sizeof(flow), fg_retain, NULL) atIndex:5];
