@@ -112,6 +112,7 @@ int main(void)
     struct hdr_picture cap = {};
     for (float headroom : { 1.0f, 2.5f, 8.0f }) {
         cap.cap = headroom * 203 / 10000;
+        cap.gain = cap.saturation = 1;
         HdrPicture s = of(cap);
         long left = 0, held = 0;
         every([&](float3 c) {
@@ -141,6 +142,7 @@ int main(void)
         struct hdr_picture t = {};
         t.tone = 0.1f;
         t.peak = to / 10000;
+        t.gain = t.saturation = 1;
         HdrPicture s = of(t);
         float before = -1, knee = 0;
         int steps = 0, last = -1;
@@ -158,11 +160,52 @@ int main(void)
     }
     struct hdr_picture room = {}; // a screen with room for all of it: untouched
     room.tone = 0.1f, room.peak = 0.16f;
+    room.gain = room.saturation = 1;
     every([&](float3 c) { float3 a = shown(c, of(room)), b = out_colour(c); assert(a.r == b.r && a.g == b.g && a.b == b.b); });
 
     // The HUD: 1 is 200 nits, the title draws it at its paper white, and it is only ever made darker.
     assert(hdr_option_parse(HDR_HUD, "1") == 200 && hdr_option_parse(HDR_HUD, "0") == 0 && hdr_option_parse(HDR_HUD, "5") == 40);
     assert(hdr_option_parse(HDR_TITLE_WHITE, "0") == 100);
+
+    // Saturation: grey at 0, brightness as it was, no channel under 0, and no more than the colour can take.
+    for (float saturation : { 0.0f, 0.5f, 1.2f, 2.0f }) {
+        struct hdr_picture t = {};
+        t.gain = 1, t.saturation = saturation;
+        every([&](float3 c) {
+            const float3 luma(0.2627f, 0.6780f, 0.0593f);
+            float3 a = hdr_light(c), b = hdr_fit(a, of(t));
+            assert(b.r >= 0 && b.g >= 0 && b.b >= 0 && fabsf(dot(a, luma) - dot(b, luma)) <= 1e-3f * dot(a, luma) + 1e-9f);
+            if (saturation == 0) assert(most(b) - dot(b, luma) <= 1e-3f * most(b));
+            // The same order of the channels, so the same hue family; a grey stays a grey.
+            if (saturation > 0) assert((a.r >= a.g) == (b.r >= b.g) || fabsf(b.r - b.g) <= 1e-4f * most(b));
+            if (c.r == c.g && c.g == c.b) assert(fabsf(b.r - b.b) <= 1e-5f * most(b));
+        });
+    }
+    // Black level: black at the screen's darkest, no two darks in the wrong order, the bright parts as they were.
+    for (float black : { 0.05f, 0.1f, 0.4f }) {
+        struct hdr_picture t = {};
+        t.gain = t.saturation = 1, t.black = black / 10000;
+        HdrPicture s = of(t);
+        float before = -1;
+        assert(fabsf(hdr_fit(float3(0.0f), s).r * 10000 - black) < 0.01f * black);
+        for (int i = 0; i <= 4096; i++) {
+            float out = hdr_fit(hdr_light(float3(i / 4096.0f)), s).r;
+            assert(out > before - 1e-9f);
+            if (nits(i / 4096.0f) > 100) assert(abs(code10(hdr_pq(float3(out)).r) - code10(out_colour(float3(i / 4096.0f)).r)) <= 8);
+            before = out;
+        }
+    }
+    // Paper white 200 where the title's is 300: two thirds of all light.
+    struct hdr_picture dim = {};
+    dim.gain = 200 / 300.0f, dim.saturation = 1;
+    every([&](float3 c) { assert(fabsf(most(hdr_fit(hdr_light(c), of(dim))) - most(hdr_light(c)) * dim.gain) <= 1e-6f); });
+    // All of it together stays under the cap and off nothing.
+    struct hdr_picture all = {};
+    all.cap = all.peak = 0.04f, all.tone = 0.1f, all.gain = 1.5f, all.black = 0.00001f, all.saturation = 1.3f;
+    every([&](float3 c) {
+        float3 out = hdr_fit(hdr_light(c), of(all));
+        assert(isfinite(out.r + out.g + out.b) && most(out) <= 0.04f * 1.0001f && out.r >= 0 && out.g >= 0 && out.b >= 0);
+    });
     puts("hdr picture: ok");
 }
 CPP
@@ -182,6 +225,7 @@ int main(void)
     printf("%d cap=%.0f", asked, h.cap * 10000);
     printf(" tone=%.0f to %.0f", h.tone * 10000, h.peak * 10000);
     printf(" hud=%.0f x%.3f", h.hud * 10000, hdr_hud_factor());
+    printf(" gain=%.3f black=%.2f saturation=%.2f", h.gain, h.black * 10000, h.saturation);
     puts("");
 }
 C
@@ -201,6 +245,10 @@ check '1 cap=0 tone=1000 to 508' WINMAC_HDR_TONE_MAP=1
 check '0 cap=0 tone=0 to 0 hud=200 x0.667' WINMAC_HDR_HUD=1
 check '0 cap=0 tone=0 to 0 hud=500 x1.000' WINMAC_HDR_HUD=500
 check '0 cap=0 tone=0 to 0 hud=200 x0.452' WINMAC_HDR_HUD=200 WINMAC_HDR_TITLE_WHITE=442
+check '1 cap=400 ' WINMAC_HDR_PEAK=400
+check '1 cap=508 ' WINMAC_HDR_PEAK=1000
+check '1 cap=0 tone=0 to 0 hud=200 x1.000 gain=0.667' WINMAC_HDR_HUD=200 WINMAC_HDR_SCENE_WHITE=200
+check '1 cap=0 tone=0 to 0 hud=0 x1.000 gain=1.000 black=0.10 saturation=1.20' WINMAC_HDR_BLACK=0.1 WINMAC_HDR_SATURATION=120
 
 
 # The HUD's layer in the title's passes: hdr_hud_pass as it is, on made-up command streams, with a texture that is a plain struct.
