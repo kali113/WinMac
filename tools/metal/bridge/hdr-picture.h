@@ -36,6 +36,7 @@ static NSString *const HDR_PICTURE_MATHS = @
     "    float cap;\n"
     "    float tone, peak;\n"
     "    float gain, black, saturation;\n"
+    "    float split;\n"
     "    float hud;\n"
     "};\n"
     "static float3 hdr_light(float3 c) {\n"
@@ -81,18 +82,24 @@ static NSString *const HDR_PICTURE_MATHS = @
     "}\n";
 
 static NSString *const HDR_PICTURE_SOURCE = @
-    "static float4 hdr_shown(float3 c, constant HdrPicture &h) {\n"
+    // The split view: the title's picture as it is on the left, a thin line, the picture as asked on the right.
+    "static float4 hdr_shown(float3 c, float x, constant HdrPicture &h) {\n"
+    "    if (h.split > 0.0) {\n"
+    "        float from = (x - 0.5) / fwidth(x);\n"
+    "        if (abs(from) < 1.0) return float4(hdr_pq(float3(0.02)), 1);\n"
+    "        if (from < 0.0) return float4(out_colour(c), 1);\n"
+    "    }\n"
     "    return float4(hdr_pq(hdr_fit(hdr_light(c), h)), 1);\n"
     "}\n"
     "fragment float4 hdr_present_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
     "                                     constant HdrPicture &h [[buffer(3)]]) {\n"
     "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
-    "    return hdr_shown(plane.read(min(uint2(v.uv * float2(size)), size - 1)).rgb, h);\n"
+    "    return hdr_shown(plane.read(min(uint2(v.uv * float2(size)), size - 1)).rgb, v.uv.x, h);\n"
     "}\n"
     "fragment float4 hdr_present_linear_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
     "                                            constant HdrPicture &h [[buffer(3)]]) {\n"
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
-    "    return hdr_shown(plane.sample(s, v.uv).rgb, h);\n"
+    "    return hdr_shown(plane.sample(s, v.uv).rgb, v.uv.x, h);\n"
     "}\n"
     // A HUD plane of its own, which the title gives in SDR: as out_colour with HDR_OUT 1, with its white at `hud`.
     "fragment float4 hdr_overlay_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
