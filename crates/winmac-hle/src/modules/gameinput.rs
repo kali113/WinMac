@@ -26,6 +26,10 @@ use crate::{HleExport, HleModule};
 mod bind;
 #[path = "gameinput_play.rs"]
 mod play;
+// macOS port: the pad of a benchmark scene (`WINMAC_BENCHMARK`, `WINMAC_SCENE`; docs/scenes.md).
+#[cfg(windows)]
+#[path = "gameinput_benchmark.rs"]
+mod benchmark;
 // macOS port: input switches of our own (`WINMAC_INPUT_*`), off by default.
 #[path = "gameinput_mac.rs"]
 mod mac;
@@ -1093,12 +1097,16 @@ impl State {
         devices: &[Device; DEVICES],
         one_pad: bool,
         pads: [Option<PadState>; PADS],
-        keys: Vec<KeyState>,
+        mut keys: Vec<KeyState>,
         script_keys: &[u8],
         mouse: PadState,
         scripted: &[KeyState],
     ) -> Vec<Event> {
         let now = now();
+        #[cfg(windows)]
+        let bench = benchmark::apply(now, &mut keys);
+        #[cfg(not(windows))]
+        let bench: Option<PadState> = None;
         let mut events = std::mem::take(&mut self.pending);
         // A wireless receiver answers for a switched-off pad with an all-zero
         // report; ignore a slot until its current connection reports input.
@@ -1114,7 +1122,16 @@ impl State {
         });
         self.mac.dead_zones(&mut pads);
         if one_pad {
-            return self.poll_one_pad(devices, pads, keys, script_keys, mouse, scripted, now, events);
+            return self.poll_one_pad(devices, pads, keys, script_keys, mouse, scripted, now, bench, events);
+        }
+        if let Some(pad) = bench {
+            for slot in 0..PADS {
+                let _ = self.mac.latch(slot, None, now);
+                self.update(devices, slot, None, now, &mut events);
+            }
+            self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
+            self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+            return events;
         }
         #[cfg(any(test, feature = "diagnostics"))]
         merge_scripted(&mut pads, scripted);
@@ -1157,24 +1174,28 @@ impl State {
         mouse: PadState,
         scripted: &[KeyState],
         now: u64,
+        bench: Option<PadState>,
         mut events: Vec<Event>,
     ) -> Vec<Event> {
         for slot in 0..PADS {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);
         }
-        let base = self.keyboard_and_mouse(&keys, script_keys, mouse, now);
-        #[cfg(any(test, feature = "diagnostics"))]
-        let base = if scripted.is_empty() {
-            base
+        let pad = if let Some(pad) = bench {
+            Some(pad)
         } else {
-            merge_pad(base, fallback(scripted))
+            let base = self.keyboard_and_mouse(&keys, script_keys, mouse, now);
+            #[cfg(any(test, feature = "diagnostics"))]
+            let base = if scripted.is_empty() {
+                base
+            } else {
+                merge_pad(base, fallback(scripted))
+            };
+            #[cfg(not(any(test, feature = "diagnostics")))]
+            let _ = scripted;
+            self.mac
+                .latch(FALLBACK, Some(mac::one_pad(base, &pads)), now)
         };
-        #[cfg(not(any(test, feature = "diagnostics")))]
-        let _ = scripted;
-        let pad = self
-            .mac
-            .latch(FALLBACK, Some(mac::one_pad(base, &pads)), now);
         self.update(devices, FALLBACK, pad.map(Value::Pad), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events

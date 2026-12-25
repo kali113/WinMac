@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/clamp.metal" "$tmp/check.swift"; rmdir "$tmp"' EXIT
-sed -n '/^static const char \*CLAMP_SOURCE =/,/^    ".*";$/p' tools/macos/metal-bridge.sh |
+sed -n '/^static const char \*CLAMP_SOURCE =/,/^    ".*";$/p' tools/metal/bridge/clamp-source.h |
     sed -n 's/^    "\(.*\)\\n";*$/\1/p' > "$tmp/clamp.metal"
 cat > "$tmp/check.swift" <<'SWIFT'
 import Foundation
