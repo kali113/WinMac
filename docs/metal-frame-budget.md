@@ -157,6 +157,31 @@ passes that sample with normalized coordinates read the padding.
 `WINMAC_METALFX_PREWARM=0` also disables preparing the other MetalFX
 scaler in the background. One additional scaler may be resident.
 
+## Without a long frame
+
+Not built. A change would need no new layout if the layer made it below the
+title: the targets stay as the title laid them out for the largest size, a
+smaller Metal texture stands in each one's place in the same memory, and every
+draw and dispatch gets the values the title would have given at the smaller
+size. Then nothing reads padding, which is what stopped the forms tried first:
+a normalized coordinate still covers the whole texture.
+
+What it takes is to know each value that follows the size. `WINMAC_SIZE_CENSUS=1`
+finds them, from the title's own frames at the five sizes:
+
+```sh
+tools/macos/bench-native.sh "$EXE" size-census 240 \
+    WINMAC_LOG=info RAYS=1 WINMAC_FRAME_BUDGET=steps \
+    WINMAC_FRAME_BUDGET_TOGGLE=300 WINMAC_SIZE_CENSUS=1
+grep "size census:" bench-logs/size-census.log
+```
+
+Load a save, stand still, and leave the game alone: with the camera still,
+what moves with the upscale's jitter can be told from the rest. The long frame
+at each change is expected. The first line gives the sums. With no `NO RULE` left the
+values of another size can be worked out, and this way is open. A program with
+one keeps the title's own way for the frames it is in, or stops the idea.
+
 ## Frame generation at half size
 
 The projected interpolation path used on M5 Pro previously rejected

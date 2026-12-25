@@ -458,6 +458,9 @@ pub(crate) struct Recording {
     wrap_cache_next: usize,
     root_cache: [Option<(u64, crate::metal::memory::Place)>; 16],
     root_cache_next: usize,
+    /// `WINMAC_SIZE_CENSUS`: what the list's programs were given, and whose use the last was.
+    census: crate::size_census::Tally,
+    census_who: Option<crate::size_census::Who>,
 }
 
 impl Default for Recording {
@@ -507,6 +510,8 @@ impl Default for Recording {
             wrap_cache_next: 0,
             root_cache: [None; 16],
             root_cache_next: 0,
+            census: Default::default(),
+            census_who: None,
         }
     }
 }
@@ -1390,7 +1395,54 @@ impl Recording {
                 "shader replacement views: root parameter+byte offset:kind, the twin's slot, its view-stride dword (bit 31: an integer format) and entry, at the program's 64th bind"
             );
         }
+        if crate::size_census::on() {
+            self.size_census(p, stage, compute);
+        }
         true
+    }
+
+    /// `WINMAC_SIZE_CENSUS`: what stage `stage` of `p` was just given: its root constants, its constant buffers
+    /// (their addresses: read when the list is closed) and, with the first stage of a draw, viewport and scissor.
+    fn size_census(&mut self, p: &crate::pipeline::metal::MetalPipeline, stage: usize, compute: bool) {
+        use crate::size_census::{Given, ROOT_WORDS, TABLE_WORDS, What};
+        let shader = &p.stages[stage].0;
+        self.census_who = self.census.next(&shader.hash);
+        let (Some(who), Some(translated)) = (self.census_who.clone(), shader.translated()) else { return };
+        let roots = &self.roots[usize::from(compute)];
+        let mut slots: Vec<u8> = p.layout.stages[stage].root_cbvs.iter().filter_map(|(slot, _)| u8::try_from(*slot).ok()).collect();
+        slots.extend(translated.host.user_data.iter().filter(|u| matches!(u.root, RootType::Descriptor | RootType::Constants)).map(|u| u.slot));
+        slots.sort_unstable();
+        slots.dedup();
+        for slot in slots {
+            match roots.get(usize::from(slot)) {
+                Some(Root::Constants(c)) => self.census.note(&who, What::Constants(slot), Given::Now(c.clone())),
+                Some(&Root::View(address)) if address != 0 => self.census.note(&who, What::Root(slot), Given::At(address, ROOT_WORDS)),
+                _ => {}
+            }
+        }
+        for u in translated.used.iter().filter(|u| u.root == RootType::Table && u.kind == winmac_shader::native::ResourceType::Cbv) {
+            let Some(&Root::Table(handle)) = roots.get(usize::from(u.slot)) else { continue };
+            let at = handle + u64::from(u.table_offset_dwords) * 4;
+            if !self.heap_spans.into_iter().flatten().any(|span| at >= span.0 && at + 12 <= span.1) {
+                continue;
+            }
+            // SAFETY: a descriptor slot of a bound heap, in title memory.
+            let words = unsafe { (at as *const [u32; 3]).read_unaligned() };
+            if let Some(([(start, end), _], false)) = crate::descriptor::view_ranges(words)
+                && start != 0
+            {
+                let len = ((end - start) / 4).min(TABLE_WORDS as u64) as usize;
+                self.census.note(&who, What::Table(u.slot, u.table_offset_dwords * 4), Given::At(start, len));
+            }
+        }
+        if !compute && stage == 0 {
+            if let Some(v) = self.viewports.first() {
+                self.census.note(&who, What::Viewport, Given::Now(vec![v[2].to_bits(), v[3].to_bits()]));
+            }
+            if let Some(s) = self.scissors.first() {
+                self.census.note(&who, What::Scissor, Given::Now(s.to_vec()));
+            }
+        }
     }
 
     fn root_view_value(&self, dword: u32, place: Option<crate::metal::memory::Place>) -> Option<u32> {
@@ -1735,6 +1787,10 @@ impl Recording {
             return None;
         }
         self.pass_writes |= p.writes;
+        if let Some(who) = self.census_who.take() {
+            let size = self.pass_shape.size.map(|n| n as u32).to_vec();
+            self.census.note(&who, crate::size_census::What::Target, crate::size_census::Given::Now(size));
+        }
         // Prepare any expanded rectangle vertex buffers before writing into stream.
         let mut expanded_slots: Vec<(u32, Handle, u64, u32)> = Vec::new();
         if let Some((rects, first)) = expand {
@@ -2199,6 +2255,20 @@ extern "system" fn close(this: This) -> crate::object::HRESULT {
     let uploads = list_uploads(this);
     let done = with_state(this, |r| {
         r.close_with(uploads);
+        if crate::size_census::on() {
+            r.census.hand_over(crate::frame::current(), this as usize, crate::frame_budget::settled(), |address, words| {
+                let mut bytes = vec![0; words * 4];
+                // As far as the memory goes: a buffer at the end of its pages is read to that end.
+                while !crate::host::read_into(address as *const u8, &mut bytes) {
+                    let half = bytes.len() / 8 * 4;
+                    if half < 16 {
+                        return None;
+                    }
+                    bytes.truncate(half);
+                }
+                Some(bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+            });
+        }
         r.done.clone()
     });
     // SAFETY: called from the list's own methods; publishes closed segments
@@ -2801,6 +2871,9 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             r.close_with(Vec::new());
         }
     });
+    if crate::size_census::on() {
+        crate::size_census::upscaled(crate::frame::current(), desc.jitter);
+    }
     crate::frame_budget::temporal(desc.input_size, desc.output_size, desc.flags & (1 << 16) != 0);
     true
 }
@@ -2885,6 +2958,9 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         let known = reach && r.dispatch_reach(p);
         let held = if reach && r.current.stream.holds_barrier() { r.barrier_before_dispatch(known) } else { None };
         r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
+        if let Some(who) = r.census_who.take() {
+            r.census.note(&who, crate::size_census::What::Groups, crate::size_census::Given::Now(groups.to_vec()));
+        }
         r.current.stream.fix_bytes(&arg_fixes);
         if reach {
             if known {

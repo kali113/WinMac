@@ -367,6 +367,12 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: ResourceDe
     if range_of(address).is_none() {
         return;
     }
+    if crate::size_census::on()
+        && let Some((layout, size)) = crate::frame_budget::laid_out()
+    {
+        let depth = u32::from(desc.depth_or_array_size);
+        crate::size_census::made(layout, size, [desc.width as u32, desc.height, depth, u32::from(desc.mip_levels), desc.format, desc.flags]);
+    }
     let mut g = state();
     let s = g.get_or_insert_with(State::default);
     s.made += 1;
