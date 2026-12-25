@@ -716,7 +716,10 @@ pub(crate) fn translate_linked(
             .as_ref()
             .map(|pair| (pair.mesh.clone(), pair.pixel.clone()));
     }
-    let options = crate::shader_cache::runtime_options();
+    // Per program, as in `host_shader_with`.
+    let options = crate::legacy_mul::options_for(crate::shader_cache::runtime_options(), || {
+        [Some(ms.full_hash), ps.map(|p| p.full_hash)]
+    });
     let (translated, from_cache) = crate::shader_cache::host_linked(
         &ms.full_hash,
         ps.map(|p| &p.full_hash),
