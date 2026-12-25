@@ -246,6 +246,9 @@ mod shader_forms;
 /// mac: several forms of a compute program in one run, a frame each (`WINMAC_SHADER_TRIAL`). As above.
 #[cfg(any(windows, target_os = "macos", test))]
 mod shader_trial;
+/// mac: from the logs of tuning runs to the table of forms (`winmac tune-shaders`). As above.
+#[cfg(any(windows, target_os = "macos", test))]
+pub mod shader_tune;
 
 /// What `WINMAC_SHADER_FORMS` adds to the key of a warm-up; `None` without it.
 #[cfg(any(windows, target_os = "macos"))]

@@ -11,7 +11,7 @@ _banner_dir=$(dirname "$0")
 case "$exe" in /*) exe="Z:$(printf '%s' "$exe" | tr '/' '\\')" ;; esac
 # The BCPack tables file (WINMAC_BCPACK_TABLES, docs/tuning.md) the same way.
 case "${WINMAC_BCPACK_TABLES:-}" in /*) WINMAC_BCPACK_TABLES="Z:$(printf '%s' "$WINMAC_BCPACK_TABLES" | tr '/' '\\')"; export WINMAC_BCPACK_TABLES ;; esac
-# And the files of WINMAC_SHADER_FORMS and WINMAC_SHADER_TRIAL.
+# And the files of the shader tuner (docs/shader-tuning.md).
 case "${WINMAC_SHADER_FORMS:-}" in /*) WINMAC_SHADER_FORMS="Z:$(printf '%s' "$WINMAC_SHADER_FORMS" | tr '/' '\\')"; export WINMAC_SHADER_FORMS ;; esac
 case "${WINMAC_SHADER_TRIAL:-}" in /*) WINMAC_SHADER_TRIAL="Z:$(printf '%s' "$WINMAC_SHADER_TRIAL" | tr '/' '\\')"; export WINMAC_SHADER_TRIAL ;; esac
 d() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }

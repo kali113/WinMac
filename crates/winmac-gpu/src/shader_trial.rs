@@ -8,7 +8,7 @@
 //! frame is. The bridge's times go by pipeline (`WINMAC_METAL_GPU_TIMES=2`), so each arm has its own in every report,
 //! from the same seconds, the same view and the same heat.
 //!
-//! The file has one line for each arm, the program's hash and the form. `same` is
+//! The file (`winmac tune-shaders plan` makes one) has one line for each arm, the program's hash and the form. `same` is
 //! the program as it is, a second time: what that arm seems to gain is what the measurement is worth.
 
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -59,7 +59,6 @@ impl Trial {
         Ok(Trial(out))
     }
 
-    #[cfg(test)]
     pub(crate) fn write(&self) -> String {
         let mut out = format!("{TRIAL}\n");
         for (program, forms) in &self.0 {
