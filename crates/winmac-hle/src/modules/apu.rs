@@ -237,6 +237,21 @@ fn async_worker_count() -> usize {
     (logical / 4).clamp(1, 4)
 }
 
+/// Whether the audio thread `role` goes on the real-time policy: the mixer and
+/// the threads that call the decoders always, the thread that writes to the
+/// device with `output` (`WINMAC_AUDIO_OUTPUT_RT=1`), and with `workers`
+/// (`WINMAC_AUDIO_WORKERS_RT=1`) those the mixer waits for: the Opus, reverb
+/// and XMA workers, which other programs can else hold back under it.
+#[cfg(any(windows, test))]
+fn wants_realtime(role: &str, output: bool, workers: bool) -> bool {
+    match role {
+        "apu-mixer" | "apu-caller" | "dsp-caller" => true,
+        "audio-output" => output,
+        "apu-worker" | "dsp-worker" | "xma-decoder-0" | "xma-decoder-1" => workers,
+        _ => false,
+    }
+}
+
 /// Promotes the calling real-time audio thread once to `THREAD_PRIORITY_HIGHEST`
 /// and, through the Metal bridge, to a Mach real-time or precedence policy
 /// (Wine's priorities do not reach macOS's scheduler), so it is not starved
@@ -268,8 +283,8 @@ pub(crate) fn promote_audio_thread(role: &'static str) {
             // SAFETY: elevates only the calling thread to `THREAD_PRIORITY_HIGHEST`.
             let ok = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } != 0;
             // The thread that writes each 10 ms period to the device: real-time only with WINMAC_AUDIO_OUTPUT_RT=1.
-            let output_rt = role == "audio-output" && std::env::var_os("WINMAC_AUDIO_OUTPUT_RT").is_some_and(|v| v == "1");
-            let realtime = (matches!(role, "apu-mixer" | "apu-caller" | "dsp-caller") || output_rt)
+            let asked = |name: &str| std::env::var_os(name).is_some_and(|v| v == "1");
+            let realtime = wants_realtime(role, asked("WINMAC_AUDIO_OUTPUT_RT"), asked("WINMAC_AUDIO_WORKERS_RT"))
                 && std::env::var_os("WINMAC_AUDIO_RT").is_none_or(|v| v != "0");
             let (qos_ok, qos_status, qos_rc, rt_kr) = winmac_gpu::promote_current_thread_qos(realtime);
             // SAFETY: plain query of calling thread's Windows TID.
@@ -874,6 +889,20 @@ pub(crate) fn module() -> HleModule {
 mod tests {
     use super::*;
     use opus_pure::{Application, OpusEncoder};
+
+    /// Without a switch the threads on the real-time policy are the mixer and
+    /// the decoders' callers, as before; each switch adds its own.
+    #[test]
+    fn only_the_switches_put_more_threads_on_the_realtime_policy() {
+        const ROLES: [&str; 8] = [
+            "apu-mixer", "apu-caller", "dsp-caller", "audio-output", "apu-worker", "dsp-worker", "xma-decoder-0", "xma-decoder-1",
+        ];
+        let realtime = |output, workers| ROLES.map(|role| wants_realtime(role, output, workers));
+        assert_eq!(realtime(false, false), [true, true, true, false, false, false, false, false]);
+        assert_eq!(realtime(true, false), [true, true, true, true, false, false, false, false]);
+        assert_eq!(realtime(false, true), [true, true, true, false, true, true, true, true]);
+        assert!(!wants_realtime("shader", true, true));
+    }
 
     fn id(kind: u32, stream: u32) -> CommandId {
         CommandId {
