@@ -57,6 +57,10 @@ struct CatalogueTests {
         let shown = SettingsTab.allCases.flatMap { $0.options.map(\.id) } + inputOptions.map(\.id)
         precondition(shown.count == Set(shown).count, "an option is on two tabs")
         precondition(Set(shown) == Set(allOptions.map(\.id)), "missing: \(Set(allOptions.map(\.id)).symmetricDifference(shown))")
+        // The search of the Settings page: a name, a word of a choice, a switch name, and the words of two of them.
+        func find(_ text: String) -> [String] { SettingsTab.search(text, in: c).flatMap { $0.options.map(\.id) } }
+        precondition(find("draw dist") == ["WINMAC_DRAW_SCALE"] && find("wait_for_cull") == ["WINMAC_WAIT_FOR_CULL"])
+        precondition(find("1440").contains("WINMAC_OUTPUT") && find("mouse speed") == ["WINMAC_MOUSE_SENS"] && find("  ").isEmpty && find("zebra").isEmpty)
         precondition(SettingsTab.holding("WINMAC_DRAW_SCALE") == .world && SettingsTab.holding("WINMAC_KEYMAP") == nil)
     }
 
