@@ -20,7 +20,7 @@
 //!
 //! shortcut: the budget (half a second of waiting per title frame) is a
 //! guess; a pass the title runs only once and whose pipeline takes longer
-//! is lost.
+//! is lost, unless [`once`] has its program (`WINMAC_ONE_TIME_DRAWS=1`).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
+use super::once;
 use super::screen;
 
 /// What a host pipeline is made from, and the host pipeline once made.
@@ -50,6 +51,8 @@ pub(crate) struct Pending {
     metal: OnceLock<Option<super::metal::MetalPipeline>>,
     /// A pass over the screen (see [`screen`]).
     screen: bool,
+    /// A draw the title makes once (see [`once`]): a screen pass too.
+    once: once::Once,
     /// Its shader named by `WINMAC_SKIP_PIPELINES`, if one is: it has no
     /// host pipeline and is never queued.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -72,6 +75,17 @@ impl Pending {
         graphics: Option<Box<GraphicsState>>,
         skip_hashes: &[String],
     ) -> Pending {
+        let once = once::on() && once::drawn_once(&shaders);
+        Self::with_once(shaders, graphics, skip_hashes, once)
+    }
+
+    /// [`Pending::new`]; `once`: as a draw the title makes once.
+    fn with_once(
+        shaders: Vec<Arc<Shader>>,
+        graphics: Option<Box<GraphicsState>>,
+        skip_hashes: &[String],
+        once: bool,
+    ) -> Pending {
         let key = key(&shaders, graphics.as_deref());
         #[cfg(feature = "diagnostics")]
         log("created", &key, || {
@@ -84,8 +98,13 @@ impl Pending {
         if skipped_shader.is_some() {
             let _ = made.set(None);
         }
+        let over_screen = screen_pass(&shaders, graphics.as_deref());
+        if once {
+            tracing::info!(?shaders, over_screen, "a pipeline of a draw the title makes once (WINMAC_ONE_TIME_DRAWS)");
+        }
         Pending {
-            screen: screen::budget().is_some() && screen_pass(&shaders, graphics.as_deref()),
+            screen: screen::budget().is_some() && (over_screen || once),
+            once: once::Once::new(once),
             key,
             shaders,
             graphics,
@@ -508,7 +527,7 @@ fn wait_made(p: &Pending, left: Duration) -> Duration {
 /// time screen passes have before the next present. False if none is left,
 /// and `p` waits as the others do.
 fn wait_long(p: &Pending) -> bool {
-    let Some(left) = screen::left(crate::queue::presented()) else {
+    let Some(left) = screen::left(crate::queue::presented(), p.once.waits_long()) else {
         return false;
     };
     let started = Instant::now();
@@ -527,6 +546,7 @@ fn wait_long(p: &Pending) -> bool {
     drop(held);
     let made = p.made.get().is_some();
     if !made {
+        p.once.ran_out();
         screen::ran_out();
     }
     let ms = started.elapsed().as_millis() as u64;
@@ -818,6 +838,55 @@ mod tests {
         assert!(!screen_pass(&[shader("mesh"), shader("pixel")], Some(&state)));
         assert!(!screen_pass(&[shader("vertex"), shader("pixel")], None));
         assert!(!screen_pass(&[shader("compute")], None));
+    }
+
+    /// A draw the title makes once, with depth and so no pass over the screen, whose pipeline is made after the
+    /// frame's half second: left out as the others are, and with `WINMAC_ONE_TIME_DRAWS=1` waited for, also while a
+    /// screen pass's wait has run out.
+    #[test]
+    fn a_one_time_draw_is_there_when_its_pipeline_takes_longer() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_D32_FLOAT;
+        let shader = |stage, hash: &str| {
+            Arc::new(Shader {
+                stage,
+                hash: hash.into(),
+                full_hash: [0; 32],
+                size: 0,
+                container: Mutex::new(Vec::new()),
+                translated: OnceLock::new(),
+                spilled: OnceLock::new(),
+                options: None,
+            })
+        };
+        let shaders = [shader("vertex", "0123456789abcdef"), shader("pixel", "c0a7fe77b1862e10")];
+        assert!(once::drawn_once(&shaders) && !once::drawn_once(&shaders[..1]));
+        let state = || {
+            let mut g = GraphicsState::default();
+            g.depth_format = DXGI_FORMAT_D32_FLOAT;
+            Some(Box::new(g))
+        };
+        // The pipeline is made 0.9 s after the draw asks for it; what the draw finds.
+        let draw = |p: Pending, frame: u64| {
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(900));
+                    let _ = p.made.set(None);
+                    let _held = DONE.0.lock().unwrap();
+                    DONE.1.notify_all();
+                });
+                wait(&p, frame);
+                p.made.get().is_some()
+            })
+        };
+        let pending = |once| Pending::with_once(shaders.to_vec(), state(), &[], once);
+        assert!(!pending(false).screen && pending(true).screen);
+        assert!(!draw(pending(false), 9_000_001), "past the half second, left out");
+        assert!(draw(pending(true), 9_000_002));
+        // A screen pass's wait has run out.
+        screen::queued();
+        screen::ran_out();
+        assert!(draw(pending(true), 9_000_003));
+        screen::made();
     }
 
     /// In every build, not only with diagnostics.
