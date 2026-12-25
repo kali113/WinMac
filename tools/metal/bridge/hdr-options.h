@@ -11,6 +11,8 @@
 enum hdr_option_id {
     HDR_CAP,         // 1: nothing brighter than the screen can show now
     HDR_TONE,        // 1: highlights are rolled off into that room
+    HDR_HUD,         // the white of the title's HUD in nits; 0: as the title draws it
+    HDR_TITLE_WHITE, // the paper white the title's own curve runs at, in nits
     HDR_OPTIONS
 };
 
@@ -18,6 +20,8 @@ enum hdr_option_id {
 static const struct { const char *name; float least, most, unset; } hdr_options[HDR_OPTIONS] = {
     [HDR_CAP] = { "WINMAC_HDR_CAP", 0, 1, 0 },
     [HDR_TONE] = { "WINMAC_HDR_TONE_MAP", 0, 1, 0 },
+    [HDR_HUD] = { "WINMAC_HDR_HUD", 40, 500, 0 },
+    [HDR_TITLE_WHITE] = { "WINMAC_HDR_TITLE_WHITE", 100, 1000, 300 },
 };
 
 // The number `text` asks for option `o`. NAN: none, or not one.
@@ -27,6 +31,8 @@ static float hdr_option_parse(enum hdr_option_id o, const char *text)
     char *end = NULL;
     float v = strtof(text, &end);
     if (end == text || *end || !isfinite(v) || v < 0) return NAN;
+    if (o == HDR_HUD && v == 1) return 200; // `1`: on, at the brightness meant for it
+    if (v == 0 && hdr_options[o].unset == 0) return 0; // off, below `least` or not
     return fminf(fmaxf(v, hdr_options[o].least), hdr_options[o].most);
 }
 
@@ -43,11 +49,23 @@ static float hdr_option(enum hdr_option_id o)
     return hdr_options[o].unset;
 }
 
+// The paper white of the picture shown, in nits.
+static float hdr_scene_white(void) { return hdr_option(HDR_TITLE_WHITE); }
+
+// What the light of the title's HUD layer is multiplied by before the title puts it over the scene; 1: left alone. The layer
+// holds eight bits up to the title's white, so it can only be made darker than the scene's paper white, never brighter.
+static float hdr_hud_factor(void)
+{
+    float nits = hdr_option(HDR_HUD);
+    return nits > 0 ? fminf(nits / hdr_scene_white(), 1.0f) : 1.0f;
+}
+
 // The present pass's constants, as HdrPicture in hdr-picture.h; light in units of 10000 nits.
 struct hdr_picture {
     float cap;        // nothing brighter; 0: no cap
     float tone;       // the brightest the title draws, rolled off to `peak`; 0: no tone mapping
     float peak;       // the brightest the screen shows now
+    float hud;        // the white of a HUD plane of its own, in place of WINMAC_HDR_PAPER_WHITE; 0: that
 };
 
 // `headroom`: what the screen shows now over SDR white, 0 while it is not known. `white`: the nits SDR white counts as.
@@ -62,6 +80,7 @@ static int hdr_picture_now(struct hdr_picture *h, float headroom, float white, f
         h->tone = fmaxf(title_peak, 1000.0f) / 10000.0f;
         h->peak = peak / 10000.0f;
     }
+    h->hud = hdr_option(HDR_HUD) / 10000.0f;
     return hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0;
 }
 

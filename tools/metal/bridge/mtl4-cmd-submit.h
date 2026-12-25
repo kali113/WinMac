@@ -1382,6 +1382,12 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     }
                     fg_scene_layer = nil;
                 }
+                // The HUD's own brightness in HDR10, before it goes over the scene (hdr-hud.h).
+                id<MTLTexture> hud_layer = hdr_hud_pass(o, w, at + len, a->words);
+                if (hud_layer) {
+                    M4_END_CE4();
+                    hdr_hud_dim(cb4, hud_layer);
+                }
                 // Pre-overwrite render-pass depth/MV snapshot for opt-in FG pass capture.
                 {
                     struct fg_pass_targets *ow_slot = NULL;
