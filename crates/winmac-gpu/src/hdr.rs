@@ -13,6 +13,8 @@
 //!
 //! Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
 /// `DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020`, the colour space of an HDR10 plane.
 #[cfg(any(windows, test))]
 const HDR10: u32 = 12;
@@ -86,6 +88,80 @@ pub fn paper_white() -> Option<f32> {
     None
 }
 
+/// What the player sets of the title's HDR10 picture (`tools/metal/bridge/hdr-options.h`), by its number there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tune {
+    /// Nothing brighter than the screen can show now: 0 off, 1 on.
+    Cap = 0,
+    /// Highlights rolled off into that room: 0 off, 1 on.
+    ToneMap = 1,
+    /// The white of the title's HUD in nits, 0 as the title draws it.
+    Hud = 2,
+    /// The screen's brightest, in nits.
+    Peak = 4,
+    /// The picture's paper white, in nits.
+    PaperWhite = 5,
+    /// The screen's darkest, in nits.
+    Black = 6,
+    /// In per cent.
+    Saturation = 7,
+    /// 0 none, 1 xdr, 2 oled, 3 hdr400.
+    Preset = 8,
+    /// The left half as the title made it: 0 off, 1 on.
+    Split = 9,
+}
+
+const TUNES: usize = 10;
+
+impl Tune {
+    /// The environment variable that says it where the settings menu does not.
+    pub const fn environment(self) -> &'static str {
+        match self {
+            Tune::Cap => "WINMAC_HDR_CAP",
+            Tune::ToneMap => "WINMAC_HDR_TONE_MAP",
+            Tune::Hud => "WINMAC_HDR_HUD",
+            Tune::Peak => "WINMAC_HDR_PEAK",
+            Tune::PaperWhite => "WINMAC_HDR_SCENE_WHITE",
+            Tune::Black => "WINMAC_HDR_BLACK",
+            Tune::Saturation => "WINMAC_HDR_SATURATION",
+            Tune::Preset => "WINMAC_HDR_PRESET",
+            Tune::Split => "WINMAC_HDR_SPLIT",
+        }
+    }
+}
+
+/// Nothing new asked.
+const NONE: u32 = u32::MAX;
+static ASKED: [AtomicU32; TUNES] = [const { AtomicU32::new(NONE) }; TUNES];
+/// The one thing a present reads while nothing is asked.
+static PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Asks for `option` to be `value` from the next present on; `None`: as its environment variable says.
+pub fn ask(option: Tune, value: Option<f64>) {
+    // As the bridge takes it: thousandths and one more, so that 0 is "nothing asked".
+    let code = value.map_or(0, |v| (v.clamp(0.0, 10_000.0) * 1000.0).round() as u32 + 1);
+    ASKED[option as usize].store(code, Ordering::Release);
+    PENDING.store(true, Ordering::Release);
+}
+
+/// Whether anything asked waits for the bridge.
+#[cfg(any(windows, test))]
+pub(crate) fn pending() -> bool {
+    PENDING.load(Ordering::Acquire)
+}
+
+/// What waits for the bridge: each option's number and what it is given.
+#[cfg(any(windows, test))]
+pub(crate) fn take() -> Vec<(u64, u32)> {
+    PENDING.store(false, Ordering::Release);
+    (0..TUNES)
+        .filter_map(|i| match ASKED[i].swap(NONE, Ordering::AcqRel) {
+            NONE => None,
+            v => Some((i as u64, v)),
+        })
+        .collect()
+}
+
 /// macOS reports no separate full-screen ceiling, so the title is given the
 /// peak for both most and most over the whole screen. `WINMAC_HDR_MAX_NITS`
 /// replaces the peak, held to 200 to 10000 nits (what HDR10 can carry).
@@ -138,6 +214,31 @@ mod tests {
         }
         assert_eq!(picture(true, scene_plane(&[0, HDR10]).is_some()), "the title's own HDR10");
         assert_eq!(picture(false, true), "SDR");
+    }
+
+    #[test]
+    fn what_the_menu_asks_is_given_once_in_thousandths_and_one_more() {
+        // One test owns the statics.
+        assert!(!pending());
+        ask(Tune::Black, Some(0.05));
+        ask(Tune::Cap, Some(0.0));
+        ask(Tune::Peak, Some(10_000.0));
+        ask(Tune::Hud, None);
+        assert!(pending());
+        assert_eq!(take(), vec![(0, 1), (2, 0), (4, 10_000_001), (6, 51)]);
+        assert!(!pending() && take().is_empty());
+    }
+
+    #[test]
+    fn the_options_have_the_numbers_the_bridge_gives_them() {
+        let bridge = include_str!("../../../tools/metal/bridge/hdr-options.h");
+        let table = bridge.split("hdr_options[HDR_OPTIONS] = {").nth(1).unwrap().split("};").next().unwrap();
+        let names: Vec<&str> = table.split('"').skip(1).step_by(2).collect();
+        assert_eq!(names.len(), TUNES);
+        use Tune::*;
+        for t in [Cap, ToneMap, Hud, Peak, PaperWhite, Black, Saturation, Preset, Split] {
+            assert_eq!(names[t as usize], t.environment());
+        }
     }
 
     #[test]

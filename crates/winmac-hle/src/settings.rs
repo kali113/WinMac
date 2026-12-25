@@ -90,6 +90,10 @@ fn launcher_value(def: &options::Setting) -> Option<String> {
         Target::FirstPersonFov => env("WINMAC_FIRST_PERSON_FOV")?,
         Target::ScreenEffect(e) => env(screen_effect_env(e))?,
         Target::MotionBlur(m) => env(motion_blur_env(m))?,
+        Target::Hdr(tune) => match env(tune.environment())? {
+            on if tune == winmac_gpu::hdr::Tune::Hud && on == "1" => "200".to_owned(),
+            text => text,
+        },
         Target::Control(C::MouseSpeed) => env("WINMAC_MOUSE_SENS").unwrap_or_else(|| "1".to_owned()),
         Target::Control(control) => {
             let name = match control {
@@ -184,6 +188,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FrameGenerationClean => live::ask(Live::FrameGenerationClean, number),
         Target::PresentFilter => live::ask(Live::PresentFilter, number),
         Target::FrameCounter => live::ask(Live::FrameCounter, number),
+        Target::Hdr(tune) => winmac_gpu::hdr::ask(tune, value),
         Target::FrameRate => {
             let fps = number.or_else(frame_rate_env).filter(|f| (10..=240).contains(f));
             FRAME_RATE.store(fps.unwrap_or(0), Ordering::Release);
@@ -303,6 +308,7 @@ fn ours_status(target: Target) -> String {
             "Stripped / disabled (takes effect on next launch).".to_owned()
         },
         Target::MotionBlur(_) => "Applied to the title's frame settings.".to_owned(),
+        Target::Hdr(_) => "Changes at once. Needs the Metal 4 presenter, the launcher's default from macOS 26.".to_owned(),
         Target::Control(control) => crate::modules::gameinput::controls::status(control),
         Target::StickSensitivity(_) | Target::StickCurve(_) => {
             "Applies to physical gamepad sticks during gameplay (bypassed in menus).".to_owned()
