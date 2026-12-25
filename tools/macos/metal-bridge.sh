@@ -5417,25 +5417,11 @@ struct clamp_job {
 };
 _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJob (48 bytes)");
 
-// Keep the sizing pass and the encoder on the same direct path. The input
-// starts at the first operand after the K_INDIRECT header.
-static inline int direct_dispatch(const u64 *o, int mode)
-{
-    return mode > 0 && o[0] == 2 && o[1] && o[4] == 1 && !o[5];
-}
+#include "clamp-drain.h"
 
-enum indirect_fence { IND_NONE, IND_BARRIER, IND_SWITCH };
-static inline enum indirect_fence indirect_fence_for(int mode, int barrier, int changed, u64 previous, u64 buffer)
+static inline u64 clamp_bytes(const u64 *o, int mode, int drained)
 {
-    if (mode != 2 && mode != 3 && mode != 4) return IND_NONE;
-    if (barrier) return IND_BARRIER;
-    if (changed && (mode == 2 || (mode == 4 && previous != buffer))) return IND_SWITCH;
-    return IND_NONE;
-}
-
-static inline u64 clamp_bytes(const u64 *o, int mode)
-{
-    if (direct_dispatch(o, mode)) return 0;
+    if (direct_behind(o, mode, drained)) return 0;
     u64 stride = o[0] >= 4 ? 32 : 20;
     return ((o[4] * stride + 15) & ~15ull) + sizeof(struct clamp_job);
 }
@@ -6293,6 +6279,7 @@ static NTSTATUS submit(void *p)
         // 4 relaxes mode 2 only between consecutive indirect consumers of the same indirect argument address
         // (buffer + offset), emitting an in-encoder compute memory barrier on pipeline changes.
         // This assumes the title marks writes between those consumers with a barrier.
+        // 5 is 1, but the first indirect dispatch behind a WINMAC_DRAIN_BEFORE commit goes through the clamp (direct_behind).
         // The clamp it leaves out caps a record's groups; a title's record of garbage is the GPU's to run.
         static int direct_ind_c = -1;
         if (direct_ind_c < 0) {
@@ -6422,7 +6409,7 @@ static NTSTATUS submit(void *p)
         // shared buffers in one pass so dispatches/draws use `setBufferOffset:`
         // instead of per-call `setBytes:`.
         u64 indirect = 0, scratch_bytes = 16, tlab_bytes = 0, direct_count = 0;
-        int has_indirect_draws = 0;
+        int has_indirect_draws = 0, scan_drained = 0, just_drained = 0;
         u64 rect_expands = 0, rect_scratch_bytes = 0;
         u64 rt_scratch_bytes = 0, rt_scratch_one = 0, *rt_scratch_serial_slot = NULL;
         for (u64 i = 0; i < a->words;) {
@@ -6435,11 +6422,14 @@ static NTSTATUS submit(void *p)
             } else if (k == K_INDIRECT && l == 17) {
                 indirect++;
                 // Preserve ordinal slots for mixed streams, including direct dispatches.
-                u64 bytes = clamp_bytes(w + i + 1, direct_ind_c);
+                u64 bytes = clamp_bytes(w + i + 1, direct_ind_c, scan_drained);
+                if (takes_drain(w + i + 1)) scan_drained = 0;
                 scratch_bytes += bytes;
                 direct_count += bytes == 0;
                 has_indirect_draws |= w[i + 1] != 2;
                 if (w[i + 1] == 2) tlab_bytes += (w[i + 13] + 15) & ~15ull;
+            } else if (k == K_DRAIN) {
+                scan_drained = 1;
             } else if (k == K_EXPAND_RECTS_INDIRECT && l >= 9) {
                 rect_expands++;
                 u64 out_b = w[i + 5] * 6ull * (w[i + 4] & 0xffffffffu);
@@ -6572,7 +6562,9 @@ static NTSTATUS submit(void *p)
                 u64 off = ~0ull;
                 if (o[0] == 2) {
                     COMPUTE
-                    int direct = direct_dispatch(o, direct_ind_c);
+                    int drained = just_drained;
+                    just_drained = 0;
+                    int direct = direct_behind(o, direct_ind_c, drained);
                     u64 ind_addr = 0;
                     if (direct) {
                         __unsafe_unretained id<MTLBuffer> ind_buf = OBJ(o[1]);
@@ -6598,7 +6590,7 @@ static NTSTATUS submit(void *p)
                             if (sl == 0) break;
                             if (skind == K_INDIRECT && sl == 17 && w[si + 1] == 2) {
                                 // One the direct path takes needs no clamped copy.
-                                int sdirect = direct_dispatch(w + si + 1, direct_ind_c);
+                                int sdirect = direct_behind(w + si + 1, direct_ind_c, drained && si == at);
                                 if (!clamped_at[sk] && w[si + 5] && w[si + 2] && !sdirect) n_jobs++;
                                 sk++;
                             } else if (skind != K_DISPATCH) {
@@ -6616,7 +6608,7 @@ static NTSTATUS submit(void *p)
                                 if (sl == 0) break;
                                 if (skind == K_INDIRECT && sl == 17 && w[si + 1] == 2) {
                                     const u64 *co = w + si + 1;
-                                    int sdirect = direct_dispatch(co, direct_ind_c);
+                                    int sdirect = direct_behind(co, direct_ind_c, drained && si == at);
                                     if (!clamped_at[sk] && co[4] && co[1] && !sdirect) {
                                         u64 out_off = scratch_used;
                                         scratch_used += (co[4] * 20 + 15) & ~15ull;
@@ -6675,7 +6667,7 @@ static NTSTATUS submit(void *p)
                         gt_cur->calls += (uint32_t)records;
                     }
                     FLUSH_COMPUTE_BARRIER();
-                    if (compute_dirty && (serial_compute == 2 || (direct && direct_ind_c >= 3)) && cur_cpipe && cur_cpipe != o[8]) {
+                    if (compute_dirty && (serial_compute == 2 || (direct && (direct_ind_c == 3 || direct_ind_c == 4))) && cur_cpipe && cur_cpipe != o[8]) {
                         [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                         if (profile_cpu) atomic_fetch_add(&bar_auto, 1);
                         compute_dirty = 0;
@@ -8377,6 +8369,7 @@ static NTSTATUS submit(void *p)
                 id<MTLCommandBuffer> drain_prev = commands;
                 FLUSH_PRE_MFX();
                 if (o[0] && drain_prev != commands) [drain_prev waitUntilCompleted];
+                just_drained = 1;
                 break;
             }
             case K_RT_SIZE: {

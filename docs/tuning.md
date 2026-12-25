@@ -236,6 +236,8 @@ the launcher defaults unchanged. Omit `WINMAC_APPLE78` to turn it off.
 
 For single uncounted dispatches, `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=3` fences after explicit barriers only. Use mode 2 if the producer can write arguments without a barrier.
 
+`WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=5` is mode 1, but the first indirect dispatch behind a `WINMAC_DRAIN_BEFORE` commit (by default the meshlet cull, whose stale arguments make far scenery blink) still goes through the clamp. For the GPU time the clamp of every dispatch costs (`0`, the launcher's default). Not tried in play yet on any Apple family; 400 small dispatches in a test took 0.7 to 1.1 ms with it and 5.4 to 7.0 ms with `0` on Apple family 10 (M5 Pro). The dispatches it runs directly are not capped: a record the title filled with garbage is the GPU's to run.
+
 On M2 the profile sets `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=4`.
 It keeps the mode 2 fence after a barrier. On a pipeline change it skips
 the fence only when consecutive single-record indirect dispatches read
