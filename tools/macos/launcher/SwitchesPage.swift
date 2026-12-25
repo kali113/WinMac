@@ -150,10 +150,12 @@ struct SwitchesPage: View {
             ChoicePicker(s: s, info: info)
         } else {
             Toggle("Use my own value", isOn: Binding(
-                get: { s.settings.extra[key] != nil }, set: { s.settings.extra[key] = $0 ? s.settings.extra[key] ?? "" : nil }))
+                get: { s.settings.extra[key] != nil }, set: {
+                    s.settings.extra[key] = $0 ? s.settings.extra[key] ?? info.startValue(family: MacHardware.familyNumber) : nil
+                }))
             if let current = s.settings.extra[key] {
                 // A field that is just going away may still send its text: that must not bring the value back.
-                TextField("Value", text: Binding(
+                TextField(info.values, text: Binding(
                     get: { s.settings.extra[key] ?? "" }, set: { if s.settings.extra[key] != nil { s.settings.extra[key] = $0 } }))
                     .textFieldStyle(.roundedBorder).accessibilityLabel("Value of \(info.name)")
                 if current.isEmpty {

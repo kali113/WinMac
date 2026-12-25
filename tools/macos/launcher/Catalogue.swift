@@ -66,6 +66,12 @@ struct SwitchInfo: Codable, Identifiable, Equatable {
 
     func defaultValue(family: Int?) -> String { family.flatMap { families?[String($0)] } ?? self.default }
 
+    /// What a typed value starts from: the default where that is a value, else an empty field.
+    func startValue(family: Int?) -> String {
+        let usual = defaultValue(family: family)
+        return ["unset", "auto", "unknown"].contains(usual) ? "" : usual
+    }
+
     func matches(_ text: String) -> Bool {
         let words = text.split(separator: " ")
         let all = "\(key) \(name) \(summary) \(group)"

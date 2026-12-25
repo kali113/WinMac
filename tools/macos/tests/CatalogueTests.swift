@@ -36,6 +36,7 @@ struct CatalogueTests {
         let toggle = c["WINMAC_METALFX_FG"]!
         precondition(toggle.isToggle && toggle.label("1") == "On" && toggle.label("0") == "Off" && toggle.label("unset") == "Not set")
         precondition(c["WINMAC_METAL_BUDGET_GB"]!.choices == nil)
+        precondition(c["WINMAC_METAL_BUDGET_GB"]!.startValue(family: nil) == "" && c["WINMAC_CROWD_DENSITY"]!.startValue(family: nil) == "0.5")
         precondition(c["WINMAC_CONSOLE"]!.label("series-s") == "Series S" && c["WINMAC_OUTPUT"]!.label("1920x1080") == "1920 × 1080")
     }
 
