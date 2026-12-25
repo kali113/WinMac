@@ -66,6 +66,12 @@ struct SwitchInfo: Codable, Identifiable, Equatable {
 
     func defaultValue(family: Int?) -> String { family.flatMap { families?[String($0)] } ?? self.default }
 
+    /// What a typed value starts from: the default where that is a value, else an empty field.
+    func startValue(family: Int?) -> String {
+        let usual = defaultValue(family: family)
+        return ["unset", "auto", "unknown"].contains(usual) ? "" : usual
+    }
+
     func matches(_ text: String) -> Bool {
         let words = text.split(separator: " ")
         let all = "\(key) \(name) \(summary) \(group)"
@@ -147,6 +153,20 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .effects: return screenEffects
         case .speed: return Self.speedKeys.compactMap { all[$0] } + memoryOptions.filter { !Self.speedKeys.contains($0.id) }
         case .game: return Self.gameKeys.compactMap { all[$0] }
+        }
+    }
+
+    /// The options whose name, words or switch name hold every word of a search, with the page or tab they live on.
+    static func search(_ text: String, in catalogue: Catalogue) -> [(place: String, options: [Option])] {
+        let words = text.split(separator: " ")
+        guard !words.isEmpty else { return [] }
+        return (allCases.map { ($0.rawValue, $0.options) } + [("Controls", inputOptions)]).compactMap { place, options in
+            let found = options.filter { option in
+                let choices = option.choices.map(\.1).joined(separator: " ")
+                let all = "\(option.id) \(option.name) \(choices) \(option.hint) \(catalogue[option.id]?.summary ?? "")"
+                return words.allSatisfy { all.localizedCaseInsensitiveContains($0) }
+            }
+            return found.isEmpty ? nil : (place, found)
         }
     }
 
