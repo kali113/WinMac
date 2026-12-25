@@ -26,6 +26,7 @@ const ORDER: Mac = Mac {
     exchange: false,
     uav_level0: false,
     min_gather: false,
+    cube_arrays: false,
     typed_gap: false,
     walk: false,
     across: false,

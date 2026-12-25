@@ -503,6 +503,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And the far lamps' programs reading their cube array as one
+    // (`WINMAC_CUBE_ARRAYS=1`); off, and in every other program, nothing.
+    let key = if options.cube_arrays {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"cube arrays");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the BVH tests that all miss (`WINMAC_BVH_MISS=1`); off, nothing.
     let key = if options.bvh_miss {
         let mut h = blake3::Hasher::new();
@@ -848,6 +858,8 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         uav_size_level0: crate::mac_switches::uav_size_level0(),
         // Per program (`host_shader_with`, `WINMAC_CONSERVATIVE_HIZ`).
         min_gather_samples: false,
+        // Per program (`host_shader_with`, `host_linked`; `WINMAC_CUBE_ARRAYS`).
+        cube_arrays: false,
         halves_walk: crate::mac_switches::walk(),
         halves_across: crate::mac_switches::across(),
         wide_loads: crate::mac_switches::wide_loads(),
@@ -976,6 +988,9 @@ pub(crate) fn host_shader_with(
     if options.min_gather_samples {
         tracing::info!("depth pyramid build: taps read as minimum gathers");
     }
+    // The far lamps' programs, whose light shapes are an array of cubes (`WINMAC_CUBE_ARRAYS`).
+    options.cube_arrays = crate::mac_switches::cube_arrays()
+        && winmac_shader::emit::reads_cube_array(&blake3::hash(container).to_hex()[..16]);
     // The whole-wave switch's LDS part, if a list leaves this program out.
     options.halves_whole_wave_no_lds =
         options.halves_whole_wave && !crate::mac_switches::whole_wave_lds_for(container);
@@ -1135,6 +1150,12 @@ pub(crate) fn host_linked(
     merge_rows: u8,
     load: impl Fn() -> (Vec<u8>, Option<Vec<u8>>) + Send + Sync,
 ) -> (Result<(HostShader, Option<HostShader>), String>, bool) {
+    // Per program, as in `host_shader_with`; only a pixel program's translation asks for it.
+    let options = winmac_shader::emit::Options {
+        cube_arrays: crate::mac_switches::cube_arrays()
+            && pixel_hash.is_some_and(|h| winmac_shader::emit::reads_cube_array(&blake3::Hash::from(*h).to_hex()[..16])),
+        ..options
+    };
     let input = linked_key(translation_build(options), mesh_hash, pixel_hash, merge_rows);
     let translate = move || {
         let (mesh, pixel) = load();
@@ -1643,6 +1664,16 @@ mod tests {
         let on = winmac_shader::emit::Options { min_gather_samples: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { min_gather_samples: false, ..off }));
+    }
+
+    /// Reading a cube array as one (`Options::cube_arrays`) changes a
+    /// translation, so the cache keys on it; off, the key is the one without.
+    #[test]
+    fn the_cache_keys_on_cube_arrays() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { cube_arrays: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { cube_arrays: false, ..off }));
     }
 
     /// `WINMAC_BVH_BRANCH` changes the translation, so the cache keys on
