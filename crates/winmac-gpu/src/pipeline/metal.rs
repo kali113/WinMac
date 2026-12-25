@@ -10,7 +10,8 @@
 //! Rectangle lists take the geometry shader the D3D12 path gives them
 //! (`winmac_shader::emit::rectangle_gs`), run through the converter's
 //! geometry emulation: the vertex shader as an object program, the geometry
-//! shader as a mesh program. Quads are drawn as triangle lists, as on the
+//! shader as a mesh program (or, with `WINMAC_METAL_RECT_DIRECT=1`, a
+//! second vertex program completes them itself, `super::rect_direct`). Quads are drawn as triangle lists, as on the
 //! D3D12 path.
 //!
 //! Input layouts are Metal's vertex fetch (`metal-bridge.sh`): each element
@@ -30,6 +31,7 @@ use super::d3d12_types::*;
 use super::Shader;
 use super::host::{GraphicsState, QUADS, RECTANGLES, host_blend};
 use super::layout::{Layout, layout};
+use super::rect_direct::RectDirect;
 use crate::metal::format::{self, mtl};
 #[cfg(windows)]
 use crate::metal::stream::GeometrySizes;
@@ -72,6 +74,8 @@ pub(crate) struct MetalPipeline {
     /// `WINMAC_CONSERVATIVE_GRID`: the geometry program stands in for conservative rasterization
     /// ([`conservative_grid`]). The same pipeline without it, for draws that are no triangle lists.
     pub(crate) grid_plain: Option<Handle>,
+    /// `WINMAC_METAL_RECT_DIRECT`: beside a rectangle list's geometry program, the pipeline that goes without it.
+    pub(crate) rect_direct: Option<RectDirect>,
     /// The title's vertex buffer slots its input layout reads (bit per slot).
     pub(crate) vertex_slots: u32,
     /// Per-vertex input elements `(slot, byte_offset, dxgi_format)` when this
@@ -187,6 +191,13 @@ struct VariantSource {
     inputs: Vec<VertexInput>,
 }
 
+/// Whether pipelines are made again for the formats of the targets they draw into (`WINMAC_METAL_RT_VARIANTS`).
+#[cfg(windows)]
+fn target_variants() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("WINMAC_METAL_RT_VARIANTS").map_or(true, |v| v != "0"))
+}
+
 /// The colour formats a pipeline made for `wanted` is made again with to draw into attachments of `attached`
 /// (0: none): `wanted` with each format both name replaced by the attachment's; `None` where they agree.
 fn retargeted(wanted: &[u64; 8], attached: &[u64; 8]) -> Option<[u64; 8]> {
@@ -253,6 +264,7 @@ impl Drop for MetalPipeline {
         let mut made: Vec<Handle> = self.variants.get_mut().map(|v| v.values().copied().collect()).unwrap_or_default();
         made.extend(self.overlay.get().copied().flatten());
         made.extend(self.grid_plain);
+        made.extend(self.rect_direct.as_mut().map(RectDirect::handles).into_iter().flatten());
         for h in [self.handle, self.depth].into_iter().chain(made) {
             if h != 0 {
                 #[cfg(windows)]
@@ -541,8 +553,7 @@ impl MetalPipeline {
     #[cfg(windows)]
     pub(crate) fn handle_for(&self, attached: &[u64; 8]) -> Handle {
         let Some(src) = &self.variant_src else { return self.handle };
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| std::env::var("WINMAC_METAL_RT_VARIANTS").map_or(true, |v| v != "0")) {
+        if !target_variants() {
             return self.handle;
         }
         let Some(want) = retargeted(&src.targets.colors, attached) else { return self.handle };
@@ -576,6 +587,14 @@ impl MetalPipeline {
         };
         made.insert(want, h);
         h
+    }
+
+    /// `WINMAC_METAL_RECT_DIRECT`: [`MetalPipeline::handle_for`] of the pipeline that draws rectangle lists as triangles.
+    #[cfg(windows)]
+    pub(crate) fn rect_handle_for(&self, attached: &[u64; 8]) -> Option<Handle> {
+        let (direct, src) = (self.rect_direct.as_ref()?, self.variant_src.as_ref()?);
+        let want = target_variants().then(|| retargeted(&src.targets.colors, attached)).flatten();
+        Some(direct.handle_for(want, src.containers.get(1).map(Vec::as_slice), &src.targets))
     }
 
     /// A Metal pipeline for one compute shader, or vertex (or mesh) and
@@ -727,6 +746,7 @@ impl MetalPipeline {
                     stages,
                     geometry: None,
                     grid_plain: None,
+                    rect_direct: None,
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
                     static_samplers: compute_samplers,
@@ -877,6 +897,19 @@ impl MetalPipeline {
                 return refuse(2, "render pipeline", shaders);
             }
         };
+        // `WINMAC_METAL_RECT_DIRECT`: the pipeline that draws the rectangles without the geometry shader.
+        let rect_direct = if geometry.is_some() && !grid {
+            let own = |vs: &winmac_shader::emit::HostShader| container(vs, Visibility::Vertex).map_err(|e| e.to_string());
+            match RectDirect::new(&stages[0].0, host[0].0, own, fragment, &targets) {
+                Ok(made) => made,
+                Err(()) => {
+                    m.release(pipeline.handle);
+                    return None;
+                }
+            }
+        } else {
+            None
+        };
         // With the bridge's GPU times or frame pipelines: which programs a render pipeline it names holds.
         if names_handles() {
             tracing::info!(handle = format_args!("{:#x}", pipeline.handle), ?shaders, "metal: render pipeline made");
@@ -908,6 +941,7 @@ impl MetalPipeline {
             stages,
             geometry: geometry.map(|_| pipeline.threads),
             grid_plain,
+            rect_direct,
             vertex_slots,
             rect_inputs,
             static_samplers,

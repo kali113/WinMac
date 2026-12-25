@@ -29,6 +29,35 @@ impl Drop for CleanScope {
     }
 }
 
+thread_local! {
+    /// Whether [`Shader::new`] makes programs that complete rectangle lists themselves, while a [`RectScope`] says so,
+    /// and why the last one could not (mac).
+    static RECTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RECTS_WHY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the vertex programs this thread makes complete rectangle lists themselves (`emit::Options::rect_corners`)
+/// until it is dropped (mac).
+pub(crate) struct RectScope(bool);
+
+impl RectScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RectScope(RECTS.replace(on))
+    }
+}
+
+impl Drop for RectScope {
+    fn drop(&mut self) {
+        RECTS.set(self.0);
+    }
+}
+
+/// Why the last vertex program this thread made under a [`RectScope`] does not complete rectangle lists, since the
+/// last call (mac).
+pub fn rect_corners_why() -> Option<&'static str> {
+    RECTS_WHY.take()
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -287,6 +316,8 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// A vertex program completes rectangle lists itself where it can (mac, [`RectScope`]).
+    pub rect_corners: bool,
 }
 
 impl Shader {
@@ -354,6 +385,7 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            rect_corners: RECTS.get(),
         }
     }
 
@@ -766,6 +798,25 @@ impl Shader {
         h
     }
 
+    /// `emit::Options::rect_corners` (mac): a vertex program completes rectangle lists itself, or stays as it is.
+    fn complete_rectangles(&mut self) {
+        if !self.rect_corners || self.pixel || self.gs.is_some() || self.mesh.is_some() || self.threads.is_some() {
+            return;
+        }
+        let vertex = self.inputs.iter().position(|e| e.kind == 1);
+        let position = self.outputs.iter().position(|e| e.kind == 3);
+        #[cfg(test)]
+        let before = super::rect_corners_tests::before(&self.m, vertex);
+        let made = match (vertex, position) {
+            (None, _) => Err("it never asks which vertex it is"),
+            (_, None) => Err("it writes no position"),
+            (Some(vertex), Some(position)) => self.m.complete_rectangles(vertex, position),
+        };
+        #[cfg(test)]
+        super::rect_corners_tests::after(&self.m, vertex, &self.outputs, &before, made.is_ok());
+        RECTS_WHY.set(made.err());
+    }
+
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
@@ -782,6 +833,9 @@ impl Shader {
         if passes != 0 {
             self.m.optimise(passes);
         }
+        #[cfg(test)]
+        let check = check.filter(|_| !self.rect_corners);
+        self.complete_rectangles();
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
         let uses = self.m.uses();

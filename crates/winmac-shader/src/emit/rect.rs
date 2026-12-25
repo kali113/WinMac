@@ -40,7 +40,11 @@ pub fn rectangle_gs(vs: &[u8]) -> Result<Vec<u8>, ShaderError> {
     let part = c
         .part(FourCC::OSG1)
         .ok_or(ShaderError::Malformed("a vertex shader without outputs"))?;
-    let mut elements = super::signature(part.data)?;
+    Ok(rectangle_program(super::signature(part.data)?)?.finish())
+}
+
+/// [`rectangle_gs`] for the outputs `elements`, not yet written.
+pub(super) fn rectangle_program(mut elements: Vec<SigElement>) -> Result<Shader, ShaderError> {
     elements.retain(|e| e.row.is_some());
     for e in &mut elements {
         e.usage = (1 << e.cols) - 1;
@@ -138,7 +142,7 @@ pub fn rectangle_gs(vs: &[u8]) -> Result<Vec<u8>, ShaderError> {
     s.inputs = elements.clone();
     s.outputs = elements;
     s.m.terminate(b, Term::Ret);
-    Ok(s.finish())
+    Ok(s)
 }
 
 /// How far [`conservative_gs`] grows a triangle's bounds, in clip space (x, y): half a pixel of a target at
