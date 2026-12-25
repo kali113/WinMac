@@ -82,7 +82,8 @@ stage_bridge() {
             "$bridge/arm64-unix/winmac_metal.dylib")
     if [[ -x $stage/$helper ]]; then paths+=("$helper"); else retire+=("$helper"); fi
 }
-if [[ -d target/metal ]]; then
+# A ready-built engine is not rebuilt: the new version of the app installs its own from Setup, without developer tools.
+if [[ -d target/metal && ! -f target/engine/engine.json ]]; then
     [[ ! -L target && ! -L target/metal ]] || fail "Update the linked Metal bridge manually."
     mkdir "$stage/target"
     for bridge in target/metal target/metal-speaker-trial; do
@@ -121,7 +122,7 @@ if [[ ! -L target && ! -L target/metal-fsr4 &&
             "$(command -v x86_64-w64-mingw32-gcc)") >/dev/null 2>&1; then
         stage_bridge target/metal-fsr4
     else
-        echo "The FSR 4 bridge was not rebuilt. Install FSR 4 again from System." >&2
+        echo "The FSR 4 bridge was not rebuilt. Install FSR 4 again from Setup." >&2
     fi
 fi
 # The optional Native ARM64 Metal bridge, where it is installed: rebuilt from the new sources if llvm-mingw is present.
@@ -141,7 +142,7 @@ if [[ -s target/metal-arm64/aarch64-windows/winmac_metal.dll && ! -L target/meta
             paths+=(target/metal-arm64/aarch64-unix/winmac_metal.so target/metal-arm64/aarch64-windows/winmac_metal.dll
                     target/metal-arm64/arm64-unix/winmac_metal.dylib)
         else
-            echo "The ARM64 Metal bridge was not rebuilt. Re-run ARM64 setup from System." >&2
+            echo "The ARM64 Metal bridge was not rebuilt. Re-run ARM64 setup from Setup." >&2
         fi
     fi
     if [[ -s target/metal-arm64-fsr4/aarch64-windows/winmac_metal.dll && -d $fsr/src && -n $arm64_cc &&
@@ -155,7 +156,7 @@ if [[ -s target/metal-arm64/aarch64-windows/winmac_metal.dll && ! -L target/meta
             paths+=(target/metal-arm64-fsr4/aarch64-unix/winmac_metal.so target/metal-arm64-fsr4/aarch64-windows/winmac_metal.dll
                     target/metal-arm64-fsr4/arm64-unix/winmac_metal.dylib)
         else
-            echo "The ARM64 FSR 4 bridge was not rebuilt. Install FSR 4 again from System." >&2
+            echo "The ARM64 FSR 4 bridge was not rebuilt. Install FSR 4 again from Setup." >&2
         fi
     fi
 fi

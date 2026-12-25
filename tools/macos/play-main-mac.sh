@@ -439,6 +439,9 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Played on Apple family 10 (M5 Pro) only, and it acts there only (it needs FG_PROJECT). Lane lines close behind the car
   # can still break in daylight. 0 turns it off; swap changes over every 8 s, with a green dot while it is on.
   d WINMAC_METALFX_FG_SETTLE 1
+  # With HDR10 output that step takes the scene as it is before the HUD goes over it. Without this every generated frame
+  # moves the HUD with the scene, and the HUD flickers. Apple family 10 (M5), played on an M5 Pro only; 0 turns it off.
+  [ "${WINMAC_HDR:-0}" = 0 ] || d WINMAC_METALFX_FG_SCENE 1
   # A block of title memory is guarded and opened under the lock of its 4 MiB stripe instead of one guard lock held across
   # calls into Wine (guard-lock waits 43.4 -> 10.7 ms a frame, 20.6 -> 22.0 fps). It changes every path that protects
   # title memory: a stale texture, a freeze or a crash in a write would be this, 0 to rule out.
