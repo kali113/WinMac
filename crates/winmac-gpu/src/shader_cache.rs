@@ -994,12 +994,16 @@ pub(crate) fn host_shader_with(
         && winmac_shader::emit::water_fixes_for(&blake3::hash(container).to_hex()[..16]);
     // The fog classifier's fix, through the same mechanism, under its own key.
     let fog = fog_fix_on() && winmac_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
+    // The makeup blur's reads stop at their view's end (`winmac_shader::emit::with_view_ends`), likewise.
+    let bounded = makeup_fix_on() && winmac_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
     let translate = |c: &[u8]| {
         // The water's and the fog classifier's fixes wrap every translation of this program (below).
         let translate = |opts: winmac_shader::emit::Options| {
             winmac_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
             let made = winmac_shader::emit::with_postfx_strips(strips, || {
-                winmac_shader::emit::with_water_fixes(water || fog, || winmac_shader::emit::translate_with(c, opts))
+                winmac_shader::emit::with_water_fixes(water || fog, || {
+                    winmac_shader::emit::with_view_ends(bounded, || winmac_shader::emit::translate_with(c, opts))
+                })
             });
             winmac_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
@@ -1098,6 +1102,15 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = fogged.as_ref().unwrap_or(build);
+    // A program whose reads stop at their view's end: its own key over that one.
+    let ended = bounded.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "makeup fix in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"view ends 1");
+        *h.finalize().as_bytes()
+    });
+    let build = ended.as_ref().unwrap_or(build);
     match CACHE.get() {
         Some(cache) => cached(cache, build, container, translate),
         None => (translate(container), false),
@@ -1110,6 +1123,18 @@ fn water_fix_on() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("WINMAC_WATER_FIX").map_or(true, |v| v.trim() != "0");
         tracing::info!(on, "water fixes (WINMAC_WATER_FIX)");
+        on
+    })
+}
+
+/// The makeup blur's fix, off unless `WINMAC_MAKEUP_FIX=1` (read once).
+fn makeup_fix_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_MAKEUP_FIX").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("makeup fix (WINMAC_MAKEUP_FIX=1): the makeup blur reads nothing past its view");
+        }
         on
     })
 }

@@ -332,7 +332,9 @@ mod mesh_probe_tests;
 mod mesh_size;
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
+mod view_end;
 mod water;
+pub use view_end::{view_ends_for, with_view_ends};
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
 #[cfg(all(test, target_os = "macos"))]
 mod msc_tests;
