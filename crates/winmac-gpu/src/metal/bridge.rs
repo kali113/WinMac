@@ -400,6 +400,9 @@ pub(crate) const WARM_IR_ONLY: u64 = 1 << 33;
 /// (`WINMAC_WIRE_OVERLAY`, tools/metal/bridge/wire-overlay.h); not cached in binary archives.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const WIRE_OVERLAY: u64 = 1 << 34;
+/// Set in `Call::Pipeline`'s `kind`: converted with bounds checks where `WINMAC_METAL_BOUNDS` leaves them out
+/// (tools/metal/bridge/kept-bounds.h). A library built before refuses the kind.
+pub(crate) const KEEP_BOUNDS: u64 = 1 << 36;
 
 #[repr(C)]
 pub(crate) struct PipelineArgs {
