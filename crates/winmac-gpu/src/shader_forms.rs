@@ -188,6 +188,14 @@ impl Form {
         (made != *base).then_some(made)
     }
 
+    /// This form with `later`'s switches over it.
+    pub(crate) fn with(&self, later: &Form) -> Form {
+        let mut parts: Vec<_> = self.0.iter().copied().filter(|(at, _)| later.0.iter().all(|(l, _)| l != at)).collect();
+        parts.extend(&later.0);
+        parts.sort_unstable();
+        Form(parts)
+    }
+
     pub(crate) fn is_same(&self) -> bool {
         self.0.is_empty()
     }
@@ -444,6 +452,15 @@ mod tests {
             assert_eq!(Form(vec![(at, (s.get)(&base))]).over(&base), None, "{}", s.name);
         }
         assert_eq!(Form::default().over(&base), None);
+    }
+
+    #[test]
+    fn a_later_form_goes_over_an_earlier_one() {
+        let first = Form::parse("SHADER_CLEAN_PASSES=31 SHADER_OPT=0").unwrap();
+        let later = Form::parse("SHADER_CLEAN_PASSES=95 DXIL_FAST_MATH=0").unwrap();
+        assert_eq!(first.with(&later).to_string(), "SHADER_CLEAN_PASSES=95 SHADER_OPT=0 DXIL_FAST_MATH=0");
+        assert_eq!(first.with(&Form::default()), first);
+        assert_eq!(Form::default().with(&later), later);
     }
 
     fn sample() -> Table {

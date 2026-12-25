@@ -11,8 +11,9 @@ _banner_dir=$(dirname "$0")
 case "$exe" in /*) exe="Z:$(printf '%s' "$exe" | tr '/' '\\')" ;; esac
 # The BCPack tables file (WINMAC_BCPACK_TABLES, docs/tuning.md) the same way.
 case "${WINMAC_BCPACK_TABLES:-}" in /*) WINMAC_BCPACK_TABLES="Z:$(printf '%s' "$WINMAC_BCPACK_TABLES" | tr '/' '\\')"; export WINMAC_BCPACK_TABLES ;; esac
-# And the table of shader forms (WINMAC_SHADER_FORMS).
+# And the files of WINMAC_SHADER_FORMS and WINMAC_SHADER_TRIAL.
 case "${WINMAC_SHADER_FORMS:-}" in /*) WINMAC_SHADER_FORMS="Z:$(printf '%s' "$WINMAC_SHADER_FORMS" | tr '/' '\\')"; export WINMAC_SHADER_FORMS ;; esac
+case "${WINMAC_SHADER_TRIAL:-}" in /*) WINMAC_SHADER_TRIAL="Z:$(printf '%s' "$WINMAC_SHADER_TRIAL" | tr '/' '\\')"; export WINMAC_SHADER_TRIAL ;; esac
 d() { eval "[ -n \"\${$1+x}\" ]" || export "$1=$2"; }
 # CrossOver Wine's msync: events and waits through Mach semaphores in the process instead of a round trip to the
 # wineserver each. The title wakes its job threads thousands of times a frame: walking the city on a 16 GB M5 its
