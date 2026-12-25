@@ -866,11 +866,24 @@ pub fn ui_size(o: &Options) -> Option<(u32, u32)> {
     Some(hud_k(o).map_or(res, |k| ((res.0 as f64 * k).round() as u32, (res.1 as f64 * k).round() as u32)))
 }
 
+/// The patches of `o`'s output size; `fit_pools`: Series S's pools as that size needs them (`crate::pools`).
+pub(crate) fn sized(o: &Options, read: Read, fit_pools: bool) -> Option<Vec<Patch>> {
+    let Some(res) = o.res else {
+        return Some(Vec::new());
+    };
+    let ui = ui_size(o).unwrap_or(res);
+    let mut p = resolution(res, ui, pool_px(o), o.hosted, read)?;
+    if fit_pools {
+        crate::pools::fit(&mut p, o, ui);
+    }
+    Some(p)
+}
+
 pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
-    let mut p = Vec::new();
-    if let Some(res) = o.res {
-        let ui = ui_size(o).unwrap_or(res);
-        p.extend(resolution(res, ui, pool_px(o), o.hosted, read).ok_or_else(Vec::new)?);
+    let fit_pools = crate::pools::wanted(&|name| std::env::var(name).ok());
+    let mut p = sized(o, read, fit_pools).ok_or_else(Vec::new)?;
+    if fit_pools && let Some(line) = crate::pools::line(&p) {
+        eprintln!("{line}");
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
