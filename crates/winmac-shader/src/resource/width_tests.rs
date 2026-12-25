@@ -47,7 +47,7 @@ fn taken(words: &[u32], wave64: bool, stage: HwStage) -> [Waterfall; 2] {
     let p = ir::build(&code, wave64, 32).unwrap();
     let st = structure::structure(&p).unwrap();
     [false, true].map(|width| {
-        track_with(&p, &[table(0), table(1)], stage, Some(&st), MoreLoops { width }).unwrap().waterfall
+        track_with(&p, &[table(0), table(1)], stage, Some(&st), MoreLoops { width, ..MoreLoops::default() }).unwrap().waterfall
     })
 }
 
