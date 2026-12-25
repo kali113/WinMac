@@ -110,6 +110,14 @@ pub struct Candidates {
     pub more: Vec<Reg>,
     /// The loads inside the loop of the candidate's fields, by code offset.
     pub fields: Vec<(usize, Field)>,
+    /// Those behind a write of other lanes (as `Query::behind`).
+    pub behind: Vec<(usize, Field)>,
+    /// The first-lane reads and scalar loads of the triangle code, by code
+    /// offset. A walk of two node tests has its whole wave in one instance,
+    /// so the title reads that instance's data once for the wave; the lanes
+    /// of a query have candidates of different instances, and each reads its
+    /// own.
+    pub own: Vec<usize>,
 }
 
 /// The register the stepping instruction leaves the pass's kind in for the
@@ -155,7 +163,7 @@ fn saves_exec(inst: &Inst) -> Option<u8> {
 }
 
 /// `s_andn2 exec, s<y>, exec`: y.
-fn flips_exec(inst: &Inst) -> Option<u8> {
+pub(super) fn flips_exec(inst: &Inst) -> Option<u8> {
     let Fields::Sop { dst, src, .. } = &inst.fields else { return None };
     (matches!(inst.name(), "s_andn2_b32" | "s_andn2_b64")
         && scalar(dst.as_ref()) == Some(EXEC)
@@ -868,7 +876,7 @@ pub fn feed(p: &Program, site: &Site, all: &[Site]) -> Result<(Program, Query), 
         return Err(why);
     }
     let apart: BTreeSet<usize> = gone.union(&foreign).copied().collect();
-    let Some(loads) = node_reads(p, &flow, &apart, &left, true) else {
+    let Some(super::NodeReads { fields: loads, behind }) = node_reads(p, &flow, &apart, &left, true) else {
         #[cfg(test)]
         if std::env::var("SITES_DEBUG").is_ok() {
             eprintln!("  ^ in the walk at {:#x}", p.blocks[head].offset);
@@ -878,6 +886,8 @@ pub fn feed(p: &Program, site: &Site, all: &[Site]) -> Result<(Program, Query), 
     let block_of = |offset: usize| p.blocks.iter().position(|block| block.insts.iter().any(|i| i.machine.offset == offset));
     let (candidate, committed): (Vec<_>, Vec<_>) =
         loads.into_iter().partition(|(offset, _)| block_of(*offset).is_some_and(|b| region.contains(&b)));
+    let (behind_candidate, behind_committed): (Vec<_>, Vec<_>) =
+        behind.into_iter().partition(|(offset, _)| block_of(*offset).is_some_and(|b| region.contains(&b)));
     // What the query is traced with.
     // The latch. Its state is the triangle code's own where that writes it
     // and nothing lost writes it after (a walk that ends a lane at its
@@ -1180,6 +1190,12 @@ pub fn feed(p: &Program, site: &Site, all: &[Site]) -> Result<(Program, Query), 
     blocks[number[join]].exit = Exit::Jump(number[latch]);
     blocks[number[latch]].exit = Exit::Branch { taken: number[back], not_taken: x_block };
     blocks[x_block].exit = Exit::Jump(to(place)?);
+    let own = region
+        .iter()
+        .flat_map(|&b| &p.blocks[b].insts)
+        .filter(|i| i.name() == "v_readfirstlane_b32" || i.name().starts_with("s_load_dword"))
+        .map(|i| i.machine.offset)
+        .collect();
     let program = rebuilt(blocks, p.wave64, p.thread_counts);
     let query = Query {
         at: test_inst.machine.offset,
@@ -1193,6 +1209,7 @@ pub fn feed(p: &Program, site: &Site, all: &[Site]) -> Result<(Program, Query), 
         opaque,
         results: Vec::new(),
         fields: committed,
+        behind: behind_committed,
         view,
         view_also,
         root,
@@ -1212,6 +1229,8 @@ pub fn feed(p: &Program, site: &Site, all: &[Site]) -> Result<(Program, Query), 
             state_kept,
             more,
             fields: candidate,
+            behind: behind_candidate,
+            own,
         }),
         flags: None,
     };
@@ -1277,6 +1296,7 @@ mod tests {
             results: vec![],
             leaves: vec![],
             fields: vec![],
+            behind: vec![],
         };
         let s = shape(&p, &site).expect("direct next-node latch should be accepted");
         assert_eq!(s.state, (Reg::V(5), 1));
