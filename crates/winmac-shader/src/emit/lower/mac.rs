@@ -294,8 +294,8 @@ pub(crate) struct Mac {
     /// (`emit::Options::fast_minmax`, `WINMAC_FAST_MINMAX=1`).
     pub fast_minmax: bool,
     /// Lower `v_mul_legacy_f32`, `v_mad_legacy_f32`, and `v_mac_legacy_f32`
-    /// directly to plain `fmul`/`FMad` without the D3D9 `0 * Inf/NaN = 0`
-    /// exponent-bit guard (`emit::Options::fast_legacy_mul`, `WINMAC_FAST_LEGACY_MUL=1`).
+    /// to plain `fmul`/`FMad`, `0 * Inf/NaN = 0` kept by a compare
+    /// where a factor is an infinity the program makes itself (`emit::Options::fast_legacy_mul`, `WINMAC_FAST_LEGACY_MUL=1`).
     pub fast_legacy_mul: bool,
     /// Emit LLVM 3.7 fast-math flags (`UnsafeAlgebra | NoSignedZeros | AllowReciprocal`)
     /// on floating-point DXIL binary ops (`emit::Options::dxil_fast_math`, `WINMAC_DXIL_FAST_MATH=1`).

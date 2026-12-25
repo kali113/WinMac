@@ -435,6 +435,73 @@ impl Module {
         }
     }
 
+    /// Whether the f32 `v` (or the i32 of its bits) is an infinity the program makes itself: a quotient, inverse root
+    /// or logarithm of what may be zero, also with its sign changed, chosen, bounded on a side or times a constant.
+    /// What is read from memory or worked out further from such a value is taken for finite.
+    pub fn may_be_infinite(&self, v: V, seen: &mut HashMap<V, bool>) -> bool {
+        let V::Inst(i) = v else { return false };
+        if let Some(&known) = seen.get(&v) {
+            return known;
+        }
+        let inst = &self.insts[i as usize];
+        let float = matches!(self.types[inst.ty.0 as usize], TypeDef::Float);
+        let constant = |v: V| matches!(v, V::Const(_));
+        let r = match &inst.op {
+            Op::Cast(Cast::Bitcast, x) => self.may_be_infinite(*x, seen),
+            Op::Select(_, a, b) => self.may_be_infinite(*a, seen) || self.may_be_infinite(*b, seen),
+            Op::Bin(Bin::SDiv, _, by) if float => self.may_be_zero(*by),
+            Op::Bin(Bin::Mul, a, b) if float && (constant(*a) || constant(*b)) => {
+                self.may_be_infinite(*a, seen) || self.may_be_infinite(*b, seen)
+            }
+            // The sign bit cleared, set or turned.
+            Op::Bin(Bin::And | Bin::Or | Bin::Xor, a, b)
+                if self.int_value(*b).is_some_and(|k| matches!(k as u32, 0x7FFF_FFFF | 0x8000_0000)) =>
+            {
+                self.may_be_infinite(*a, seen)
+            }
+            Op::Call(_, args) if float => match (args.first().and_then(|&op| self.int_value(op)), &args[1..]) {
+                (Some(6), &[a]) => self.may_be_infinite(a, seen),
+                (Some(23 | 25), &[a]) => self.may_be_zero(a),
+                (Some(35 | 36), &[a, b]) => self.may_be_infinite(a, seen) || self.may_be_infinite(b, seen),
+                _ => false,
+            },
+            _ => false,
+        };
+        seen.insert(v, r);
+        r
+    }
+
+    /// Whether the f32 `v` may be zero as [`Module::may_be_infinite`] sees it: not a constant that is none, nor a
+    /// maximum with a positive one.
+    fn may_be_zero(&self, v: V) -> bool {
+        let bits = |v: V| match v {
+            V::Const(i) => match self.consts[i as usize].1 {
+                Const::Float(bits) => Some(bits),
+                Const::Int(x) => Some(x as u32),
+                _ => None,
+            },
+            _ => None,
+        };
+        let V::Inst(i) = v else {
+            return bits(v).is_none_or(|k| k & 0x7F80_0000 == 0);
+        };
+        match &self.insts[i as usize].op {
+            Op::Cast(Cast::Bitcast, x) => self.may_be_zero(*x),
+            Op::Call(_, args) if args.len() == 3 && self.int_value(args[0]) == Some(35) => {
+                let constant = |v: V| match v {
+                    V::Inst(i) => match self.insts[i as usize].op {
+                        Op::Cast(Cast::Bitcast, x) => bits(x),
+                        _ => None,
+                    },
+                    _ => bits(v),
+                };
+                let positive = |v: V| constant(v).is_some_and(|k| (0x0080_0000..0x7F80_0000).contains(&k));
+                !positive(args[1]) && !positive(args[2])
+            }
+            _ => true,
+        }
+    }
+
     #[cfg(test)]
     pub fn has_function(&self, name: &str) -> bool {
         self.func_ids.contains_key(name)

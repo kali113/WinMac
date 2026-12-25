@@ -76,6 +76,8 @@ pub(super) struct Known {
     pub from_int: Set<V>,
     /// Values that are no denormal ([`Mac::fast_flush`]; the module notes).
     pub flushed: Set<V>,
+    /// What [`super::super::bitcode::Module::may_be_infinite`] found.
+    pub infinite: std::collections::HashMap<V, bool>,
 }
 
 impl Lower<'_> {
@@ -218,6 +220,40 @@ impl Lower<'_> {
         self.s.m.select(c, nan, least, median)
     }
 
+    /// The half `h` the f32 `f` was rounded to nearest to, for a rounding toward zero: to nearest is close enough,
+    /// but not where that is infinity. Finite from 65520 on, one step back is 65504.
+    pub(super) fn finite_half(&mut self, f: V, h: V) -> V {
+        let c = self.cur;
+        let bits = self.as_int(f);
+        let (size, top) = (self.s.m.i32(0x7FFF_FFFF), self.s.m.i32(0x477F_F000));
+        let above = self.s.m.bin(c, Bin::And, bits, size);
+        let above = self.s.m.bin(c, Bin::Sub, above, top);
+        let to_infinity = self.s.m.i32(0x7F80_0000 - 0x477F_F000);
+        let big = self.s.m.cmp(c, pred::IULT, above, to_infinity);
+        let one = self.s.m.i32(1);
+        let largest = self.s.m.bin(c, Bin::Sub, h, one);
+        self.s.m.select(c, big, largest, h)
+    }
+
+    /// `r`, or `zero` where a factor is zero (`Mac::fast_legacy_mul`): only an infinite or NaN factor makes the
+    /// host's product with zero anything else, so each is tested only where the program makes the other one
+    /// itself ([`Module::may_be_infinite`]); with the switch off every factor is.
+    pub(super) fn legacy_zero(&mut self, a: V, b: V, zero: V, r: V) -> V {
+        let c = self.cur;
+        if a == b {
+            return r;
+        }
+        let none = self.s.m.f32(0);
+        let mut r = r;
+        for (factor, other) in [(b, a), (a, b)] {
+            if self.s.m.may_be_infinite(other, &mut self.known.infinite) {
+                let z = self.s.m.cmp(c, pred::OEQ, factor, none);
+                r = self.s.m.select(c, z, zero, r);
+            }
+        }
+        r
+    }
+
     /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
     /// would round to it (a tiny negative `a`), the result is `below_one`,
     /// the largest value under 1.0 in the operation's width. Hosts differ
@@ -225,9 +261,6 @@ impl Lower<'_> {
     /// `below_one` prevents drivers (observed on NVIDIA) from folding
     /// `r > k ? k : r` into `minNum` (`FMNMX`) and swallowing NaN.
     pub(super) fn fract(&mut self, a: V, threshold: f32, below_one: f32) -> V {
-        if self.x.mac.dxil_fast_math {
-            return self.unary(22, a);
-        }
         let c = self.cur;
         let r = self.unary(22, a);
         let limit = self.s.m.f32(threshold.to_bits());
