@@ -305,6 +305,8 @@ static id<MTLTexture> mtl4_fx4_prepare(
     return fx4_out;
 }
 
+#include "present-scale.h"
+
 static id mtl4_get_frame_interpolator(
     MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat motion_fmt,
     MTLPixelFormat ui_fmt, MTLPixelFormat output_fmt,
@@ -1213,19 +1215,7 @@ static BOOL present_mtl4_body_impl(
             drain_pending_residency();
             if (residency_dirty) { pace_residency(residency); if (keep_ms() || detach_on()) keep_resident(); residency_dirty = 0; }
             os_unfair_lock_unlock(&residency_lock);
-            id<MTL4ComputeCommandEncoder> sbc = [cb_i4 computeCommandEncoder];
-            if (mtl4_disp_fence_armed) [sbc waitForFence:mtl4_disp_fence beforeEncoderStages:MTLStageBlit];
-            [sbc copyFromTexture:disp_out_c toTexture:fx4_in];
-            [sbc updateFence:mtl4_disp_fence afterEncoderStages:MTLStageBlit];
-            [sbc endEncoding];
-            id<MTL4FXSpatialScaler> ss4 = (id<MTL4FXSpatialScaler>)fx4_scaler;
-            ss4.colorTexture = fx4_in;
-            ss4.outputTexture = fx4_out;
-            ss4.inputContentWidth = fx4_iw;
-            ss4.inputContentHeight = fx4_ih;
-            ss4.fence = mtl4_disp_fence;
-            [ss4 encodeToCommandBuffer:cb_i4];
-            ss4.colorTexture = nil; ss4.outputTexture = nil;
+            mtl4_fx4_encode(cb_i4, disp_out_c);
         }
 
         MTL4RenderPassDescriptor *ipass = [MTL4RenderPassDescriptor new];
@@ -1382,19 +1372,7 @@ static BOOL present_mtl4_body_impl(
         drain_pending_residency();
         if (residency_dirty) { pace_residency(residency); if (keep_ms() || detach_on()) keep_resident(); residency_dirty = 0; }
         os_unfair_lock_unlock(&residency_lock);
-        id<MTL4ComputeCommandEncoder> fbc = [cb_r4 computeCommandEncoder];
-        if (mtl4_disp_fence_armed) [fbc waitForFence:mtl4_disp_fence beforeEncoderStages:MTLStageBlit];
-        [fbc copyFromTexture:plane toTexture:fx4_in];
-        [fbc updateFence:mtl4_disp_fence afterEncoderStages:MTLStageBlit];
-        [fbc endEncoding];
-        id<MTL4FXSpatialScaler> ss4 = (id<MTL4FXSpatialScaler>)fx4_scaler;
-        ss4.colorTexture = fx4_in;
-        ss4.outputTexture = fx4_out;
-        ss4.inputContentWidth = fx4_iw;
-        ss4.inputContentHeight = fx4_ih;
-        ss4.fence = mtl4_disp_fence;
-        [ss4 encodeToCommandBuffer:cb_r4];
-        ss4.colorTexture = nil; ss4.outputTexture = nil;
+        mtl4_fx4_encode(cb_r4, plane);
     }
 
     MTL4RenderPassDescriptor *rpass = [MTL4RenderPassDescriptor new];
