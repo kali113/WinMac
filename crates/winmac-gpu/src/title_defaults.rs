@@ -37,7 +37,10 @@ pub fn built_in() -> Defaults {
                 .into(),
         ),
         no_depth_write: None,
-        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36".into()),
+        // The water's four kinds (`crate::texback`), and the phone camera's photo: the title draws it into a
+        // 960x536 R8G8B8A8_UNORM texture of a linear layout and encodes the gallery's JPEG from that memory on the
+        // CPU, which read zeros (black photos) while the texels stayed in the host texture.
+        texture_back: Some("256x256f41,256x256f16,64x64f16,128x128f36,960x536f28".into()),
         // The exposure program; its step is dword 233 of b6.
         exposure: Some(("00fae01469d3945d".into(), 0x3a4)),
     }
@@ -98,6 +101,9 @@ mod tests {
         assert!(hashes(&d.uav_size_level0) && hashes(&d.halves_whole_wave_lds));
         assert_eq!(d.no_depth_write, None);
         assert_eq!(d.halves_whole_wave_lds.unwrap().split(',').count(), 7);
-        assert!(crate::texback::parse(d.texture_back.as_deref()).is_ok());
+        let back = crate::texback::parse(d.texture_back.as_deref()).unwrap();
+        // What `1` stands for (the water's kinds), and the phone camera's photo.
+        assert!(crate::texback::parse(Some("1")).unwrap().iter().all(|kind| back.contains(kind)));
+        assert!(back.contains(&(960, 536, 28)));
     }
 }

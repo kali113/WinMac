@@ -54,6 +54,23 @@ The packaging script uses committed files from HEAD. It builds an ad-hoc signed 
 and writes the archive and SHA-256 checksum to `target/release-assets/`. GitHub Actions repeats the build after
 CI passes and publishes both assets with generated notes. The hosted build requires no game files or Apple credentials.
 
+### The ready-built engine
+
+WinMac.app installs the engine from the release of its own version (`tools/macos/install-engine.sh`). GitHub Actions
+cannot make it: part of WinMac is compiled with a tool of Apple's toolkit, which may not be on a public runner. So
+after the workflow has published the release, pack the engine on a Mac that `setup.sh` has set up at that tag, and add
+its files:
+
+```bash
+tools/macos/package-engine.sh --sources
+gh release upload v0.1.0 target/engine-assets/*
+```
+
+`--sources` adds Wine's source archive, which has to be offered with the binaries. The script leaves out every file of
+Apple's toolkit, strips debug data, and stops when a path of your home folder is left. Until the engine is uploaded, an
+app with a ready-built engine does not offer the release; apps built from source do. Try the package first with
+`tools/macos/install-engine.sh --archive <file>` in an empty copy of the release.
+
 ## Mirror on Radicle
 
 The repository is mirrored on Radicle as a backup of GitHub. When GitHub does not answer the launcher's update

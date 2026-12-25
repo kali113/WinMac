@@ -52,8 +52,15 @@ if [ "${WINMAC_WINE_ARM64:-0}" = 1 ] && [ "$WINE_IS_ARM64" = 0 ]; then
     echo "Unset WINE (and run tools/macos/setup-arm64.sh) or unset WINMAC_WINE_ARM64 to run with Rosetta 2." >&2
     exit 1
 fi
+# The ready-built engine (tools/macos/install-engine.sh) takes the place of what Cargo builds: nothing is compiled here
+# then, and no developer tools are needed. WINMAC_PREBUILT=0 builds from the sources although it is there.
+PREBUILT=0
+if [ "${WINMAC_PREBUILT:-1}" != 0 ] && [ -f "$ROOT/target/engine/engine.json" ]; then
+    PREBUILT=1
+    [ "${WINMAC_DIAGNOSTICS:-0}" != 1 ] || echo "winmac.sh: the ready-built engine has no diagnostics build; starting the normal one" >&2
+fi
 SDK_DIR="${WINMAC_ARM64EC_SDK:-$HOME/Library/Caches/winmac-macos-arm64/arm64ec-sdk}"
-if [ -z "${WINMAC_ARM64EC+x}" ] && [ "$WINE_IS_ARM64" = 1 ] \
+if [ $PREBUILT = 0 ] && [ -z "${WINMAC_ARM64EC+x}" ] && [ "$WINE_IS_ARM64" = 1 ] \
     && [ -f "$SDK_DIR/crt/lib/arm64ec/msvcrt.lib" ] \
     && [ -d "$(rustc --print sysroot 2>/dev/null)/lib/rustlib/arm64ec-pc-windows-msvc" ]; then
     WINMAC_ARM64EC=1
@@ -78,13 +85,13 @@ fi
 # The 64-thread argument clamp is compiled at build time with a native DXC on PATH
 # or with the DXC that D3DMetal ships: CrossOver's own compiler refuses it, and
 # without it the one-thread form runs instead. A WINMAC_HELPER_DXC already set wins.
-if [ -z "${WINMAC_HELPER_DXC:-}" ]; then
+if [ $PREBUILT = 0 ] && [ -z "${WINMAC_HELPER_DXC:-}" ]; then
     native_dxc=$(command -v dxc 2>/dev/null || true)
     if [ -n "$native_dxc" ] && [ -x "$native_dxc" ]; then
         export WINMAC_HELPER_DXC="$native_dxc"
     fi
 fi
-if [ -z "${WINMAC_HELPER_DXC:-}" ]; then
+if [ $PREBUILT = 0 ] && [ -z "${WINMAC_HELPER_DXC:-}" ]; then
     if [ -z "${DXC_LIB:-}" ]; then
         for cand in \
             "$(dirname "$WINE")/../lib/external/D3DMetal.framework/Versions/A/Resources/libdxcompiler.dylib" \
@@ -131,7 +138,7 @@ else
     # A Wine from before 20 Dec 2026 lacks coreaudio-z-timer-and-level.patch: after a busy moment its sound stutters until
     # the title is closed. The app says so too (Launch.swift, arm64WineOutdated).
     if [ -f "$arm64_unix/winecoreaudio.so" ] && ! grep -a -q 'WINMAC_AUDIO_LEVEL' "$arm64_unix/winecoreaudio.so"; then
-        echo "winmac.sh: this native ARM64 Wine is out of date, and its sound can start to stutter while you play. To update it, run tools/macos/setup-arm64.sh (in WinMac.app: System, Native ARM64 Wine, Update)." >&2
+        echo "winmac.sh: this native ARM64 Wine is out of date, and its sound can start to stutter while you play. To update it, run tools/macos/setup-arm64.sh (in WinMac.app: Setup, Native ARM64 Wine, Update)." >&2
     fi
     if [ -f "$arm64_unix/ntdll.so" ] && ! grep -a -q 'winmac-legacy-x18' "$arm64_unix/ntdll.so" &&
         nm -u "$arm64_unix/ntdll.so" 2> /dev/null | grep -q '_os_set_custom_x18_abi_enabled'; then
@@ -156,8 +163,14 @@ else
     fi
 fi
 # Ask Cargo where it builds executables, including any configured target directory.
-metadata=$(cargo metadata --format-version 1 --no-deps)
-target_dir=$(printf '%s\n' "$metadata" | /usr/bin/plutil -extract target_directory raw -o - -)
+if [ $PREBUILT = 1 ]; then
+    target_dir="$ROOT/target/engine"
+    _WINMAC_WIN_BUILT=1
+    _WINMAC_NATIVE_BUILT=1
+else
+    metadata=$(cargo metadata --format-version 1 --no-deps)
+    target_dir=$(printf '%s\n' "$metadata" | /usr/bin/plutil -extract target_directory raw -o - -)
+fi
 
 mem_bytes=$(sysctl -n hw.memsize 2>/dev/null || echo 17179869184)
 mem_gb=$((mem_bytes / 1073741824))
