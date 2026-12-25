@@ -3340,6 +3340,12 @@ fn texture_entry_of(
         slices = (slices / 6).max(1) * 6;
     }
     let requested = if dxgi == 0 { format::mtl::INVALID } else { format::pixel(crate::resource::pc_format(dxgi)) };
+    // mac (`WINMAC_METAL_SMALL_ATOMICS`): a texture kept as R32Uint is read as the title's numbers or not at all.
+    if let Some(small) = t.small_format()
+        && requested != format::mtl::INVALID
+    {
+        crate::metal::wide_small::view_format(small, requested)?;
+    }
     let format = if t.format == format::mtl::DEPTH32_FLOAT_STENCIL8 && requested == format::mtl::X32_STENCIL8 {
         format::mtl::X32_STENCIL8
     } else if dxgi == 0 {
@@ -5775,6 +5781,102 @@ mod tests {
         assert!(finished, "the GPU did not finish");
         assert_eq!(errors, 0, "a typed view read in another kind faulted the GPU");
         assert!(done.iter().all(|&w| w == 1), "the shader ran to its end: {done:?}");
+    }
+
+    #[cfg(winmac_dxc_metal)]
+    const ATOMIC: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-atomic.dxil"));
+
+    /// `WINMAC_METAL_SMALL_ATOMICS=1`: every mark a program makes on an
+    /// R8_UINT and an R16_UINT texture arrives, through the views a heap slot
+    /// gets, and the textures made before and after it keep what they held.
+    /// (Not run without the switch: on some GPUs such marks are written past
+    /// the texture's end.)
+    #[cfg(winmac_dxc_metal)]
+    #[test]
+    fn atomic_marks_on_small_textures_all_arrive() {
+        use crate::metal::{format::mtl, texture::kind, wide_small};
+        use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+        let name = "atomic_marks_on_small_textures_all_arrive";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        let layout = RootLayout {
+            params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::All }],
+            samplers: Vec::new(),
+            flags: RootLayout::flags_for(true),
+        };
+        let container = with_root_signature(ATOMIC, &layout.serialize()).expect("container");
+        let pipeline = match m.compute_pipeline(&container) {
+            Ok(p) => p,
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        };
+        const W: u32 = 320;
+        const H: u32 = 184;
+        const PITCH: u64 = 1024;
+        const HELD: u32 = 85;
+        // SAFETY: a fresh allocation of ours.
+        let heap = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+        let heap_wrap = m.wrap(heap as *const u8, 1 << 16).expect("wrap the heap");
+        let image = PITCH * u64::from(H);
+        let out = m.new_buffer((3 * image).next_multiple_of(1 << 16) as usize).expect("buffer");
+        for (format, bits, metal) in [(62u32, 8u32, mtl::R8_UINT), (57, 16, mtl::R16_UINT)] {
+            wide_small::FORCED.set(Some(true));
+            // The middle one of three is marked.
+            let made = [(); 3].map(|_| crate::resource::test_texture_for(W.into(), H, format, 0, 1 | 4));
+            let textures = made.map(|t| crate::metal::texture::texture(t).expect("a texture"));
+            for t in &textures {
+                assert_eq!((t.format, t.small_format()), (mtl::R32_UINT, Some(metal)), "{name}: {format}");
+                assert_ne!(t.usage & 0x20, 0, "{name}: {format}: the usage texture atomics need");
+            }
+            // An array view of its one slice, for unordered access.
+            let slot = texture_entry(made[1], Some(&[format, 5, 0, 0, 1, 0, 0, 0, 0, 0]), true, &mut SlotMeta::default());
+            // SAFETY: the heap's second entry; the GPU is idle.
+            unsafe { (heap as *mut Entry).add(1).write(slot.expect("a view")) };
+            // The same numbers read as R8_UNORM or R16_FLOAT: no such view, not one Metal stops at.
+            let other = if format == 62 { 61 } else { 54 };
+            let read = [other, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0];
+            assert!(texture_entry(made[1], Some(&read), false, &mut SlotMeta::default()).is_none(), "{name}: {format}");
+
+            let mut s = crate::metal::Stream::default();
+            for (t, held) in textures.iter().zip([HELD, 0, HELD]) {
+                let v = t.view((metal, kind::TWO, 0, 1, 0, 1, 0)).expect("a view");
+                s.clear_uav(2, v.handle, 0, u64::from(W) | (u64::from(H) << 32), 1, [held, 0, 0, 0]);
+            }
+            s.barrier();
+            let arguments: Vec<u8> = [1u32, bits, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            s.dispatch(pipeline.handle, pipeline.threads, (heap_wrap.handle, 0), &arguments, [W * bits / 8, H / 8, 1]);
+            s.barrier();
+            for (i, t) in textures.iter().enumerate() {
+                assert!(t.record_small_sync(true, 0, 0, &mut s), "{name}: {format}: the way out");
+                s.barrier();
+                s.download(t.small_twin().expect("a twin").handle, 0, 0, [0; 3], [W, H, 1], out.handle, i as u64 * image, PITCH, image);
+            }
+            let serial = m.submit(&mut s).expect("submit");
+            assert!(m.wait(serial, std::time::Duration::from_secs(10)) >= serial, "{name}: the GPU did not finish");
+            assert_eq!(m.errors(), 0, "{name}: {format}: a GPU error");
+            let bytes = bits as usize / 8;
+            let texel = |i: usize, x: usize, y: usize| {
+                let at = out.cpu + i * image as usize + y * PITCH as usize + x * bytes;
+                // SAFETY: inside the buffer; the GPU is done.
+                unsafe { if bytes == 1 { u32::from(*(at as *const u8)) } else { u32::from(*(at as *const u16)) } }
+            };
+            let all = (1u32 << bits) - 1;
+            for (i, want) in [HELD, all, HELD].into_iter().enumerate() {
+                let wrong = (0..(W * H) as usize).filter(|k| texel(i, k % W as usize, k / W as usize) != want).count();
+                assert_eq!(wrong, 0, "{name}: format {format}, texture {i}: texels that do not hold {want}, of {}", W * H);
+            }
+        }
+        wide_small::FORCED.set(None);
+        for h in [out.handle, heap_wrap.handle, pipeline.handle] {
+            m.release(h);
+        }
+        // SAFETY: ours, no longer used.
+        unsafe { VirtualFree(heap as *mut _, 0, MEM_RELEASE) };
     }
 
     #[test]

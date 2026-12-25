@@ -3291,14 +3291,13 @@ static RESOURCE_FUNCTIONS: Table<32> = {
 /// `format`, console layout `layout` (1 linear), one mip.
 #[cfg(all(test, windows))]
 pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) -> This {
-    let heap = HeapProperties {
-        kind: 1,
-        cpu_pages: 0,
-        pool: 0,
-        creation_nodes: 0,
-        visible_nodes: 0,
-    };
-    let desc = ResourceDesc {
+    test_texture_for(width, height, format, layout, 0)
+}
+
+/// What [`test_texture_for`] makes a texture of.
+#[cfg(test)]
+pub(crate) fn test_texture_desc(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> ResourceDesc {
+    ResourceDesc {
         dimension: 3,
         alignment: 0,
         width,
@@ -3309,8 +3308,21 @@ pub(crate) fn test_texture(width: u64, height: u32, format: u32, layout: u32) ->
         sample_count: 1,
         sample_quality: 0,
         layout,
-        flags: 0,
+        flags,
+    }
+}
+
+/// [`test_texture`] with the `D3D12_RESOURCE_FLAGS` `flags`.
+#[cfg(all(test, windows))]
+pub(crate) fn test_texture_for(width: u64, height: u32, format: u32, layout: u32, flags: u32) -> This {
+    let heap = HeapProperties {
+        kind: 1,
+        cpu_pages: 0,
+        pool: 0,
+        creation_nodes: 0,
+        visible_nodes: 0,
     };
+    let desc = test_texture_desc(width, height, format, layout, flags);
     let mut out = std::ptr::null();
     let hr = create_committed(
         std::ptr::null(),
