@@ -139,6 +139,9 @@ mod flicker;
 #[cfg(any(windows, test))]
 mod placed_read;
 pub mod frame;
+// mac: `WINMAC_HAIR_ROWS=1`, off by default.
+#[cfg(windows)]
+mod hair_rows;
 mod hold;
 #[cfg(windows)]
 mod host;

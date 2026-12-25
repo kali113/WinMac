@@ -2839,6 +2839,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         if let Some(group) = AFTER_GROUP.with(|g| g.take()) {
             after_group_census(p, group);
         }
+        r.note_hair_rows(p);
         r.flush_pending_clears("dispatch_with");
         r.end_pass();
         r.thread_counts = threads;
@@ -4003,6 +4004,7 @@ impl Recording {
             let Some(p) = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| p.compute) else {
                 return true;
             };
+            self.note_hair_rows(p);
             self.flush_pending_clears("indirect");
             self.end_pass();
             // Group counts come from the records: user data reads 0, every lane.
@@ -4276,6 +4278,37 @@ fn footprint_span(f: &crate::resource::PlacedFootprint, at: [u32; 3], size: [u32
 }
 
 impl Recording {
+    /// mac (`WINMAC_HAIR_ROWS=1`): if `p` is a resolve of the hair, the textures of colour rows in its first table
+    /// (`crate::hair_rows`).
+    fn note_hair_rows(&self, p: &crate::pipeline::metal::MetalPipeline) {
+        use crate::descriptor::View;
+        if !crate::hair_rows::on() {
+            return;
+        }
+        let Some((shader, _)) = p.stages.first() else { return };
+        crate::hair_rows::note(&shader.hash, || {
+            let Some(&Root::Table(table)) = self.roots[1].first() else { return [None; 2] };
+            crate::hair_rows::VIEWS_AT.map(|at| {
+                let view = crate::descriptor::view(table + at)?;
+                let placed = crate::descriptor::host::placed_texture(&view);
+                match placed.as_ref().unwrap_or(&view) {
+                    &View::Shader(resource, _) if resource != 0 => Some(resource),
+                    _ => None,
+                }
+            })
+        });
+    }
+
+    /// The `bytes` of title memory at `va` as they are now, in memory of the segment being recorded: its buffer and the
+    /// offset there. `None` if some of them cannot be read or there is no room.
+    fn rows_now(&mut self, va: u64, bytes: u64) -> Option<(Handle, u64)> {
+        let len = usize::try_from(bytes).ok()?;
+        let (buffer, offset, to) = self.current.rect_room(len)?;
+        // SAFETY: `rect_room` gives `len` bytes of an arena of this segment that nothing else has.
+        let to = unsafe { std::slice::from_raw_parts_mut(to, len) };
+        crate::host::read_into(va as *const u8, to).then_some((buffer, offset))
+    }
+
     /// Brings copy source `t` up to date with what the title wrote into its
     /// memory, as before a draw reads it (bypassing the once-per-frame check
     /// so reused staging textures updated mid-frame are never copied stale).
@@ -4460,6 +4493,21 @@ impl Recording {
                 // Texels of another size than memory's (a B4G4R4A4 target made RGBA8) cannot be moved as they are.
                 if !plain(&to) || !format::holds_title_texels(to.format, f.format) {
                     return false;
+                }
+                // mac (`WINMAC_HAIR_ROWS=1`): the hair's colour rows, as they are now and not when the GPU runs the copy.
+                if crate::hair_rows::read_at_recording(dst.resource as usize) {
+                    let rows = self.rows_now(base as u64 + offset, bytes);
+                    crate::hair_rows::recorded(rows.is_some(), bytes);
+                    if let Some((buffer, at_byte)) = rows {
+                        self.end_pass();
+                        let s = &mut self.current.stream;
+                        emit_blit_before(s);
+                        s.upload(buffer, at_byte, pitch, image, to.handle, level, slice, at, size);
+                        emit_blit_after(s);
+                        to.gpu_wrote();
+                        self.current.keep.push(to);
+                        return true;
+                    }
                 }
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
@@ -5691,5 +5739,72 @@ mod tests {
                 h.join().unwrap();
             }
         });
+    }
+
+    /// The title fills a texture from a buffer and writes the buffer again for its next frame before the GPU runs the
+    /// copy. A texture that holds the hair's colour rows (`WINMAC_HAIR_ROWS`) gets the rows of its own frame; any other
+    /// gets the next frame's, as every texture does without the switch: the fault it is for.
+    #[test]
+    fn hair_rows_are_those_of_the_frame_that_copied_them() {
+        let name = "hair_rows_are_those_of_the_frame_that_copied_them";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        const RGBA8_UNORM: u32 = 28;
+        const SIDE: usize = 64;
+        const PITCH: usize = 256;
+        let (this_frame, next_frame) = (0x11u8, 0x22u8);
+        // Once with the source wrapped, as title memory is, and read in place; once not, and read at submission.
+        for wrapped in [true, false] {
+            let [hair, other] = [(); 2].map(|_| test_texture(SIDE as u64, SIDE as u32, RGBA8_UNORM, 1));
+            let [source, back] = [(); 2].map(|_| test_buffer(1 << 16));
+            let bytes_of = |buffer| buffer_bytes(buffer).expect("buffer memory");
+            let wraps: &[This] = if wrapped { &[source, back] } else { &[back] };
+            for &buffer in wraps {
+                let (at, len) = bytes_of(buffer);
+                crate::metal::memory::wrap(at as usize, len as usize);
+            }
+            // SAFETY: the source's 64 KiB, which nothing reads while they are written.
+            let rows = unsafe { std::slice::from_raw_parts_mut(bytes_of(source).0, 1 << 16) };
+            rows.fill(this_frame);
+            crate::hair_rows::name_in_test(hair as usize);
+            let footprint = |offset| PlacedFootprint {
+                offset,
+                format: RGBA8_UNORM,
+                width: SIDE as u32,
+                height: SIDE as u32,
+                depth: 1,
+                row_pitch: PITCH as u32,
+            };
+            let mut r = Recording::default();
+            for (k, texture) in [hair, other].into_iter().enumerate() {
+                // Eight rows of the source, to rows 4 to 11 of the texture; then the whole texture, read back.
+                let from = CopyLocation::placed(source, footprint(512));
+                assert!(r.copy_region(&CopyLocation::whole(texture), [0, 4, 0], &from, Some([0, 0, 0, SIDE as u32, 8, 1])));
+                let to = CopyLocation::placed(back, footprint((k * SIDE * PITCH) as u64));
+                assert!(r.copy_region(&to, [0; 3], &CopyLocation::whole(texture), None));
+            }
+            r.close();
+            crate::hair_rows::forget_in_test(hair as usize);
+            rows.fill(next_frame);
+            for segment in &r.done {
+                segment.expand_rects();
+                let serial = m.submit_words(segment.stream.words()).expect("the stream decodes");
+                assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "{name}: the GPU did not finish");
+            }
+            assert_eq!(m.errors(), 0, "{name}: a GPU error");
+            // SAFETY: as above, of the other buffer; the GPU is done.
+            let got = unsafe { std::slice::from_raw_parts(bytes_of(back).0.cast_const(), 2 * SIDE * PITCH) };
+            for (k, want) in [("the hair's", this_frame), ("another", next_frame)].into_iter().enumerate() {
+                let rows: Vec<u8> = (4..12).map(|y| got[(k * SIDE + y) * PITCH]).collect();
+                assert_eq!(rows, [want.1; 8], "wrapped {wrapped}: {} texture's rows", want.0);
+                let whole = got[k * SIDE * PITCH..][4 * PITCH..12 * PITCH].iter().all(|&b| b == want.1);
+                assert!(whole, "wrapped {wrapped}: {} texture's texels", want.0);
+            }
+            for &buffer in wraps {
+                crate::metal::memory::unwrap(bytes_of(buffer).0 as usize, 0);
+            }
+        }
     }
 }
