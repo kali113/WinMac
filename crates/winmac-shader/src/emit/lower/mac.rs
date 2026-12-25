@@ -172,6 +172,9 @@ pub(crate) struct Mac {
     pub uav_level0: bool,
     /// `emit::Options::min_gather_samples`.
     pub min_gather: bool,
+    /// Level-0 samples of the 2D array dimension read a cube array ([`super::cube_array`],
+    /// `emit::Options::cube_arrays`).
+    pub cube_arrays: bool,
     /// Typed accesses add the view's gap to their element index
     /// (`emit::Options::typed_gap`).
     pub typed_gap: bool,
