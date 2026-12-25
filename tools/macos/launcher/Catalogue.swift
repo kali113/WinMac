@@ -150,6 +150,20 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// The options whose name, words or switch name hold every word of a search, with the page or tab they live on.
+    static func search(_ text: String, in catalogue: Catalogue) -> [(place: String, options: [Option])] {
+        let words = text.split(separator: " ")
+        guard !words.isEmpty else { return [] }
+        return (allCases.map { ($0.rawValue, $0.options) } + [("Controls", inputOptions)]).compactMap { place, options in
+            let found = options.filter { option in
+                let choices = option.choices.map(\.1).joined(separator: " ")
+                let all = "\(option.id) \(option.name) \(choices) \(option.hint) \(catalogue[option.id]?.summary ?? "")"
+                return words.allSatisfy { all.localizedCaseInsensitiveContains($0) }
+            }
+            return found.isEmpty ? nil : (place, found)
+        }
+    }
+
     static func holding(_ key: String) -> SettingsTab? { allCases.first { $0.options.contains { $0.id == key } } }
 }
 

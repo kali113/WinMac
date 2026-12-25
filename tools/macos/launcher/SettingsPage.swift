@@ -6,6 +6,7 @@ struct SettingsPage: View {
     /// The option to show, set when All switches sends the player here.
     @Binding var selection: String?
     @State private var tab = SettingsTab.picture
+    @State private var search = ""
     @AppStorage("settingsInspector") private var inspector = true
 
     private var shown: [Option] {
@@ -19,7 +20,13 @@ struct SettingsPage: View {
 
     var body: some View {
         SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
-            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
+            let list = search.isEmpty ? shown : found.flatMap(\.options)
+            Explanation(s: s, option: list.first { $0.id == selection } ?? list.first)
+        }
+        .searchable(text: $search, prompt: "Find a setting")
+        .onChange(of: search) {
+            if search.isEmpty { if let selection, let holding = SettingsTab.holding(selection) { tab = holding } }
+            else if let first = found.first?.options.first { selection = first.id }
         }
         .toolbar {
             ToolbarItem {
@@ -34,7 +41,31 @@ struct SettingsPage: View {
         .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
     }
 
-    private var page: some View {
+    private var found: [(place: String, options: [Option])] { SettingsTab.search(search, in: .app) }
+
+    @ViewBuilder private var page: some View {
+        if search.isEmpty { chosenTab } else { results }
+    }
+
+    /// What the search finds, on all tabs and on Controls, ready to change.
+    private var results: some View {
+        let found = found
+        return PageBody {
+            if found.isEmpty {
+                ContentUnavailableView {
+                    Label("No setting found", systemImage: "magnifyingglass")
+                } description: { Text("Try another word. All switches holds the rarer ones.") } actions: {
+                    Button("Open All switches") { open(.switches) }
+                }
+            }
+            ForEach(found, id: \.place) { place, options in
+                Heading(place)
+                card(options)
+            }
+        }
+    }
+
+    private var chosenTab: some View {
         PageBody {
             if tab == .picture { FramePath(settings: s.settings) }
             // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
@@ -42,14 +73,18 @@ struct SettingsPage: View {
                 sections.pickerStyle(.segmented).labelsHidden().fixedSize()
                 sections.pickerStyle(.menu).fixedSize()
             }
-            VStack(spacing: 0) {
-                ForEach(shown) { option in
-                    if option.id != shown.first?.id { Divider().padding(.leading, 16) }
-                    OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
-                }
-            }.card().clipShape(RoundedRectangle(cornerRadius: 12))
+            card(shown)
             extras
         }
+    }
+
+    private func card(_ options: [Option]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(options) { option in
+                if option.id != options.first?.id { Divider().padding(.leading, 16) }
+                OptionRow(s: s, option: option, selected: selection == option.id) { selection = option.id; inspector = true }
+            }
+        }.card().clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private var sections: some View {
