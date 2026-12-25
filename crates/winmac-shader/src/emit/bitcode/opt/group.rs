@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use super::super::{Module, Op, Term, TypeDef, V, for_each_operand, successors};
 use super::Effect;
-use super::check::{Event, constant, fit, hash, name_word, pure, small};
+use super::check::{Event, constant, fit, global, hash, name_word, pure, small};
 
 /// Lanes of a host wave.
 const WAVE: usize = 32;
@@ -118,7 +118,7 @@ impl<'a> Group<'a> {
         match v {
             V::Inst(i) => self.vals[t][i as usize].ok_or_else(|| format!("%{i} read before it ran")),
             V::Const(c) => Ok(constant(self.m, c, self.seed)),
-            V::Global(g) => Ok(hash(self.seed, &[1, u64::from(g)])),
+            V::Global(g) => Ok(global(self.m, g, self.seed)),
             V::Func(f) => Ok(hash(self.seed, &[2, u64::from(f)])),
         }
     }
@@ -236,7 +236,8 @@ impl<'a> Group<'a> {
             Op::Extract(V::Inst(j), n) if self.called(*j) == Some("dx.op.waveActiveBallot") => {
                 out.extend(args.iter().map(|a| if *n == 0 { a[0] & 0xFFFF_FFFF } else { 0 }));
             }
-            Op::Extract(..) => out.extend(args.iter().map(|a| fit(m, ty, small(seed, pure(m, seed, inst, a))))),
+            // (`pure` makes a field small; done twice, its lower 32 bits alone would always come out 0.)
+            Op::Extract(..) => out.extend(args.iter().map(|a| pure(m, seed, inst, a))),
             Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Cast(..) | Op::Gep(..) => {
                 out.extend(args.iter().map(|a| pure(m, seed, inst, a)));
             }
@@ -306,7 +307,9 @@ impl<'a> Group<'a> {
                                 "unaryBits.i32" if a[0] == 32 => u64::from(if bits == 0 { u32::MAX } else { bits.trailing_zeros() }),
                                 _ => {
                                     let mut w = vec![10, name_word(name)];
-                                    w.extend(a);
+                                    // The same view, whether or not the index is said to differ between lanes.
+                                    let n = if short == "createHandleFromHeap" { 3 } else { a.len() };
+                                    w.extend(&a[..n]);
                                     let x = hash(seed, &w);
                                     if e == Effect::Reads { small(seed, x) } else { x }
                                 }
