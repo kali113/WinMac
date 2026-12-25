@@ -872,6 +872,9 @@ pub fn run(
     // `WINMAC_CULL_AREA_FIX=1`: the far corners of the title's full-detail area in double precision.
     // SAFETY: mapped title image, no title thread runs yet.
     unsafe { crate::cull_area::install(image.base(), image.info().size_of_image as usize) };
+    // `WINMAC_FAR_SHADOW_CULL=<n>`: fewer small things in the sun's two farthest shadow maps.
+    // SAFETY: mapped title image, no title thread runs yet.
+    unsafe { crate::far_shadows::install(image.base(), image.info().size_of_image as usize) };
     crate::hooks::install_instance_list_guard(
         image.base(),
         image.info().size_of_image as usize,
