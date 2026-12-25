@@ -37,6 +37,8 @@ bridge_arch="${WINMAC_BRIDGE_ARCH:-x86_64}"
 case "$bridge_arch" in
     arm64|aarch64)
         clang_arch="arm64"
+        # Its only bridge, so it has the speaker (closed without WINMAC_DUALSENSE_SPEAKER=1).
+        usb_flags="$usb_flags -DWM_USB_SPEAKER"
         unix_dir="aarch64-unix"
         win_dir="aarch64-windows"
         ;;
