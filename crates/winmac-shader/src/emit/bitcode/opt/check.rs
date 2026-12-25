@@ -146,10 +146,11 @@ fn groups(m: &Module, size: [u32; 3]) -> Vec<Did> {
 
 /// One effect of a run: what (a function's name, or the instruction's
 /// kind) and its operands' values; or how the run ended.
-pub(super) type Event = (String, Vec<u64>);
+pub(crate) type Event = (String, Vec<u64>);
 
 /// Notes what `m` does, of thread groups of `size` (a compute program), and runs [`MEET`] over it if `passes` has it.
 pub(crate) fn before(m: &mut Module, passes: u32, size: Option<[u32; 3]>) -> Before {
+    note(m, size);
     let (shape, bytes, ssa) = (m.written_shape(), if armed() { m.write().len() } else { 0 }, ssa(m).err());
     let meets = passes & MEET != 0 && !m.meetings.is_empty();
     // (The smaller groups: one of 1024 threads takes seconds.)
@@ -224,6 +225,25 @@ pub(crate) fn take(dxil: &[u8]) -> Option<Report> {
         dxil.get(at..at + r.bitcode.0)
             .is_some_and(|b| fnv(b) == r.bitcode.1)
     })
+}
+
+thread_local! {
+    static RAN: RefCell<Vec<Vec<Event>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Where this thread checks ([`arm`]), runs one whole group of the compute program `m` (at most 256 threads)
+/// for [`ran`].
+fn note(m: &Module, size: Option<[u32; 3]>) {
+    if let Some(size) = size.filter(|s| armed() && s.iter().product::<u32>() <= 256) {
+        let did = Group::run(m, 3 | SMALL, size, false);
+        assert!(did.fault.is_none(), "{:?}", did.fault);
+        RAN.with(|r| *r.borrow_mut() = did.threads);
+    }
+}
+
+/// What each thread of one group of the last compute program written on this thread did, before the passes.
+pub(crate) fn ran() -> Vec<Vec<Event>> {
+    RAN.with(|r| std::mem::take(&mut *r.borrow_mut()))
 }
 
 /// Whether `m` is in SSA form over the blocks reached from its entry.
