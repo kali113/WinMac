@@ -546,6 +546,7 @@ In the DualSense dialog, choosing **Controller speaker → On** enables **USB au
 When FSR 4 is selected, its bridge also supports the wired speaker. If that bridge
 is missing or outdated, the trial bridge keeps speaker support with MetalFX temporal.
 The F10 speaker switch can mute or resume sound without changing the upscaler.
+With Native ARM64 Wine there is one bridge, which holds the speaker path as well.
 This leaves the hardware volume permission and any explicit trace or mute settings alone.
 From the shell set
 `BRIDGE_DIR=metal-speaker-trial`, `WINMAC_DUALSENSE_SPEAKER=1` and the existing
