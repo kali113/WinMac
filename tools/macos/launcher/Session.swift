@@ -7,7 +7,7 @@ let logs = root.appendingPathComponent("bench-logs")
 let shaderAdvice = """
 WinMac translates shaders from the game’s shader pack before play, pre-warming Metal IR and standalone compute pipelines. The first scan can take a few minutes; later starts skip it when the pack and settings match.
 
-To avoid in-game pipeline stutters altogether, use Graphics → Prepare all pipelines (or select All pipelines before launch) to prebuild the full Metal pipeline archive outside the game.
+To avoid in-game pipeline stutters altogether, use Settings → Speed and memory → Prepare all (or select All pipelines before launch) to prebuild the full Metal pipeline archive outside the game.
 """
 
 @MainActor
@@ -93,7 +93,60 @@ final class Session: ObservableObject {
     var arm64CrossArch: Bool { Settings.arm64CrossArchInstalled(root: root) }
     var arm64Outdated: Bool { Settings.arm64WineOutdated(root: root) }
 
-    var needsSetup: Bool { settings.wineArm64 ? !arm64Installed : checks.contains { !$0.1 } }
+    /// The engine under Rosetta, whichever Wine the settings name.
+    var engineReady: Bool { !engineOutdated && !checks.contains { !$0.1 } }
+    var needsSetup: Bool { settings.wineArm64 ? !arm64Installed : !engineReady }
+
+    /// The ready-built engine, or nil for one built from source.
+    var engine: EngineInfo? { EngineInfo.installed(root: root) }
+    /// A ready-built engine belongs to one version of WinMac: an update of the app brings its own.
+    var engineOutdated: Bool {
+        guard let engine, let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String else { return false }
+        return engine.version != version
+    }
+    @Published var installingEngine = false
+    @Published var benchmarking = false
+    @Published var engineFailure: String?
+
+    /// Plays a scene with the settings of the app (tools/macos/benchmark.py), which closes the game itself.
+    func startBenchmark(scene: URL, name: String) {
+        guard !running else { return }
+        if let issue = settings.problem(root: root) { error = issue; return }
+        if needsSetup { error = "Missing components. See Setup for what is left to do."; return }
+        // Apple's Python comes with the command line tools; without them this path only offers to install them.
+        let tools = Process()
+        tools.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        tools.arguments = ["-p"]
+        tools.standardOutput = FileHandle.nullDevice
+        tools.standardError = FileHandle.nullDevice
+        guard (try? tools.run()) != nil else { return }
+        tools.waitUntilExit()
+        guard tools.terminationStatus == 0 else {
+            error = "Benchmarks need Apple’s command line tools, for the Python in them. Run xcode-select --install in Terminal, then try again."
+            return
+        }
+        benchmarking = true
+        benchmarkStopped = false
+        run(settings.benchmarkProcess(root: root, scene: scene, name: name), setup: false)
+        if !running { benchmarking = false }
+    }
+
+    /// The runner closes the game when it is asked to stop, as at the end of a scene.
+    func stopBenchmark() {
+        guard benchmarking else { return }
+        benchmarkStopped = true
+        task?.interrupt()
+    }
+    private(set) var benchmarkStopped = false
+
+    /// Installs the ready-built engine (tools/macos/install-engine.sh). Its log is kept in bench-logs like setup's.
+    func installEngine(dmg: URL?, replace: Bool) {
+        guard !running else { return }
+        engineFailure = nil
+        installingEngine = true
+        run(Settings.engineProcess(root: root, dmg: dmg, replace: replace), setup: true)
+        if !running { installingEngine = false }
+    }
 
     func choose(_ kind: String) {
         let panel = NSOpenPanel()
@@ -138,7 +191,7 @@ final class Session: ObservableObject {
     func start(prepareRecent: Bool = false, prewarmMode: String? = nil) {
         guard !running else { return }
         if let issue = settings.problem(root: root) { error = issue; return }
-        if needsSetup { error = "Missing components. See System for setup instructions."; return }
+        if needsSetup { error = "Missing components. See Setup for what is left to do."; return }
         run(settings.process(root: root, prepareRecent: prepareRecent, prewarmMode: prewarmMode), setup: false)
     }
 
@@ -147,16 +200,17 @@ final class Session: ObservableObject {
         run(Settings.setupProcess(root: root, dmg: dmg), setup: true)
     }
 
-    var fsrInstalled: Bool { Settings.fsrInstalled(root: root, arm64: settings.wineArm64) }
+    /// For the Wine that plays. While the native one is chosen but not there, that is the engine's.
+    var fsrInstalled: Bool { Settings.fsrInstalled(root: root, arm64: settings.wineArm64 && arm64Installed) }
     var fsrReducedGrid: Bool { Settings.fsrReducedGrid(root: root) }
 
-    /// The optional FSR 4 upscaler, from the System page. Its log is kept in bench-logs like setup's.
+    /// The optional FSR 4 upscaler, from the Setup page. Its log is kept in bench-logs like setup's.
     func installFSR() {
         guard !running else { return }
         run(Settings.fsrProcess(root: root), setup: true)
     }
 
-    /// The optional Native ARM64 Wine runtime, from the System page. Its log is kept in bench-logs like setup's.
+    /// The optional Native ARM64 Wine runtime, from the Setup page. Its log is kept in bench-logs like setup's.
     func installARM64() {
         guard !running else { return }
         run(Settings.arm64SetupProcess(root: root, dmg: arm64Dmg ?? dmg, signedLoader: arm64Loader, profile: arm64Profile), setup: true)
@@ -184,8 +238,22 @@ final class Session: ObservableObject {
                     self.running = false
                     self.task = nil
                     self.settingUp = false
+                    if self.benchmarking {
+                        self.benchmarking = false
+                        // The Benchmarks page shows the result, or why there is none.
+                        self.status = proc.terminationStatus == 0 ? "Benchmark finished" : "Benchmark without a score"
+                        return
+                    }
+                    if self.installingEngine {
+                        self.installingEngine = false
+                        // Said in the step itself, where the button to try again is.
+                        self.engineFailure = proc.terminationStatus == 0 ? nil
+                            : EngineProgress.failure(log: self.output) ?? "The engine could not be installed. The log says more."
+                        self.status = proc.terminationStatus == 0 ? "Engine installed" : "Engine not installed"
+                        return
+                    }
                     self.status = proc.terminationStatus == 0 ? (setup ? "Setup complete" : "Session ended") : "Exit code \(proc.terminationStatus)"
-                    if proc.terminationStatus != 0 { self.error = "WinMac stopped. See Session for details.\n\n" + String(self.output.suffix(450)) }
+                    if proc.terminationStatus != 0 { self.error = "WinMac stopped. See Log for details.\n\n" + String(self.output.suffix(450)) }
                 }
             }
             try p.run()
