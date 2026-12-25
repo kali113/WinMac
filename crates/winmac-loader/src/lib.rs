@@ -72,6 +72,7 @@ pub mod hot_code;
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
+pub mod scene;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]

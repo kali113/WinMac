@@ -11,7 +11,7 @@
 # done. WINMAC_FSR4_PORT=3.2 keeps (or installs) the v3.2 release instead.
 # Safe to run again: a folder that is there already is kept, and only what is missing is made.
 # Needs macOS 26 or newer, Xcode's Metal toolchain (xcodebuild -downloadComponent MetalToolchain), Python 3, Rosetta
-# and the Windows compiler setup.sh installs. Nothing here is from the game. The model data is AMD's, as that
+# and the Windows compiler setup.sh installs, or the ready-built engine, whose bridge has the one Windows file already. Nothing here is from the game. The model data is AMD's, as that
 # release distributes it: check its terms for your use.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -34,7 +34,7 @@ elif [ "$port" = 3.2 ] && supported "$legacy" && [ -f "$legacy/src/fsr411_runtim
 else
     root=$own
 fi
-cc="${WINDOWS_CC:-$(brew --prefix 2>/dev/null)/bin/x86_64-w64-mingw32-gcc}"
+cc="${WINDOWS_CC:-$(brew --prefix 2>/dev/null || true)/bin/x86_64-w64-mingw32-gcc}"
 arm64_cc="${WINMAC_METAL_CC:-}"
 if [ -z "$arm64_cc" ]; then
     for cand in \
@@ -46,7 +46,11 @@ if [ -z "$arm64_cc" ]; then
 fi
 
 xcrun -f metal >/dev/null 2>&1 || { echo "fsr4: Xcode's Metal toolchain is missing: xcodebuild -downloadComponent MetalToolchain" >&2; exit 1; }
-if [ ! -x "$cc" ] && [ ! -x "$arm64_cc" ]; then
+# The Windows side of the bridge is a module without code of its own, the same in every bridge. Where there is no
+# compiler (the ready-built engine comes without developer tools), the engine's copy is taken.
+ready_dll="$repo/target/metal/x86_64-windows/winmac_metal.dll"
+if [ ! -x "$cc" ] && [ -s "$ready_dll" ]; then cc=none; fi
+if [ "$cc" != none ] && [ ! -x "$cc" ] && [ ! -x "$arm64_cc" ]; then
     echo "fsr4: no Windows compiler at $cc: run ./setup.sh or tools/macos/setup-arm64.sh first (or set WINDOWS_CC)" >&2
     exit 1
 fi
@@ -128,7 +132,7 @@ fi
 cd "$repo"
 passed=0
 smoke_arch=x86_64
-if [ ! -x "$cc" ] && [ -x "$arm64_cc" ]; then smoke_arch=arm64; fi
+if [ "$cc" != none ] && [ ! -x "$cc" ] && [ -x "$arm64_cc" ]; then smoke_arch=arm64; fi
 for mode in $modes; do
     if WINMAC_BRIDGE_ARCH="$smoke_arch" WINMAC_FSR4_ROOT="$root" WINMAC_FSR4=1 WINMAC_FSR4_MODE="$mode" sh "$here/smoke.sh" >/dev/null 2>"$repo/target/fsr4-smoke.log"; then
         echo "fsr4: $mode runs on this GPU"
@@ -143,8 +147,9 @@ if [ "$passed" = 0 ]; then
     echo "fsr4: no model passed its check on this Mac, so FSR 4 is not set up; MetalFX temporal upscales as before" >&2
     exit 1
 fi
-if [ -x "$cc" ]; then
+if [ "$cc" = none ] || [ -x "$cc" ]; then
     WINMAC_FSR4_ROOT="$root" WINMAC_BUILD_FSR4=1 sh "$repo/tools/macos/metal-bridge.sh" "$repo/target/metal-fsr4" "$cc"
+    if [ "$cc" = none ]; then cp -f "$ready_dll" "$repo/target/metal-fsr4/x86_64-windows/winmac_metal.dll"; fi
     # The bridge reads this folder at run time: the launchers and the updater take it from here.
     printf '%s\n' "$root" > "$repo/target/metal-fsr4/fsr4-root"
 fi
