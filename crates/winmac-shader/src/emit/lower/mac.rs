@@ -254,6 +254,9 @@ pub(crate) struct Mac {
     /// Outside halves, a first-lane read of a value the same in every lane is the lane's own
     /// (`emit::Options::uniform_first`).
     pub uniform_first: bool,
+    /// Bounds checks of group-shared memory that always hold are left out
+    /// (`Module::prove_bounds`, `emit::Options::lds_bounds_elision`).
+    pub lds_bounds: bool,
     /// With `atomic_locks`, 64-bit image `umax` and `umin` with no old value asked for are the host's
     /// (`emit::Options::atomic_native`).
     pub atomic_native: bool,

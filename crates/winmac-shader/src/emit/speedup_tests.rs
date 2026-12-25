@@ -62,6 +62,7 @@ type Switch = (&'static str, fn(Options) -> Options);
 const SWITCHES: &[Switch] = &[
     ("texture width waterfall", |o| Options { texture_width_waterfall: true, ..o }),
     ("guarded texture waterfall", |o| Options { guarded_texture_waterfall: true, ..o }),
+    ("LDS bounds elision", |o| Options { lds_bounds_elision: true, ..o }),
 ];
 
 /// `options` with every switch of [`SWITCHES`] on.
@@ -390,4 +391,49 @@ fn a_texture_sampled_by_each_lane_under_its_guard_is_the_loops() {
         let [_, (off, on)] = &both;
         assert_eq!([off, on].map(|m| m.shape().2), [2, 2]);
     }
+}
+
+/// An 8 by 8 group: each thread writes its place to group-shared memory, and after a barrier adds up its column of the
+/// tile. The sum goes to the raw buffer. Synthetic.
+const TILE: &[u32] = &[
+    0xBE84_0300, // s_mov_b32 s4, s0
+    0xBE85_0380, // s_mov_b32 s5, 0
+    0xF408_0A02,
+    0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+    0x3404_0283, // v_lshlrev_b32 v2, 3, v1
+    0x4A04_0102, // v_add_nc_u32 v2, v2, v0
+    0x3406_0482, // v_lshlrev_b32 v3, 2, v2
+    0xD834_0000,
+    0x0000_0203, // ds_write_b32 v3, v2
+    0xBF8A_0000, // s_barrier
+    0xBE86_0380, // s_mov_b32 s6, 0
+    0x7E0A_0280, // v_mov_b32 v5, 0
+    0x340C_0082, // v_lshlrev_b32 v6, 2, v0
+    0x8F07_8506, // [ROW] s_lshl_b32 s7, s6, 5
+    0x4A0E_0C07, // v_add_nc_u32 v7, s7, v6
+    0xD8D8_0000,
+    0x0800_0007, // ds_read_b32 v8, v7
+    0x4A0A_1105, // v_add_nc_u32 v5, v5, v8
+    0x8106_8106, // s_add_i32 s6, s6, 1
+    0xBF04_8806, // s_cmp_lt_i32 s6, 8
+    0xBF85_FFF8, // s_cbranch_scc1 ROW
+    0xE070_1000,
+    0x800A_0503, // buffer_store_dword v5, v3, s[40:43], 0 offen
+    0xBF81_0000, // s_endpgm
+];
+
+#[test]
+fn a_tile_that_stays_inside_goes_without_its_bounds_checks() {
+    let elide = |o| Options { lds_bounds_elision: true, ..o };
+    let tile = Program { words: TILE.to_vec(), wave64: false, threads: [8, 8, 1], lds: 1 };
+    let both = exact(&tile, elide);
+    for (off, on) in &both {
+        assert!(on.shape().1 < off.shape().1);
+        assert_eq!([off, on].map(|m| m.shape().2), [2, 1], "the store's own branch");
+    }
+    // Reads 1 KiB further on, past the end: 0, as before.
+    let mut past = tile.clone();
+    past.words[15] = 0xD8D8_0400;
+    let [_, (_, on)] = exact(&past, elide);
+    assert!(on.shape().1 > both[1].1.shape().1, "the reads' checks stay");
 }

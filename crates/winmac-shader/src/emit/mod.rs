@@ -1040,6 +1040,10 @@ pub struct Options {
     /// texture in one pass, behind that lane's condition (`resource::nested`, `lower::nested_image`). The same results.
     /// With [`Self::host_wave32`], for wave32 compute programs whose samples have an explicit level.
     pub guarded_texture_waterfall: bool,
+    /// Mac: in compute programs, a group-shared memory access whose index is inside for every thread of the group, by the
+    /// thread's place in it and the counters of short loops, goes without its bounds check (`Module::prove_bounds`).
+    /// The same results.
+    pub lds_bounds_elision: bool,
     /// A traced ray must also have every component of its origin and
     /// direction finite and a direction that is not zero, or it is a miss
     /// (`lower::bvh`'s `ray_valid`; sahib453/WinMac#512). The console's walk of
@@ -1808,6 +1812,7 @@ fn emit_form_with(
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,
             uniform_first: options.uniform_first,
+            lds_bounds: options.lds_bounds_elision && native.stage == HwStage::Cs && !options.thread_counts,
             atomic_native: options.atomic_native,
             ray_strict: options.ray_strict,
             nan_bits: options.nan_bits,

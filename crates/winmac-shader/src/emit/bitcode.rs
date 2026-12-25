@@ -306,6 +306,8 @@ pub(crate) struct Module {
     /// Loads of what one lane of the reader's console wave handed over, and that lane's number: every lane of the wave
     /// that asks for the same one loads the same slot.
     pub lane_reads: Vec<(V, V)>,
+    /// The comparisons of an index into the program's group-shared memory with its size ([`Module::prove_bounds`]).
+    pub shared_bounds: Vec<V>,
     /// Whether the thread group is one console wave, so that what a wave's lanes hold alike all its threads do.
     pub one_wave: bool,
 }
