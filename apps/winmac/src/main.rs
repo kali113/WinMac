@@ -4,6 +4,8 @@
 //! the user's cache directory (outside the repository).
 
 mod census;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod cull_area;
 mod gi_ultra;
 #[cfg(windows)]
 mod first_person_fov;

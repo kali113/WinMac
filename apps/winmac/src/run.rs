@@ -860,6 +860,9 @@ pub fn run(
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());
     crate::gi_ultra::install(image.base(), image.info().size_of_image as usize);
+    // `WINMAC_CULL_AREA_FIX=1`: the far corners of the title's full-detail area in double precision.
+    // SAFETY: mapped title image, no title thread runs yet.
+    unsafe { crate::cull_area::install(image.base(), image.info().size_of_image as usize) };
     crate::hooks::install_instance_list_guard(
         image.base(),
         image.info().size_of_image as usize,
