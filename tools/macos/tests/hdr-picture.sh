@@ -206,6 +206,11 @@ int main(void)
         float3 out = hdr_fit(hdr_light(c), of(all));
         assert(isfinite(out.r + out.g + out.b) && most(out) <= 0.04f * 1.0001f && out.r >= 0 && out.g >= 0 && out.b >= 0);
     });
+
+    // Presets.
+    assert(hdr_option_parse(HDR_PRESET, "xdr") == 1 && hdr_option_parse(HDR_PRESET, "oled") == 2 && hdr_option_parse(HDR_PRESET, "hdr400") == 3);
+    assert(isnan(hdr_option_parse(HDR_PRESET, "bright")) && isnan(hdr_preset(0, HDR_CAP)) && isnan(hdr_preset(1, HDR_PEAK)));
+    assert(isnan(hdr_preset(1, HDR_TONE)) && hdr_preset(2, HDR_PEAK) == 800 && hdr_preset(3, HDR_PEAK) == 400 && hdr_preset(3, HDR_TONE) == 1);
     puts("hdr picture: ok");
 }
 CPP
@@ -252,6 +257,10 @@ check '1 cap=0 tone=0 to 0 hud=200 x1.000 gain=0.667' WINMAC_HDR_HUD=200 WINMAC_
 check '1 cap=0 tone=1333 to 1100 hud=0 x1.000 gain=1.333' WINMAC_HDR_TONE_MAP=1 WINMAC_HDR_SCENE_WHITE=400 HEADROOM=5.4187
 check '1 cap=0 tone=667 to 508' WINMAC_HDR_TONE_MAP=1 WINMAC_HDR_SCENE_WHITE=200
 check '1 cap=0 tone=0 to 0 hud=0 x1.000 gain=1.000 black=0.10 saturation=1.20' WINMAC_HDR_BLACK=0.1 WINMAC_HDR_SATURATION=120
+check '1 cap=508 tone=0 to 0 hud=200 x0.667 gain=1.000 black=0.00 saturation=1.00' WINMAC_HDR_PRESET=xdr
+check '1 cap=508 tone=1000 to 508 hud=200 x0.667' WINMAC_HDR_PRESET=oled
+check '1 cap=400 tone=1000 to 400 hud=200 x0.667 gain=1.000 black=0.10' WINMAC_HDR_PRESET=hdr400
+check '1 cap=600 tone=0 to 0 hud=0 ' WINMAC_HDR_PRESET=xdr WINMAC_HDR_HUD=0 WINMAC_HDR_PEAK=600 HEADROOM=4
 
 
 # The HUD's layer in the title's passes: hdr_hud_pass as it is, on made-up command streams, with a texture that is a plain struct.
