@@ -935,6 +935,11 @@ pub struct Options {
     /// explains in full ([`queries`]; `WINMAC_RAY_QUERIES`). Off by
     /// default. The shader cache keys on it. Mac.
     pub ray_queries: bool,
+    /// With [`Options::ray_queries`]: each lane of a query reads its own
+    /// candidate and hit where the title's walk read once for the wave, and
+    /// nothing of the title's structure (`queries::own_lanes`;
+    /// `WINMAC_RAY_OWN_LANES=1`). The shader cache keys on it. Mac.
+    pub ray_own_lanes: bool,
     /// The BVH node test by node kind (`lower::bvh`, `Mac::bvh_branch`,
     /// `WINMAC_BVH_BRANCH`): 0 as before, 1 a branch per kind, 2 that
     /// and the box bounds decoded per layout. Mode 3 also simplifies

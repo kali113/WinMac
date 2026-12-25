@@ -739,11 +739,65 @@ impl Lower<'_> {
         Ok(())
     }
 
+    /// The global load `inst` where a query answers it
+    /// (`Options::ray_queries`): a field of the hit a walk committed or of a
+    /// candidate, through the node pointer it left, or the root pointer of a
+    /// traced structure. `None`: a load of memory.
+    pub(super) fn query_load(&mut self, inst: &Inst, b: usize, i: usize) -> Option<Result<(), Why>> {
+        use crate::ir::sites::Field;
+        let plan = crate::emit::queries::current()?;
+        let at = inst.machine.offset;
+        // A candidate's, inside its walk's own loop.
+        if let Some((q, field)) = plan.queries.iter().find_map(|q| {
+            let inside = q.query.candidates.as_ref().and_then(|c| c.fields.iter().find(|f| f.0 == at));
+            inside.map(|f| (q.query.at, f.1))
+        }) {
+            return Some(self.query_field(inst, &[(q, 0)], field, true, None, b, i));
+        }
+        // The committed hit's: of each query that names the load. More
+        // than one (walks that share the code after them) are told
+        // apart per lane by the node pointer the address is made of.
+        let of: Vec<(usize, u32, Field)> = plan
+            .queries
+            .iter()
+            .filter_map(|q| q.query.fields.iter().find(|f| f.0 == at).map(|f| (q.query.at, q.id, f.1)))
+            .collect();
+        let Some(&(_, _, field)) = of.first() else {
+            return plan.roots.contains(&at).then(|| self.query_root(inst, b, i));
+        };
+        if of.iter().any(|o| o.2 != field) {
+            return Some(Err("a load that is different fields of two queries' hits"));
+        }
+        let queries: Vec<(usize, u32)> = of.iter().map(|o| (o.0, o.1)).collect();
+        let pointer = plan.pointers.iter().find(|x| x.0 == at).map(|x| x.1);
+        // (The bottom level's address is 0 whichever query, and so
+        // are a node's order bytes and a bottom level's frame.)
+        let fixed = matches!(field, Field::InstanceBase | Field::TriangleOrder | Field::BottomFrame);
+        if queries.len() > 1 && pointer.is_none() && !fixed {
+            #[cfg(test)]
+            eprintln!("field {:?} at {:#x} is of queries {:x?} with no pointer", field, at, queries);
+            return Some(Err("a committed field of more than one query with no pointer to tell them by"));
+        }
+        Some(self.query_field(inst, &queries, field, false, pointer, b, i))
+    }
+
+    /// A lane's load of the root pointer of a structure a query traces: 1,
+    /// as for the scalar load of it (`smem`).
+    fn query_root(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        let Fields::Flat { dst: Some(Operand::Vector { reg, .. }), .. } = inst.fields else {
+            return Err("a global load result");
+        };
+        let guard = self.guard(b, i)?;
+        let one = self.s.m.i32(1);
+        self.write(inst, Reg::V(reg), one, guard);
+        Ok(())
+    }
+
     /// A load, after a walk taken as a query, of a field of the committed
     /// hit (`ir::sites::Field`): the query's committed field. The load ran
     /// where the walk left a node pointer, a hit; on a miss the code does
     /// not use what it reads.
-    pub(super) fn query_field(
+    fn query_field(
         &mut self,
         inst: &Inst,
         queries: &[(usize, u32)],
