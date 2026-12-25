@@ -32,12 +32,16 @@ use crate::{HleModule, hle_export};
 
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod capture;
+mod carry;
+mod join_log;
 #[cfg(windows)]
 pub(crate) mod silent;
 #[cfg(windows)]
 pub(crate) mod steady;
 #[cfg(windows)]
 pub mod patience;
+#[cfg(test)]
+mod joins;
 
 // The APU heap.
 
@@ -424,6 +428,7 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
     match lock(&CONTEXTS).take() {
         Some(arrays) => {
             *XMA.write().unwrap_or_else(|e| e.into_inner()) = Xma::EMPTY;
+            carry::forget_all();
             arrays.iter().for_each(|&p| heap_free(p as *mut u8));
             S_OK
         }
@@ -452,6 +457,8 @@ pub extern "system" fn AcpHalReleaseShapeContexts() -> HRESULT {
 // shortcut: each enabled context decodes from a cold state and the overlap
 // buffer is ignored (titles copy it between consecutive contexts of one
 // voice); keep decoder state there if a title's seams turn out audible.
+// `audio/joins.rs` measures such a seam, `WINMAC_XMA_JOINS=1` logs a title's,
+// and `WINMAC_XMA_CARRY=1` closes it (`audio/carry.rs`).
 
 use winmac_formats::xma;
 
@@ -592,6 +599,9 @@ impl Xma {
             words = ?(0..10).map(|w| format!("{:08x}", context.get(w))).collect::<Vec<_>>(),
             "XMA voice enabled"
         );
+        if join_log::on() {
+            join_log::arrive(index, context);
+        }
         #[cfg(feature = "diagnostics")]
         dump_input(index, context);
         *slot = Some(Box::new(Voice {
@@ -837,11 +847,18 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     let valid = context.field(0, 20, 2);
     if valid & (1 << current) == 0 {
         if valid & (1 << (1 - current)) == 0 {
-            // Out of input: the overlap tail, then nothing.
+            // Out of input: the overlap tail, then nothing. Or the voice's
+            // next context goes on from the overlap.
             if let Some(decoder) = &mut voice.decoder {
+                let handed_on = carry::on() && carry::save(context, decoder);
                 let mut tail = Vec::new();
                 decoder.flush(&mut tail);
-                voice.pcm.extend(tail);
+                if join_log::on() {
+                    join_log::leave(context, true, &tail);
+                }
+                if !handed_on {
+                    voice.pcm.extend(tail);
+                }
             }
             voice.ended = true;
             voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
@@ -879,7 +896,11 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     };
     let decoder = voice.decoder.get_or_insert_with(|| {
         const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
-        xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize])
+        let mut decoder = xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize]);
+        if carry::on() {
+            carry::resume(context, &mut decoder);
+        }
+        decoder
     });
     let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
     voice.trace.frames += 1;
@@ -924,6 +945,9 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         context.set_field(0, 20 + current, 1, 0);
     }
     context.set_field(2, 0, 26, next as u32);
+    if join_log::on() {
+        join_log::leave(context, false, &pcm);
+    }
     true
 }
 
@@ -1339,7 +1363,7 @@ mod tests {
     /// The context arrays and the heap exist once per process: tests that
     /// allocate from them run one at a time (a concurrent allocation could
     /// take a freed range a test expects back).
-    static CONTEXT_TESTS: Mutex<()> = Mutex::new(());
+    pub(super) static CONTEXT_TESTS: Mutex<()> = Mutex::new(());
 
     #[test]
     fn heap_reuses_freed_addresses() {
