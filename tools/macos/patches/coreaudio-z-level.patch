@@ -1,0 +1,92 @@
+winecoreaudio: with a cushion, a buffer level that comes down again
+
+After the Mac held the game back for a moment, the timer of an event-driven stream makes up for the ticks it missed
+and the client writes more than the device has room for. Both then run at the same rate, so the buffer stays full and
+the client waits for room at period after period, which slows the title's mixer. The level half of
+patches-wine12/coreaudio-z-timer-and-level.patch; the timer needs no real-time policy here, since this Wine passes its
+time-critical priority on to macOS. Only streams with WINMAC_AUDIO_CUSHION_MS. WINMAC_AUDIO_LEVEL=0 turns it off.
+
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -111,6 +111,8 @@
+     BOOL cushion_hold;
+     UINT32 underruns, underrun_frames, cb_frames, holds, reported_underruns;
+     UINT64 report_at_frames;
++    /* Ticks in a row that found more than the cushion wants, and ticks left out for it (see unix_timer_loop). */
++    UINT32 high_ticks, skipped_ticks, reported_skips;
+ };
+ 
+ /* An event-driven client that writes one period at each event (Wine's spatial audio streams do) never has
+@@ -140,6 +142,13 @@
+         on = env && !strcmp(env, "1");
+     }
+     return on;
++}
++
++/* WINMAC_AUDIO_LEVEL=0: with a cushion, no tick is left out when the buffer holds too much. On unless set to 0. */
++static BOOL audio_level(void)
++{
++    const char *env = getenv("WINMAC_AUDIO_LEVEL");
++    return !env || strcmp(env, "0");
+ }
+ 
+ static const REFERENCE_TIME def_period = 100000;
+@@ -1615,12 +1624,37 @@
+     os_unfair_lock_unlock(&stream->lock);
+     return STATUS_SUCCESS;
+ }
++
++/* Whether this tick is better left out. Ticks missed while the stream ran dry are made up for afterwards, so the
++ * client writes more than the device has room for. Both then run at the same rate, so the excess stays for good:
++ * the buffer is full at every tick and the client waits most of a period for room each time, which holds its mixer
++ * back and is heard as crackling until the stream is closed. One tick left out takes one period off the level, and
++ * nothing already written is lost. */
++static BOOL level_too_high(struct coreaudio_stream *stream)
++{
++    BOOL skip = FALSE;
+ 
++    if(!stream->cushion_frames) return FALSE;
++    os_unfair_lock_lock(&stream->lock);
++    if(stream->playing && !stream->cushion_hold && stream->cb_frames &&
++       stream->held_frames > stream->cb_frames + stream->cushion_frames + stream->period_frames){
++        if(++stream->high_ticks >= 4){
++            stream->high_ticks = 0;
++            stream->skipped_ticks++;
++            skip = TRUE;
++        }
++    }else
++        stream->high_ticks = 0;
++    os_unfair_lock_unlock(&stream->lock);
++    return skip;
++}
++
+ static NTSTATUS unix_timer_loop(void *args)
+ {
+     struct timer_loop_params *params = args;
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+     LARGE_INTEGER delay, next, last;
++    BOOL level = audio_level();
+     int adjust;
+ 
+     delay.QuadPart = -stream->period;
+@@ -1628,7 +1662,7 @@
+     next.QuadPart = last.QuadPart + stream->period;
+ 
+     while(!stream->please_quit){
+-        NtSetEvent(stream->event, NULL);
++        if(!level || !level_too_high(stream)) NtSetEvent(stream->event, NULL);
+         NtDelayExecution(FALSE, &delay);
+         NtQueryPerformanceCounter(&last, NULL);
+ 
+@@ -1739,6 +1773,11 @@
+         stream->getbuf_last = 0;
+ 
+         if(audio_diag() && stream->written_frames >= stream->report_at_frames){
++            if(stream->skipped_ticks != stream->reported_skips)
++                fprintf(stderr, "winmac_coreaudio: stream %p left out %u ticks in the last 5 s to bring its level down "
++                        "(%u in all), held %u\n", stream, stream->skipped_ticks - stream->reported_skips,
++                        stream->skipped_ticks, stream->held_frames);
++            stream->reported_skips = stream->skipped_ticks;
+             if(stream->underruns != stream->reported_underruns)
+                 fprintf(stderr, "winmac_coreaudio: stream %p ran dry %u times in the last 5 s (%u in all, %u frames of silence), "
+                         "held %u, callback %u, period %u, cushion %u, waits %u, event-driven %d\n",

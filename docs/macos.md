@@ -725,6 +725,12 @@ winmac_coreaudio: stream 0x... ran dry 4 times in the last 5 s (4 in all, 128 fr
 
 `WINMAC_AUDIO_CUSHION_MS=<1 to 100>` is off unless set. With it an event-driven shared playback stream waits at its start, and again after it ran dry, until that many milliseconds are held beyond one callback (or that long has passed), and its buffer is that much longer than the size the client is told, so a full period still fits on top. It adds that much latency. With 20, two runs on a 24 GB M5 Pro had no `ran dry` line where runs without it had 2 to 10; whether it helps a Mac whose sound crackles has not been measured. Unset or 0, playback is exactly Wine's.
 
+### `coreaudio-z-level.patch`: a full buffer comes down again
+
+For streams with `WINMAC_AUDIO_CUSHION_MS`. After the Mac held the game back for a moment, the stream's timer makes up for the ticks it missed, and the client writes more than the device has room for. Both then run at the same rate, so the buffer stays full, and the title's sound waits for room at period after period. When the buffer has held more than one callback, the cushion and one period for four ticks in a row, the driver leaves one tick out. `WINMAC_AUDIO_LEVEL=0` turns that off; with `WINMAC_AUDIO_DIAG=1` a line every 5 s says how many ticks were left out.
+
+Measured on an M5 Pro only, with a test program that writes silence as the title's stream does, not in the game. Twelve freezes of 30 to 90 ms, eight runs each: with a cushion of 10 ms and `WINMAC_AUDIO_LEVEL=0`, 8 to 733 of the 1001 periods after the last freeze still waited for room; with the patch none did, in any run. Neither had a dropout; without a cushion there were 4 to 16. With a hold-up of 35 ms every 2 s for 22 s, a cushion of 10 ms had 9 dropouts and none had 32 to 38. 20 ms did no better than 10.
+
 **Experimental adaptive output.** Set `WINMAC_SPATIAL_QUEUE=1` to try a WinMac
 output worker for 48 kHz static float objects. Leave it unset to use the usual
 spatial stream. This path uses shared WASAPI and requires no custom Wine audio
@@ -752,7 +758,7 @@ starvation, not a count of audible glitches or CoreAudio underruns.
 | In the log | What it means | What to try |
 |---|---|---|
 | `audio diag` lines with `mixer_hz` under 187 (summarize with `python3 tools/macos/mixer-summary.py < run.log`) | The title's mixer made fewer than its 187.5 blocks a second: other work held it back | Check that `WINMAC_SLEEP_DIRECT` is not `0` (on by default on native Metal: Wine's yield before each `Sleep` held the mixer's pacing back while the CPU was busy). `WINMAC_AUDIO_PRIORITY` and `WINMAC_PROCESS_PRIORITY` are on by default on native Metal; check for the `audio thread priority elevated` line, quit other programs, and try `WINMAC_DSTORAGE_WORKERS=4` |
-| `winmac_coreaudio: ... ran dry` lines that keep coming | The output buffer had too little for CoreAudio | `WINMAC_AUDIO_CUSHION_MS=20` |
+| `winmac_coreaudio: ... ran dry` lines that keep coming | The output buffer had too little for CoreAudio | `WINMAC_AUDIO_CUSHION_MS=10`, then `20` |
 | `spatial audio diag` with `returned_full` above 0 | A full buffer was not free again within 40 ms | Report it with the log |
 | None of these | The gaps are in what the title mixed (decoding), not in its timing | Report it with the log |
 
