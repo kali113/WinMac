@@ -2681,7 +2681,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 float jx = as_float(o[9] & 0xffffffffull), jy = as_float(o[9] >> 32);
                 float mvx = as_float(o[10] & 0xffffffffull), mvy = as_float(o[10] >> 32);
                 float pre_exp = as_float(o[11] & 0xffffffffull), sharpness = as_float(o[11] >> 32);
-                u64 uflags = o[12];
+                u64 uflags = (uint32_t)o[12];
+                mfx_smaller = (int)(o[12] >> 48);
                 float cam_near = as_float(o[13] & 0xffffffffull), cam_far = as_float(o[13] >> 32);
                 float cam_fov = as_float(o[14] & 0xffffffffull), cam_dt = as_float(o[14] >> 32);
                 int umode = (int)((uflags >> 18) & 3ull);

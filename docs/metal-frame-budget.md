@@ -28,6 +28,42 @@ passes the global dimension pair. The request method and both address
 loads must match the supported build. The existing viewport commands,
 scissors and compute dispatches stay under the title's control.
 
+### Five sizes (`steps`)
+
+`WINMAC_FRAME_BUDGET=steps` picks from five sizes and changes less often. Not
+run on any Mac yet: its decisions are tested in ordinary code against made-up
+loads (`crates/winmac-gpu/src/frame_budget/steps.rs`).
+
+| Percent | 58 | 56 | 54 | 52 | 50 |
+|---|---|---|---|---|---|
+| Render size | 1120×624 | 1072×608 | 1040×592 | 992×560 | 960×544 |
+
+- **Which size.** The GPU time of another size is estimated: a share of a
+  frame grows with the pixels, one third until a change has shown it. Two
+  reports in a row over 33.33 ms and below 29.9 fps ask for the largest size
+  estimated at 32 ms or less, in one change. Six in a row with room (28.5 ms
+  estimated, 29.9 fps) ask for a larger one.
+- **When.** A change is one long frame (below), so it waits for a cut of the
+  camera (the title's upscale says its history is void) or a pause of 0.4 s in
+  the upscales (a menu, a loading screen): at most 10 s for a smaller size,
+  120 s for a larger one. If the load changes back meanwhile it is dropped.
+- **No flapping.** If a larger size has to be taken back within two minutes,
+  the next one takes twice as many reports, up to four minutes' worth.
+- **No change for nothing.** If the two reports after a decrease show less than
+  0.7 ms saved, the size before it comes back at the next cut or pause and is
+  kept for 15 minutes.
+
+The log names each step: `a render size change waits for a cut or a pause`,
+`requesting render target resize` with `at_a_cut_or_pause`, and `the render
+size change is no longer wanted`. The `metal frame budget` line counts the
+three sizes between in `between`. `WINMAC_FRAME_BUDGET_TOGGLE` goes round all
+five. The MetalFX scaler of the size a change waits for is made meanwhile;
+with MetalFX on the Metal 4 queue it is still made at the change.
+
+To compare, use the trials below with `mode=steps` beside `adaptive`, and a
+drive of ten minutes through the city: the number of changes, how many came at
+a cut or a pause, and the frames over 40 ms outside them.
+
 ## Reproduce
 
 Use the same save, stationary camera, lighting and warm shader cache.

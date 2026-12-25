@@ -4852,10 +4852,13 @@ static NSString *mfx_key_path(void)
     return archive_root ? [archive_root stringByAppendingPathComponent:@"temporal-scaler.key"] : nil;
 }
 
+// The frame budget drew this size, not the start's: the next start begins at balanced again.
+static int mfx_smaller;
+
 static void mfx_remember(struct mfx_temporal_key key)
 {
     NSString *path = mfx_key_path();
-    if (!path) return;
+    if (!path || mfx_smaller) return;
     NSData *now = [NSData dataWithBytes:&key length:sizeof(key)];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         if (![[NSData dataWithContentsOfFile:path] isEqualToData:now]) [now writeToFile:path atomically:YES];
@@ -4874,13 +4877,13 @@ static int mfx_remembered(struct mfx_temporal_key *key)
 
 // WINMAC_METALFX_PREWARM: a size pair makes that scaler; 0 makes none; unset (or anything else) makes the one
 // remembered from the last start.
-static void mfx_prepare(struct mfx_temporal_key key, int remembered)
+static int mfx_prepare(struct mfx_temporal_key key, int remembered)
 {
     id<MTLDevice> selected = device;
     pthread_mutex_lock(&prewarm_lock);
     if (prewarm_making) {
         pthread_mutex_unlock(&prewarm_lock);
-        return;
+        return 0;
     }
     prewarm_consumed = 0;
     prewarm_making = 1;
@@ -4904,6 +4907,7 @@ static void mfx_prepare(struct mfx_temporal_key key, int remembered)
                     remembered ? " (the last start's)" : "");
         }
     });
+    return 1;
 }
 
 static void mfx_prewarm(void)
@@ -4922,24 +4926,16 @@ static void mfx_prewarm(void)
     mfx_prepare(key, remembered);
 }
 
-// Measured on M5 Pro only. Prepare the other balanced-path tier while
-// gameplay continues.
-static void mfx_next_size(struct mfx_temporal_key key)
+// WINMAC_FRAME_BUDGET (measured on M5 Pro only): `next` is the render size a change may go to, in units of 16 pixels
+// (0: none). Its scaler is made while gameplay continues.
+static void mfx_next_size(struct mfx_temporal_key key, unsigned next)
 {
-    const char *budget = getenv("WINMAC_FRAME_BUDGET");
+    static unsigned made;
     const char *hint = getenv("WINMAC_METALFX_PREWARM");
-    int adaptive = budget && !strcmp(budget, "adaptive") && key.out_w == 1920 && key.out_h == 1080;
-    // Launch at balanced even if the previous session ended at half size.
-    if (!adaptive || key.in_w != 960 || key.in_h != 544) mfx_remember(key);
-    if (!adaptive || (hint && !strcmp(hint, "0"))) return;
-    if (key.in_w == 1120 && key.in_h == 624) {
-        key.in_w = 960;
-        key.in_h = 544;
-    } else if (key.in_w == 960 && key.in_h == 544) {
-        key.in_w = 1120;
-        key.in_h = 624;
-    } else return;
-    mfx_prepare(key, 0);
+    if (next == made || (hint && !strcmp(hint, "0"))) return;
+    key.in_w = (next & 255) * 16;
+    key.in_h = (next >> 8 & 255) * 16;
+    if (!next || mfx_prepare(key, 0)) made = next;
 }
 
 static id<MTLFXTemporalScaler> mfx_take_prewarmed(struct mfx_temporal_key want)
@@ -6848,7 +6844,8 @@ static NTSTATUS submit(void *p)
                 float mvy = as_float(o[10] >> 32);
                 float pre_exp = as_float(o[11] & 0xffffffffull);
                 float sharpness = as_float(o[11] >> 32);
-                u64 uflags = o[12];
+                u64 uflags = (uint32_t)o[12];
+                mfx_smaller = (int)(o[12] >> 48);
                 float cam_near = as_float(o[13] & 0xffffffffull);
                 float cam_far = as_float(o[13] >> 32);
                 float cam_fov = as_float(o[14] & 0xffffffffull);
@@ -6935,7 +6932,7 @@ static NTSTATUS submit(void *p)
                         if (mfx_temporal) {
                             mfx_temporal_k = want;
                             just_created = 1;
-                            mfx_next_size(want);
+                            mfx_remember(want);
                             fprintf(stderr, "winmac_metal: MetalFX temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu auto_exp=%d dyn=%d)\n",
                                     (unsigned long)want.in_w, (unsigned long)want.in_h, (unsigned long)want.out_w, (unsigned long)want.out_h,
                                     (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt, (unsigned long)want.motion_fmt,
@@ -6946,6 +6943,7 @@ static NTSTATUS submit(void *p)
                                     (unsigned long)want.in_w, (unsigned long)want.in_h, (unsigned long)want.out_w, (unsigned long)want.out_h);
                         }
                     }
+                    mfx_next_size(want, (unsigned)(o[12] >> 32) & 0xffff);
                     if (mfx_temporal) {
                         MTLTextureUsage req_reactive = 0;
                         if (use_reactive) {

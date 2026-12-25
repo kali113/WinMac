@@ -2757,7 +2757,7 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             desc.pre_exposure,
             desc.sharpness,
             [desc.near_plane, desc.far_plane, desc.fov_deg, desc.delta_time],
-            desc.flags,
+            desc.flags | crate::frame_budget::next_size_flags(desc.input_size, desc.output_size),
         );
         r.current.stream.barrier();
         // `WINMAC_RAIN_LAYER`: the frame's raindrops over the output.
@@ -2801,7 +2801,7 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             r.close_with(Vec::new());
         }
     });
-    crate::frame_budget::temporal(desc.input_size, desc.output_size);
+    crate::frame_budget::temporal(desc.input_size, desc.output_size, desc.flags & (1 << 16) != 0);
     true
 }
 
