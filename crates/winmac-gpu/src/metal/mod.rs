@@ -36,6 +36,9 @@ pub(crate) mod wire_overlay;
 // `WINMAC_RAIN_LAYER`: falling rain goes over the picture after the upscale.
 #[cfg(windows)]
 pub(crate) mod rain_layer;
+// `WINMAC_RAY_TILE_SORT`: the buffers the sorted lists of the ray-traced light's tiles go to.
+#[cfg(windows)]
+pub(crate) mod ray_tiles;
 #[cfg(all(test, windows))]
 mod tests;
 

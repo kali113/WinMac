@@ -208,6 +208,9 @@ mod ranges;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod ray_skip;
+// mac: `WINMAC_RAY_TILE_SORT`, off by default. Plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
+mod ray_tiles;
 #[cfg(any(windows, test))]
 mod recent;
 // Its rules are plain std, so their tests run everywhere.

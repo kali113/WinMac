@@ -40,6 +40,8 @@ use crate::queue::Written;
 use winmac_shader::emit::root::{ParamKind, Visibility};
 use winmac_shader::native::RootType;
 
+mod ray_tiles;
+
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
 /// written by the title between recording and submission are seen.
@@ -241,6 +243,8 @@ pub(crate) struct Segment {
     pub(crate) wire_cover: Option<crate::metal::wire_overlay::Cover>,
     /// `WINMAC_WIRE_OVERLAY`: it ends with an upscale; the frame's wire coverage darkens its output.
     pub(crate) wire_resolve: Option<crate::metal::wire_overlay::Target>,
+    /// `WINMAC_RAY_TILE_SORT`: the passes that sort the ray-traced light's tiles, and their buffers.
+    ray_tiles: ray_tiles::Passes,
 }
 
 impl Segment {
@@ -4052,6 +4056,7 @@ impl Recording {
                 self.current.stream.drain(wait);
             }
             self.initialize_probe_rays(p);
+            let lights_tiles = self.sort_ray_tiles(p, records_va, max == 1 && counted.is_none(), &mut arguments);
             let what = Indirect::Dispatch { pipeline: p.handle, threads: p.threads, heaps, arguments: &arguments };
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);
@@ -4064,6 +4069,9 @@ impl Recording {
             self.ambient(p);
             self.smooth_cones(p);
             self.alpha_light(p);
+            if lights_tiles {
+                self.ray_tiles_lit();
+            }
             return true;
         }
         // Indirect RECTANGLE_LIST draws (indexed or non-indexed) with a vertex input layout:

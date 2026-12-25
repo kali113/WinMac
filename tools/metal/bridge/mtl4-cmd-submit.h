@@ -2595,6 +2595,26 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 compute_dirty = 0;
                 break;
             }
+            case K_SORT_RAY_TILES: {
+                // WINMAC_RAY_TILE_SORT (ray-tiles.h): the lists of the ray-traced light's tiles, before the programs that read them.
+                if (len != 1 + RAY_TILES_WORDS) { ok = 0; break; }
+                if (!ray_tiles_pipeline(0)) break;
+                M4_PREP_DISPATCH();
+                if (!ok) break;
+                [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                             visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
+                M4_RESET_C();
+                [at_c setAddress:M4_TLAB(o, RAY_TILES_WORDS * sizeof(u64)) atIndex:0];
+                for (int i = 0; i < 3; i++) {
+                    [ce4 setComputePipelineState:ray_tiles_pipeline(i)];
+                    [ce4 dispatchThreadgroups:ray_tiles_groups[i] threadsPerThreadgroup:ray_tiles_threads[i]];
+                    [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                 visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
+                }
+                ce4_stages_dirty |= MTLStageDispatch;
+                compute_dirty = 0;
+                break;
+            }
             case K_WIRE_RESOLVE: {
                 // WINMAC_WIRE_OVERLAY (wire-overlay.h): darkens the upscaled output by the wire coverage.
                 if (len != 12) { ok = 0; break; }

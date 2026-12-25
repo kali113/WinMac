@@ -663,6 +663,8 @@ pub(crate) struct MetalHeap {
     entries: *mut Entry,
     bytes: usize,
     handle: Handle,
+    /// The entries' GPU address.
+    gpu: u64,
     /// The record key each slot was made from (generation << 32 | index;
     /// 0: null or never made).
     keys: Box<[AtomicU64]>,
@@ -781,6 +783,7 @@ impl MetalHeap {
             entries,
             bytes,
             handle: w.handle,
+            gpu: w.gpu,
             keys,
             slot_wraps,
             slot_nulls,
@@ -878,6 +881,36 @@ impl MetalHeap {
     /// The Metal buffer of its entries, to bind at buffer 0 or 1.
     pub(crate) fn handle(&self) -> Handle {
         self.handle
+    }
+
+    /// GPU addresses of a view heap's entries, view-stride table and view addresses.
+    pub(crate) fn tables(&self) -> Option<[u64; 3]> {
+        Some([self.gpu, self.strides()?, self.memory()?.1])
+    }
+
+    /// The title's slots.
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// The first of `n` entries that neither the title's slots, the pairs after them nor the null views use:
+    /// block `block` of that size below the null views (`crate::metal::ray_tiles`). `None` without room.
+    pub(crate) fn spare(&self, block: u32, n: u32) -> Option<u32> {
+        if self.sampler { None } else { spare_at(self.count, block, n) }
+    }
+
+    /// Makes the `n` entries from [`MetalHeap::spare`]'s `first` null again. No GPU work may still read them.
+    pub(crate) fn clear_spare(&self, first: u32, n: u32) {
+        let null = unwritten(false);
+        let title = self.count + pages::PAIR_ENTRIES;
+        for i in first.max(title)..(first + n).min(winmac_shader::emit::NULL_STRUCTURE_VIEW) {
+            // SAFETY: inside the entries, past the title's and the pairs.
+            unsafe { write_entry(self.entries.add(i as usize), null) };
+            if let Some(strides) = &self.strides {
+                // SAFETY: the stride table holds a dword per entry.
+                unsafe { strides.at.cast::<u32>().add(i as usize).write_volatile(0) };
+            }
+        }
     }
 
     /// Entry `index` as it is now and its dword of the view-stride table, for a log line
@@ -2046,9 +2079,21 @@ pub(crate) fn own() -> Option<&'static MetalHeap> {
     OWN.get_or_init(|| MetalHeap::new(false, 0)).as_deref()
 }
 
+/// [`MetalHeap::spare`] of a view heap of `count` slots.
+fn spare_at(count: u32, block: u32, n: u32) -> Option<u32> {
+    let first = winmac_shader::emit::NULL_STRUCTURE_VIEW.checked_sub(n.checked_mul(block + 1)?)?;
+    (first >= count.checked_add(pages::PAIR_ENTRIES)?).then_some(first)
+}
+
 /// Live heap twins by pinned `Arc::as_ptr` address (`Weak` so upgrading is
 /// memory-safe and a moved stack value can never be registered).
 static LIVE: Mutex<Option<HashMap<usize, Weak<MetalHeap>>>> = Mutex::new(None);
+
+/// The live twin at `address` (`std::ptr::from_ref` of one), kept while the result is.
+pub(crate) fn live(address: usize) -> Option<Arc<MetalHeap>> {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&address)?.upgrade()
+}
+
 /// Sharded by wrap instance id: the `(twin, chunk)` 1,024-slot chunks that
 /// contain slots made from that wrap (`forget_uses` scans each chunk's
 /// `slot_wraps` under `BUILDING.write()`).
@@ -4754,6 +4799,17 @@ fn sampler_args(w: &[u32; 13]) -> SamplerArgs {
 #[cfg(test)]
 mod tests {
     use super::keeps_level_set;
+
+    #[test]
+    fn spare_entries_are_below_the_null_views_and_past_the_pairs() {
+        use super::{pages::PAIR_ENTRIES, spare_at};
+        let nulls = winmac_shader::emit::NULL_STRUCTURE_VIEW;
+        assert_eq!([spare_at(1_000_000, 0, 32), spare_at(1_000_000, 7, 32)], [Some(nulls - 32), Some(nulls - 256)]);
+        // The largest heap that leaves the eighth block free, and one slot more.
+        let most = nulls - 256 - PAIR_ENTRIES;
+        assert_eq!([spare_at(most, 7, 32), spare_at(most + 1, 7, 32), spare_at(most + 1, 6, 32)], [Some(nulls - 256), None, Some(nulls - 224)]);
+        assert_eq!([spare_at(u32::MAX, 0, 32), spare_at(0, u32::MAX / 32, 32)], [None, None]);
+    }
 
     #[test]
     fn sampler_args_maps_reduction_modes() {
