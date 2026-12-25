@@ -3951,6 +3951,7 @@ static void mtl4_fill_color_attachments(MTL4RenderPipelineColorAttachmentDescrip
 #endif
 #include "wire-overlay.h"
 #include "cones-smooth.h"
+#include "small-tiles.h"
 static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
@@ -7639,6 +7640,7 @@ static NTSTATUS submit(void *p)
                 pass.renderTargetWidth = o[48];
                 pass.renderTargetHeight = o[49];
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
+                if (small_tiles(o[48], o[49])) pass.tileWidth = pass.tileHeight = 16;
                 if (o[51] > 1) pass.renderTargetArrayLength = o[51];
                 if (gt_sb && gt_n < GT_MAX) {
                     pass.sampleBufferAttachments[0].sampleBuffer = gt_sb;
