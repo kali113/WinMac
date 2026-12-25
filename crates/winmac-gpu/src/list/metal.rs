@@ -421,6 +421,8 @@ pub(crate) struct Recording {
     viewports: Vec<[f32; 6]>,
     scissors: Vec<[u32; 4]>,
     topology: u32,
+    /// `WINMAC_LOD_FADE_ONCE`: the sample mask in force is the level of detail that is left out.
+    fade_left_out: bool,
     /// Whether a program drawn with in the open pass may write title memory.
     pass_writes: bool,
     blend: [f32; 4],
@@ -483,6 +485,7 @@ impl Default for Recording {
             viewports: Vec::new(),
             scissors: Vec::new(),
             topology: 0,
+            fade_left_out: false,
             pass_writes: false,
             blend: [1.0; 4],
             stencil: 0,
@@ -631,6 +634,11 @@ pub(crate) fn segments(this: This) -> Vec<Arc<Segment>> {
 }
 
 impl Recording {
+    /// `WINMAC_LOD_FADE_ONCE`: whether a draw is left out, `writes` saying whether its programs write memory.
+    fn leaves_out(&self, writes: bool) -> bool {
+        self.fade_left_out && !writes
+    }
+
     fn reset_pass_state(&mut self) {
         self.pass_rpipe = None;
         self.pass_raster = None;
@@ -1687,6 +1695,9 @@ impl Recording {
     /// Metal staging buffers for a triangle-list draw of `rects * 6` vertices from 0.
     fn bind_draw_rects(&mut self, expand: Option<(u32, u32)>) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
         let p = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| !p.compute)?;
+        if self.leaves_out(p.writes) {
+            return None;
+        }
         self.pending_twin_uses.clear();
         let heaps = self.heap_handles();
         let n_stages = p.stages.len();
@@ -2218,6 +2229,18 @@ extern "system" fn reset(this: This, _allocator: This, pipeline: This) -> crate:
 
 extern "system" fn reset_x(this: This, allocator: This, pipeline: This, _flags: u32) -> crate::object::HRESULT {
     reset(this, allocator, pipeline)
+}
+
+/// Method 0x470 with `WINMAC_LOD_FADE_ONCE=1`: whether the draws under `mask` are left out. A list starts with a full
+/// mask, and is back to one at its reset ([`Recording::default`]).
+pub(super) fn set_sample_mask(this: This, mask: u64) {
+    with_state(this, |r| r.fade_left_out = crate::lod_fade::leaves_out(mask));
+}
+
+/// Whether list `this` would leave a draw out now ([`Recording::leaves_out`]).
+#[cfg(test)]
+pub(super) fn left_out(this: This, writes: bool) -> bool {
+    with_state(this, |r| r.leaves_out(writes))
 }
 
 extern "system" fn set_pipeline(this: This, pipeline: This) {
