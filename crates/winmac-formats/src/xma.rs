@@ -1052,6 +1052,15 @@ static SCALE_FACTOR_BANDS: [ScaleFactorBands; 4] = [
     ScaleFactorBands::new(48_000),
 ];
 
+/// What a [`Decoder`] takes from one frame into the next, for a stream that goes on in another decoder.
+/// Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Carry {
+    /// For each channel, its last block's length and the half frame still to be overlapped, before the window:
+    /// it can be louder than full scale, so it is kept as it is.
+    channels: Vec<(usize, [f32; FRAME_SAMPLES / 2])>,
+}
+
 /// Decodes the frames of one mono or stereo stream.
 #[derive(Clone)]
 pub struct Decoder {
@@ -1131,6 +1140,28 @@ impl Decoder {
             self.ch[c].out.copy_within(FRAME_SAMPLES.., 0);
         }
         result
+    }
+
+    /// What the next frame would overlap with.
+    pub fn carry(&self) -> Carry {
+        let half = |ch: &Channel| std::array::from_fn(|i| ch.out[i]);
+        Carry {
+            channels: self.ch[..self.channels].iter().map(|ch| (ch.prev_block_len, half(ch))).collect(),
+        }
+    }
+
+    /// Goes on from what another decoder of the same stream left; false, and
+    /// unchanged, when it had another number of channels.
+    pub fn resume(&mut self, carry: &Carry) -> bool {
+        if carry.channels.len() != self.channels {
+            return false;
+        }
+        self.reset();
+        for (ch, (block_len, half)) in self.ch.iter_mut().zip(&carry.channels) {
+            ch.prev_block_len = *block_len;
+            ch.out[..half.len()].copy_from_slice(half);
+        }
+        true
     }
 
     /// The overlap left after the last frame, then silence: half a frame of
@@ -2455,6 +2486,18 @@ mod tests {
                 next = frame.next;
             }
             assert_eq!(next, None);
+            // The same frames, each in a decoder of its own that goes on from the one before.
+            let mut carried = Vec::new();
+            let mut last = Decoder::new(channels, 48_000);
+            let mut next = Some(HEADER_BITS);
+            while let Some(frame) = next.and_then(|at| read_frame(&packet, at)) {
+                let mut decoder = Decoder::new(channels, 48_000);
+                assert!(decoder.resume(&last.carry()));
+                assert!(!Decoder::new(3 - channels, 48_000).resume(&last.carry()));
+                decoder.decode(&frame.data, frame.bits, &mut carried).unwrap();
+                (last, next) = (decoder, frame.next);
+            }
+            assert_eq!(carried, expected);
             scalar.flush(&mut expected);
             fast.flush(&mut actual);
             assert_eq!(actual, expected);
