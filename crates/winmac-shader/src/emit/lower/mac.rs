@@ -291,6 +291,9 @@ pub(crate) struct Mac {
     /// Apple's converter folds `waveActiveBallot` to all lanes
     /// ([`Lower::exec_half_ballot`], `emit::Options::halves_exec_ballot`).
     pub exec_half_ballot: bool,
+    /// Outside halves, a first-lane read under a narrowed EXEC reads EXEC's first lane, not the first lane
+    /// that runs the block ([`super::first_active`], `emit::Options::first_active`).
+    pub first_active: bool,
     /// The flush of a value that is no denormal is left out: a minimum,
     /// maximum or median, a value after the output modifier, a flushed
     /// value clamped, a converted integer, a constant ([`super::fast_math`],
