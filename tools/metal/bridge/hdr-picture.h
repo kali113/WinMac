@@ -35,6 +35,7 @@ static NSString *const HDR_PICTURE_MATHS = @
     "struct HdrPicture {\n"
     "    float cap;\n"
     "    float tone, peak;\n"
+    "    float hud;\n"
     "};\n"
     "static float3 hdr_light(float3 c) {\n"
     "    float3 p = pow(saturate(c), 1.0 / 78.84375);\n"
@@ -79,10 +80,22 @@ static NSString *const HDR_PICTURE_SOURCE = @
     "    constexpr sampler s(filter::linear, address::clamp_to_edge);\n"
     "    return hdr_shown(plane.sample(s, v.uv).rgb, h);\n"
     "}\n"
+    // A HUD plane of its own, which the title gives in SDR: as out_colour with HDR_OUT 1, with its white at `hud`.
+    "fragment float4 hdr_overlay_fragment(V v [[stage_in]], texture2d<float> plane [[texture(0)]],\n"
+    "                                     constant HdrPicture &h [[buffer(3)]]) {\n"
+    "    uint2 size = uint2(plane.get_width(), plane.get_height());\n"
+    "    float4 c = plane.read(min(uint2(v.uv * float2(size)), size - 1));\n"
+    "    float3 l = hdr_pow(saturate(c.rgb), 2.2);\n"
+    "    float3 w = float3(dot(l, float3(0.6274039, 0.3292830, 0.0433131)),\n"
+    "                      dot(l, float3(0.0690973, 0.9195404, 0.0113623)),\n"
+    "                      dot(l, float3(0.0163914, 0.0880133, 0.8955953)));\n"
+    "    return float4(hdr_pq(w * h.hud), c.a);\n"
+    "}\n"
     ;
 
 // The pipelines of HDR_PICTURE_SOURCE, made at their first use: nearest, linear.
-static id<MTLRenderPipelineState> hdr_picture_pipelines[2];
+// Then the HUD plane's, blended over the picture as layer-hud.h's overlay_pipeline.
+static id<MTLRenderPipelineState> hdr_picture_pipelines[3];
 static BOOL hdr_picture_ready(void)
 {
     static int made; // 1 made, -1 failed
@@ -93,9 +106,16 @@ static BOOL hdr_picture_ready(void)
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
     d.vertexFunction = [library newFunctionWithName:@"present_vertex"];
     d.colorAttachments[0].pixelFormat = hdr_present_format();
-    static NSString *const names[] = { @"hdr_present_fragment", @"hdr_present_linear_fragment" };
+    static NSString *const names[] = { @"hdr_present_fragment", @"hdr_present_linear_fragment", @"hdr_overlay_fragment" };
     made = library ? 1 : -1;
-    for (int i = 0; i < 2 && made > 0; i++) {
+    for (int i = 0; i < 3 && made > 0; i++) {
+        if (i == 2) {
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
+            d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
+        }
         d.fragmentFunction = [library newFunctionWithName:names[i]];
         hdr_picture_pipelines[i] = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
         if (!hdr_picture_pipelines[i]) made = -1;
@@ -116,18 +136,21 @@ static float hdr_title_peak(void)
 }
 
 // Before a present of the title's HDR10 plane (`pq`): puts the pipelines for what is asked in `nearest`, `linear` and
-// returns YES, with the constants for fragment buffer 3 in `h`. NO: nothing asked, or an SDR picture; all as it was.
+// `over` and returns YES, with the constants for fragment buffer 3 in `h`. NO: nothing asked, or an SDR picture; all as it was.
 static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRenderPipelineState> *nearest,
-                              __strong id<MTLRenderPipelineState> *linear)
+                              __strong id<MTLRenderPipelineState> *linear, __strong id<MTLRenderPipelineState> *over)
 {
     if (!pq || !hdr_on()) return NO;
     // Nothing is asked of the screen while nothing needs it.
     BOOL live = hdr_option(HDR_CAP) != 0 || hdr_option(HDR_TONE) != 0;
     float headroom = live ? hdr_live_headroom() : 0;
     BOOL picture = hdr_picture_now(h, headroom, HDR_REFERENCE_WHITE, hdr_title_peak());
-    if (!picture || !hdr_picture_ready()) return NO;
-    *nearest = hdr_picture_pipelines[0];
-    *linear = hdr_picture_pipelines[1];
+    if ((!picture && h->hud <= 0) || !hdr_picture_ready()) return NO;
+    if (picture) {
+        *nearest = hdr_picture_pipelines[0];
+        *linear = hdr_picture_pipelines[1];
+    }
+    if (h->hud > 0) *over = hdr_picture_pipelines[2];
     // For the log: what is asked, at the start and at each change of the headroom by a tenth, 40 lines at most.
     static struct hdr_picture said;
     static float said_headroom;
@@ -139,8 +162,9 @@ static BOOL hdr_picture_asked(int pq, struct hdr_picture *h, __strong id<MTLRend
         lines++;
         said = now;
         said_headroom = headroom;
-        fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits, tone mapping %.0f to %.0f nits\n",
-                headroom, h->cap * 10000, h->tone * 10000, h->peak * 10000);
+        fprintf(stderr, "winmac_metal: HDR picture: screen headroom %.2fx now, cap %.0f nits, tone mapping %.0f to %.0f nits, "
+                        "HUD %.0f nits\n",
+                headroom, h->cap * 10000, h->tone * 10000, h->peak * 10000, h->hud * 10000);
     }
     return YES;
 }

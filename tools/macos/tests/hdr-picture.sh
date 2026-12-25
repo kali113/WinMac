@@ -95,6 +95,7 @@ int main(void)
     // Nothing set: nothing asked, and the bridge keeps its own pipelines.
     for (int i = 0; i < HDR_OPTIONS; i++) unsetenv(hdr_options[i].name);
     assert(!hdr_picture_now(&h, 2.5f, 203, 1000));
+    assert(hdr_hud_factor() == 1 && h.hud == 0);
     // Were the shader used all the same, it would change nothing, to the last bit.
     HdrPicture none = of(h);
     every([&](float3 c) {
@@ -158,6 +159,10 @@ int main(void)
     struct hdr_picture room = {}; // a screen with room for all of it: untouched
     room.tone = 0.1f, room.peak = 0.16f;
     every([&](float3 c) { float3 a = shown(c, of(room)), b = out_colour(c); assert(a.r == b.r && a.g == b.g && a.b == b.b); });
+
+    // The HUD: 1 is 200 nits, the title draws it at its paper white, and it is only ever made darker.
+    assert(hdr_option_parse(HDR_HUD, "1") == 200 && hdr_option_parse(HDR_HUD, "0") == 0 && hdr_option_parse(HDR_HUD, "5") == 40);
+    assert(hdr_option_parse(HDR_TITLE_WHITE, "0") == 100);
     puts("hdr picture: ok");
 }
 CPP
@@ -176,6 +181,7 @@ int main(void)
     int asked = hdr_picture_now(&h, headroom ? strtof(headroom, NULL) : 2.5f, 203, 1000);
     printf("%d cap=%.0f", asked, h.cap * 10000);
     printf(" tone=%.0f to %.0f", h.tone * 10000, h.peak * 10000);
+    printf(" hud=%.0f x%.3f", h.hud * 10000, hdr_hud_factor());
     puts("");
 }
 C
@@ -192,7 +198,96 @@ check '1 cap=1624' WINMAC_HDR_CAP=1 HEADROOM=8
 check '1 cap=0' WINMAC_HDR_CAP=1 HEADROOM=0
 check '0 cap=0' WINMAC_HDR_CAP=0
 check '1 cap=0 tone=1000 to 508' WINMAC_HDR_TONE_MAP=1
+check '0 cap=0 tone=0 to 0 hud=200 x0.667' WINMAC_HDR_HUD=1
+check '0 cap=0 tone=0 to 0 hud=500 x1.000' WINMAC_HDR_HUD=500
+check '0 cap=0 tone=0 to 0 hud=200 x0.452' WINMAC_HDR_HUD=200 WINMAC_HDR_TITLE_WHITE=442
 
+
+# The HUD's layer in the title's passes: hdr_hud_pass as it is, on made-up command streams, with a texture that is a plain struct.
+{
+    cat <<'CPP'
+#include <assert.h>
+#include <initializer_list>
+#include <stdint.h>
+#include <stdio.h>
+typedef unsigned long long u64; typedef unsigned long NSUInteger; typedef bool BOOL;
+enum { NO, YES, K_PASS = 1, K_END_PASS, K_DRAW, K_DRAW_INDEXED, K_OTHER };
+enum MTLPixelFormat { MTLPixelFormatInvalid, MTLPixelFormatRGBA8Unorm = 70, MTLPixelFormatRGBA8Unorm_sRGB, MTLPixelFormatRGB10A2Unorm = 90, MTLPixelFormatRG11B10Float = 92 };
+struct MTLTexture { NSUInteger width, height, sampleCount; MTLPixelFormat pixelFormat; const void *base; };
+template <class T> struct id : T { id(T t = T()) : T(t) {} explicit operator bool() const { return this->width != 0; } };
+static float factor = 0.5f;
+static float hdr_hud_factor(void) { return factor; }
+static const id<MTLTexture> nil;
+#define __unsafe_unretained
+#define OBJ(handle) (*(id<MTLTexture> *)(uintptr_t)(handle))
+CPP
+    sed -n '/^static BOOL fg_scene_one_draw(/,/^}/p; /^static BOOL fg_scene_layer_size(/,/^}/p' "$BRIDGE/fg-scene.h"
+    sed -n '/^static NSUInteger hdr_hud_w/,/^static u64 hdr_hud_found/p; /^static void hdr_hud_next(/,/^}/p; /^static id<MTLTexture> hdr_hud_pass(/,/^}/p' "$BRIDGE/hdr-hud.h" |
+        sed 's/(__bridge const void \*)(t.parentTexture ?: t)/t.base/'
+    cat <<'CPP'
+// One pass: its target, load action and draws; the words a real one has.
+struct Pass { id<MTLTexture> *t; bool clear; int draws; };
+static id<MTLTexture> frame(std::initializer_list<Pass> passes, int *times)
+{
+    static u64 w[4096];
+    u64 n = 0, starts[32];
+    int count = 0;
+    for (const Pass &p : passes) {
+        starts[count++] = n;
+        w[n] = K_PASS | 53ull << 16;
+        for (int i = 1; i < 53; i++) w[n + i] = 0;
+        w[n + 1] = (u64)(uintptr_t)p.t;
+        w[n + 3] = p.clear;
+        n += 53;
+        w[n++] = K_OTHER | 1ull << 16;
+        for (int i = 0; i < p.draws; i++) w[n++] = (i & 1 ? K_DRAW_INDEXED : K_DRAW) | 1ull << 16;
+        w[n++] = K_END_PASS | 1ull << 16;
+    }
+    id<MTLTexture> found;
+    *times = 0;
+    for (int i = 0; i < count; i++) {
+        id<MTLTexture> layer = hdr_hud_pass(w + starts[i] + 1, w, starts[i] + 53, n);
+        if (layer) found = layer, ++*times;
+    }
+    return found;
+}
+int main(void)
+{
+    int a, b, c, d;
+    id<MTLTexture> scene = MTLTexture{ 2304, 1440, 1, MTLPixelFormatRG11B10Float, &a }, hud = MTLTexture{ 3840, 2400, 1, MTLPixelFormatRGBA8Unorm, &b },
+                   out = MTLTexture{ 2304, 1440, 1, MTLPixelFormatRGB10A2Unorm, &c }, small = MTLTexture{ 1024, 1024, 1, MTLPixelFormatRGBA8Unorm, &d },
+                   same = MTLTexture{ 2304, 1440, 1, MTLPixelFormatRGBA8Unorm_sRGB, &d };
+    int times;
+    auto hud_frame = [&](id<MTLTexture> *layer) {
+        return frame({ { &scene, true, 400 }, { layer, true, 200 }, { layer, false, 3 }, { &scene, false, 1 }, { &out, false, 1 } }, &times);
+    };
+    assert(!hud_frame(&hud)); // no HDR10 picture was presented yet
+    hdr_hud_next(out, true);
+    assert(hud_frame(&hud).base == &b && times == 1);
+    hdr_hud_next(out, true);
+    assert(hud_frame(&same).base == &d && times == 1);
+    hdr_hud_next(out, true);
+    assert(!hud_frame(&small)); // not a layer of the picture's shape
+    hdr_hud_next(out, true); // the layer over the scene twice: made darker once
+    frame({ { &scene, true, 9 }, { &hud, true, 9 }, { &scene, false, 1 }, { &scene, false, 1 } }, &times);
+    assert(times == 1);
+    hdr_hud_next(out, true); // more of the scene after the layer was cleared, several draws: not the HUD's pass
+    frame({ { &scene, true, 9 }, { &hud, true, 9 }, { &scene, false, 7 } }, &times);
+    assert(!times);
+    hdr_hud_next(out, true); // a layer that was not cleared this frame would grow darker each time
+    frame({ { &scene, true, 9 }, { &hud, false, 9 }, { &scene, false, 1 } }, &times);
+    assert(!times);
+    hdr_hud_next(out, false); // an SDR picture
+    assert(!hud_frame(&hud));
+    hdr_hud_next(out, true);
+    factor = 1; // not asked
+    assert(!hud_frame(&hud));
+    puts("hdr hud: ok");
+}
+CPP
+} > "$TMP/hud.cpp"
+"$CXX" -std=c++17 -O1 -Wall -Wno-unused-function -Wno-unused-parameter -Wno-ignored-attributes "$TMP/hud.cpp" -o "$TMP/hud"
+"$TMP/hud"
 
 [ "$(uname)" = Darwin ] || exit 0
 # The whole text through Metal's own compiler, with the present shaders it is added to.
