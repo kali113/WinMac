@@ -86,6 +86,7 @@ struct SwitchesPage: View {
                     Spacer()
                     Text(items.count == 1 ? "1 switch" : "\(items.count) switches").foregroundStyle(.secondary).monospacedDigit().fixedSize()
                 }.padding(.horizontal, 20).padding(.vertical, 10)
+                if s.running { RunningNote(s: s).padding(.horizontal, 20).padding(.bottom, 10) }
                 Divider()
                 if items.isEmpty && !addable {
                     ContentUnavailableView {
