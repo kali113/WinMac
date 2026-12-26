@@ -33,6 +33,9 @@ pub(crate) mod wire_overlay;
 // `WINMAC_RAIN_LAYER`: falling rain goes over the picture after the upscale.
 #[cfg(windows)]
 pub(crate) mod rain_layer;
+// `WINMAC_CHARACTER_GRAPH`: the buffers of the characters' network in two jobs.
+#[cfg(windows)]
+pub(crate) mod character_graph;
 #[cfg(all(test, windows))]
 mod tests;
 

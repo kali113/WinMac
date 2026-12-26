@@ -40,6 +40,8 @@ use crate::queue::Written;
 use winmac_shader::emit::root::{ParamKind, Visibility};
 use winmac_shader::native::RootType;
 
+pub(crate) mod character_graph;
+
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
 /// written by the title between recording and submission are seen.
@@ -241,6 +243,8 @@ pub(crate) struct Segment {
     pub(crate) wire_cover: Option<crate::metal::wire_overlay::Cover>,
     /// `WINMAC_WIRE_OVERLAY`: it ends with an upscale; the frame's wire coverage darkens its output.
     pub(crate) wire_resolve: Option<crate::metal::wire_overlay::Target>,
+    /// `WINMAC_CHARACTER_GRAPH`: what its passes name, and what the GPU copies back for them.
+    character_graph: crate::metal::character_graph::Kept,
 }
 
 impl Segment {
@@ -316,6 +320,7 @@ impl Segment {
         for &(at, len) in &self.gpu_writes {
             crate::watch::notify_written(at, len);
         }
+        self.character_graph.finished();
     }
 }
 

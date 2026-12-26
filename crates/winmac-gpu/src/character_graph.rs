@@ -620,5 +620,10 @@ impl<B> Models<B> {
     }
 }
 
+#[cfg(windows)]
+pub use crate::metal::character_graph::{
+    Prepared, State, available, find, first_sight, keep_live, prepare, record, record_check, takes,
+};
+
 #[cfg(test)]
 mod state_tests;

@@ -2378,6 +2378,19 @@ pub(crate) fn has_newer_table(list: This) -> bool {
     table == NEWER_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr()
 }
 
+/// Whether a command list object is one of our direct lists recorded for Metal.
+///
+/// # Safety
+/// `list` is a live command list object.
+#[cfg(windows)]
+pub(crate) unsafe fn is_direct_metal(list: This) -> bool {
+    // SAFETY: every such object starts with the address of its table.
+    let table = unsafe { list.cast::<*const *const ()>().read() };
+    (table == METAL_LIST_FUNCTIONS.0.as_ptr() || table == METAL_NEWER_LIST_FUNCTIONS.0.as_ptr())
+        // SAFETY: one of ours, by its table.
+        && unsafe { (*list.cast::<List>()).kind } == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
