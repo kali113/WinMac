@@ -61,10 +61,12 @@ int main(void)
             NSError *err = nil;
             id<MTLLibrary> lib = [dev newLibraryWithSource:source(rows) options:nil error:&err];
             if (!lib) { printf("no library: %s\n", err.description.UTF8String); return 1; }
-            id<MTLComputePipelineState> pso[4];
+            NSMutableArray<id<MTLComputePipelineState>> *pso = [NSMutableArray array];
             for (int v = 0; v < 4; v++) {
-                pso[v] = [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[v]] error:&err];
-                if (!pso[v]) { printf("no pipeline: %s\n", err.description.UTF8String); return 1; }
+                id<MTLComputePipelineState> made =
+                    [dev newComputePipelineStateWithFunction:[lib newFunctionWithName:names[v]] error:&err];
+                if (made) [pso addObject:made];
+                else { printf("no pipeline: %s\n", err.description.UTF8String); return 1; }
             }
             double (^run)(int, uint32_t, int) = ^double(int v, uint32_t slot, int threads) {
                 id<MTLCommandBuffer> cb = [queue commandBuffer];
