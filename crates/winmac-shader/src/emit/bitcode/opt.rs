@@ -71,6 +71,8 @@ mod range;
 mod range_tests;
 mod same;
 mod settle;
+#[cfg(test)]
+pub(crate) mod views;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,

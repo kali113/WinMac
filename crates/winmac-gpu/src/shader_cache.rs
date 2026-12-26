@@ -224,6 +224,13 @@ pub fn code_table_loads() -> bool {
     crate::mac_switches::code_table_loads()
 }
 
+/// Whether table constants are read as constant buffers
+/// (`winmac_shader::emit::Options::fast_constants`,
+/// `WINMAC_FAST_CONSTANTS=1`; the rule is in `mac_switches`).
+pub fn fast_constants() -> bool {
+    crate::mac_switches::fast_constants()
+}
+
 /// Whether the dwords of one console load are read four a call
 /// (`winmac_shader::emit::Options::wide_loads`, `WINMAC_SHADER_OPT=64`;
 /// the rule is in `mac_switches`).
@@ -630,6 +637,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And table constants read as constant buffers
+    // (`WINMAC_FAST_CONSTANTS=1`); off, nothing.
+    let key = if options.fast_constants {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"fast constants v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And title-memory reads across a page (`WINMAC_CROSS_PAGE_READS=1`);
     // off, nothing.
     let key = if options.cross_page_reads {
@@ -988,6 +1005,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         halves_whole_wave_no_lds: false,
         halves_group_skip: crate::mac_switches::group_skip(),
         code_table_loads: crate::mac_switches::code_table_loads(),
+        fast_constants: crate::metal::on() && crate::mac_switches::fast_constants(),
         cross_page_reads: crate::mac_switches::cross_page_reads(),
         // Per program (`host_shader_with`, `WINMAC_EXPOSURE_REALTIME`).
         frame_seconds_at: None,
@@ -2001,6 +2019,17 @@ mod tests {
         let lean = winmac_shader::emit::Options { f16_lean: true, ..off };
         assert_ne!(translation_build(lean), translation_build(winmac_shader::emit::Options { f16_const: true, ..lean }));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { f16_const: false, ..off }));
+    }
+
+    /// Table constants read as constant buffers (`Options::fast_constants`)
+    /// change translations, so the cache keys on them; off, the key is the
+    /// one without.
+    #[test]
+    fn the_cache_keys_on_fast_constants() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { fast_constants: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { fast_constants: false, ..off }));
     }
 
     /// f16 results through the host's conversion (`Options::f16_host`)

@@ -403,7 +403,7 @@ pub use sampler::StaticSampler;
 pub use shader::{
     ATOMIC_LOCK_ROUNDS, ATOMIC_LOCK_SPINS, ATOMIC_LOCK_SPINS_DRAWN, ATOMIC_LOCKS, ATOMIC_LOCKS_AT,
     ATOMIC_LOCKS_GAVE_UP_AT, HEAP_SAMPLERS, HEAP_VIEWS, MEMORY_SPACE, NULL_BUFFER_VIEW,
-    NULL_STRUCTURE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
+    NULL_STRUCTURE_VIEW, READABLE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
     VIEW_READS, VIEW_READS_VERIFY, VIEW_SIGNED, VIEW_STRIDE_BITS, VIEW_STRIDES, VIEW_WRITE_BITS,
     VIEW_WRITES, VIEW_WRITES_BYTES, MESH_INDICES, MESH_VERTICES, mesh_memory_why, rect_corners_why,
 };
@@ -1054,6 +1054,14 @@ pub struct Options {
     /// table (their display LUT of one value). The shader cache keys on
     /// it. Mac.
     pub code_table_loads: bool,
+    /// Scalar loads at a constant offset from a constant buffer in a
+    /// descriptor table read it as a constant buffer, not as a raw one, so
+    /// that Metal's compiler may read it once for all threads
+    /// (`lower::constants`; `WINMAC_FAST_CONSTANTS=1`). The same values.
+    /// Only for the native Metal backend, whose heap entries serve both
+    /// kinds and which keeps [`READABLE_VIEW`]. The shader cache keys on
+    /// it. Mac.
+    pub fast_constants: bool,
     /// A read of title memory of more than a dword (scalar and global
     /// loads, root views read as title memory) whose bytes reach the next
     /// 64 KiB page looks that page up as well, in the lanes whose read
@@ -1632,6 +1640,15 @@ pub fn code_table_loads() -> u32 {
     lower::take_code_table_loads()
 }
 
+/// Scalar loads of constants in the translations this thread made since the
+/// last call: from constant buffers in descriptor tables, those
+/// `Options::fast_constants` reads as constant buffers (counted without it
+/// too) and those it leaves as raw reads; and from buffers of the resource
+/// heap itself, always raw reads (mac). A program lowered twice counts twice.
+pub fn constant_loads() -> [u32; 3] {
+    lower::take_constant_loads()
+}
+
 /// Wave64 compute programs of more than 32 threads that load a UAV (or run
 /// an atomic on one) after a UAV store with no group barrier between, which
 /// the console's lockstep orders and 32-lane host waves do not
@@ -1898,6 +1915,7 @@ fn emit_form_with(
             bvh_branch: options.bvh_branch,
             descriptor_as_data: options.descriptor_as_data,
             code_table_loads: options.code_table_loads,
+            fast_constants: options.fast_constants,
             cross_page_reads: options.cross_page_reads,
             frame_seconds_at: options.frame_seconds_at,
             lds_rounds: options.lds_rounds,
