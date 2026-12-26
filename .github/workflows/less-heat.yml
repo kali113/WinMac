@@ -1,25 +1,25 @@
 # A build check for branches of this fork. It is on a branch of its own and never part of a pull request.
-name: New sources
+name: Less heat
 on:
   push:
-    branches: [ci/mac-new-sources]
+    branches: [ci/mac-less-heat]
 permissions:
   contents: read
 concurrency:
-  group: new-sources
+  group: less-heat
   cancel-in-progress: true
 jobs:
   mac:
     strategy:
       fail-fast: false
       matrix:
-        os: [xcode-27, macos-26]
+        os: [xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: check/new-sources
+          ref: test/less-heat
           persist-credentials: false
       - name: Machine
         run: |
@@ -31,7 +31,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           r=0
-          for t in view-pool plain-textures placed-atomic; do echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }; done
+          for t in raster-diff; do echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }; done
           exit $r
       - name: Windows compiler
         if: ${{ !cancelled() }}
