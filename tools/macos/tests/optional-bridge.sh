@@ -8,9 +8,9 @@ sed -n '/^# 8\. The native Metal bridge/,/^# Leave the running app/p' setup.sh >
 # Substitute a compiler failure in the actual optional helper build.
 sed -n '/^guard=/,/^fi$/p' tools/macos/metal-bridge.sh | sed 's|/usr/bin/clang|./clang|' > "$work/guard-step"
 cd "$work"
-mkdir -p tools/macos/fsr4 tools/metal/{bridge,frame-replay,fg-projection} bin
+mkdir -p tools/macos/fsr4 tools/metal/{bridge,frame-replay,fg-projection,fsr4} bin
 touch tools/metal/bridge/{dualsense.m,dualsense-volume.m,dualsense-usb.h} tools/metal/frame-replay/frame-capture.h
-touch tools/macos/fsr4/build.sh bin/x86_64-w64-mingw32-gcc
+touch tools/macos/fsr4/{build.sh,simd_kernels.py} tools/metal/fsr4/simd_kernels.metal bin/x86_64-w64-mingw32-gcc
 chmod +x bin/x86_64-w64-mingw32-gcc
 cat > clang <<'SH'
 #!/bin/sh
