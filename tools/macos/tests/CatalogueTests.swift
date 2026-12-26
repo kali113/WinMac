@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // swiftc tools/macos/{launcher/{Launch,CommunityModel,Catalogue,ConfigFacts},tests/CatalogueTests}.swift -o target/test-catalogue && target/test-catalogue
 import Foundation
 
@@ -10,7 +11,155 @@ struct CatalogueTests {
         tabs(c)
         goals(c)
         facts(c)
+        everySwitchWorks(c)
+        try choicesInTheGame(c)
+        hdrAdvice(c)
         print("Catalogue: \(c.switches.count) switches, \(c.chips.chips.count) chips, settings tabs and goals passed")
+    }
+
+    /// All switches changes each switch right in its list: a value chosen there reaches the game, or the row says why not.
+    static func everySwitchWorks(_ c: Catalogue) {
+        // These become other switches on the way (Settings.environment), or are set by the launcher itself.
+        let turnedInto = [upscaler.id: "WINMAC_FSR4", wineRuntime.id: "WINMAC_WINE_ARM64"]
+        let automatic: Set = ["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_GAME_EXE", "WINMAC_WINE_ARM64",
+                              "WINMAC_ARM64_TRANSLATOR", "WINMAC_FSR4", "WINMAC_FSR4_MODE", "BRIDGE_DIR"]
+        var reasons = Set<String>()
+        for rays in [nil, "0", "1", "compute", "hybrid"] as [String?] {
+            for pad in [nil, "1"] as [String?] {
+                var base = Settings()
+                base.values["RAYS"] = rays
+                base.values["WINMAC_DUALSENSE"] = pad
+                for info in c.switches where !automatic.contains(info.key) && !["RAYS", "WINMAC_DUALSENSE"].contains(info.key) {
+                    var s = base
+                    let option = PadOptions.byKey[info.key] ?? allOptions.first { $0.id == info.key }
+                    let value = info.key == PadOptions.rgb ? "2864FF" : option?.choices.first?.0 ?? info.choices?.last ?? "7"
+                    let before = s.blocked(info.key)
+                    s.choose(info.key, value)
+                    precondition(s.chosen(info.key) != nil, "\(info.key) was not kept")
+                    precondition((s.values[info.key] == nil) != (s.extra[info.key] == nil), "\(info.key) is kept in one place")
+                    if let before {
+                        precondition(!before.contains(" above") && !before.contains("under "), "\(info.key): \(before)")
+                        reasons.insert(before)
+                    } else {
+                        let environment = s.environment
+                        precondition(environment[info.key] ?? environment[turnedInto[info.key] ?? ""] != nil, "\(info.key) does not reach the game with RAYS \(rays ?? "unset")")
+                    }
+                    s.choose(info.key, nil)
+                    precondition(s.chosen(info.key) == nil, "\(info.key) does not go back to its default")
+                }
+            }
+        }
+        precondition(reasons.contains("Works when Lighting is set to Compute rays.") && reasons.contains("Turn on Native DualSense input."), "\(reasons)")
+        var s = Settings()
+        s.choose("WINMAC_OUTPUT", "3840x2160")
+        precondition(s.chosen("WINMAC_OUTPUT") == nil, "Series S does not have this size")
+        s.choose("WINMAC_CONSOLE", "series-x")
+        s.choose("WINMAC_OUTPUT", "3840x2160")
+        precondition(s.chosen("WINMAC_OUTPUT") == "3840x2160")
+        s.choose("WINMAC_CONSOLE", nil)
+        precondition(s.chosen("WINMAC_OUTPUT") == nil, "and it goes when Series X does")
+    }
+
+    /// What F10 saves in the game beats the launcher by the engine's rules, is named, and can be taken back.
+    static func choicesInTheGame(_ c: Catalogue) throws {
+        // On macOS 15 there is no frame generation, so a choice about it wins over nothing: the rules are tested as on macOS 26.
+        let macOS26 = Settings.frameGeneration
+        defer { Settings.frameGeneration = macOS26 }
+        Settings.frameGeneration = true
+        // The names and values are those of the engine's own table.
+        let table = try String(contentsOfFile: "crates/winmac-hle/src/settings/options.rs", encoding: .utf8)
+        func pairs(_ text: Substring) -> [String] {
+            var found: [String] = [], rest = text
+            while let start = rest.range(of: "c(\"") , let middle = rest[start.upperBound...].range(of: "\", "), let end = rest[middle.upperBound...].range(of: ")") {
+                found.append("\(rest[start.upperBound..<middle.lowerBound])=\(Double(rest[middle.upperBound..<end.lowerBound])!)")
+                rest = rest[end.upperBound...]
+            }
+            return found
+        }
+        func constant(_ name: String) -> [String] {
+            let start = table.range(of: "const \(name): &[Choice] = &[")!
+            return pairs(table[start.upperBound..<table[start.upperBound...].range(of: "];")!.lowerBound])
+        }
+        for choice in F10.choices {
+            let start = table.range(of: "key: \"\(choice.key)\",")!, block = table[start.upperBound...]
+            let line = block[block.range(of: "choices: ")!.upperBound..<block.range(of: "when: ")!.lowerBound]
+            let engine = line.hasPrefix("SWITCH") ? constant("SWITCH") : line.hasPrefix("STRENGTH") ? constant("STRENGTH") : pairs(line)
+            // Names of filters and scalers are switch values themselves; the engine numbers them.
+            let ours = choice.values.enumerated().map { "\($1.word)=\(Double($1.value) ?? Double($0))" }
+            precondition(engine == ours, "\(choice.key): engine \(engine), launcher \(ours)")
+            precondition(c[choice.target] != nil, "\(choice.target) is not described")
+        }
+
+        let file = """
+        ; Values: default, nearest, linear, metalfx. present_filter = linear is an example.
+        [picture]
+        resolution = 1920x1080
+        present_filter = Nearest ; mine
+        frame_counter = default
+        frame_generation = off
+        vignette = off
+        detail_distance = 1.0
+        taa = 0
+        [controls]
+        mouse_speed = 3x
+        """
+        for ends in ["\n", "\r\n"] {
+            let text = file.replacingOccurrences(of: "\n", with: ends) + ends
+            let saved = F10.read(text)
+            precondition(saved == ["resolution": "1920x1080", "present_filter": "Nearest", "frame_generation": "off", "vignette": "off",
+                                   "detail_distance": "1.0", "taa": "0", "mouse_speed": "3x"], "\(saved)")
+            var s = Settings()
+            func wins() -> Set<String> { Set(F10.wins(saved, over: s, in: c).map(\.key)) }
+            // Old names such as resolution are not read by the game any more, so they beat nothing.
+            precondition(wins() == ["present_filter", "frame_generation", "vignette", "detail_distance", "mouse_speed"], "\(wins())")
+            // The launcher's own choice of these two beats F10; of the filter and the distance it does not.
+            s.choose("WINMAC_METALFX_FG", "1"); s.choose("WINMAC_VIGNETTE", "1")
+            s.choose("WINMAC_METAL_PRESENT_FILTER", "linear"); s.choose("WINMAC_DRAW_SCALE", "0.5")
+            precondition(wins() == ["present_filter", "detail_distance", "mouse_speed"], "\(wins())")
+            // The same value on both sides is no conflict.
+            s.choose("WINMAC_METAL_PRESENT_FILTER", "nearest"); s.choose("WINMAC_DRAW_SCALE", "1.0"); s.choose("WINMAC_MOUSE_SENS", "3")
+            precondition(wins().isEmpty, "\(wins())")
+
+            let cleared = F10.setting(text, ["present_filter": "default", "mouse_speed": "default", "missing": "1"])
+            precondition(cleared == text.replacingOccurrences(of: "present_filter = Nearest ;", with: "present_filter = default ;")
+                .replacingOccurrences(of: "= 3x", with: "= default"), cleared)
+            precondition(F10.setting(cleared, ["present_filter": "Nearest", "mouse_speed": "3x"]) == text, "Undo gives the same file")
+        }
+        // The frame-rate limit is the title's own unless the launcher asks for one.
+        var s = Settings()
+        precondition(F10.wins(["frame_rate": "30"], over: s, in: c).isEmpty)
+        s.choose("WINMAC_FRAME_RATE", "60")
+        precondition(F10.wins(["frame_rate": "30"], over: s, in: c).map(\.chosen) == ["30"])
+        precondition(F10.wins(["detail_distance": "1"], over: Settings(), in: c).map { $0.chosen + $0.asked } == ["100%70% (default)"])
+        // FSR 4 runs on the temporal path.
+        precondition(F10.wins(["upscaler": "temporal"], over: s, in: c).isEmpty)
+        precondition(F10.wins(["upscaler": "spatial"], over: s, in: c).map(\.asked) == ["FSR 4 Lite (default)"])
+        // A pad's choices count once native input is on.
+        s.choose("WINMAC_DUALSENSE_GRIP", "5")
+        precondition(F10.wins(["dualsense_grip": "off"], over: s, in: c).isEmpty)
+        s.choose("WINMAC_DUALSENSE", "1")
+        precondition(F10.wins(["dualsense_grip": "off"], over: s, in: c).map(\.id) == ["WINMAC_DUALSENSE_GRIP"])
+    }
+
+    /// HDR is offered only where it helps generated frames, and only to a player who has not chosen about it.
+    static func hdrAdvice(_ c: Catalogue) {
+        func asked(_ change: (inout Settings) -> Void = { _ in }, f10: [String: String] = [:], family: Int? = 10, screen: Bool = true) -> Bool {
+            var s = Settings()
+            change(&s)
+            return HDRAdvice.wanted(s, f10: f10, chips: c.chips, family: family, screen: screen)
+        }
+        let macOS26 = Settings.frameGeneration
+        defer { Settings.frameGeneration = macOS26 }
+        Settings.frameGeneration = true
+        precondition(asked(), "frame generation is on by default")
+        precondition(!asked(screen: false) && !asked(family: 9) && !asked(family: nil), "no HDR screen, or another way to make frames")
+        for value in ["0", "1"] { precondition(!asked({ $0.choose("WINMAC_HDR", value) }), "chosen in Settings") }
+        for value in ["off", "on"] { precondition(!asked(f10: ["hdr": value]), "chosen in the game") }
+        precondition(!asked({ $0.choose("WINMAC_METALFX_FG", "0") }) && !asked(f10: ["frame_generation": "off"]), "no generated frames")
+        precondition(asked({ $0.choose("WINMAC_METALFX_FG", "1") }, f10: ["frame_generation": "off"]), "the launcher's choice wins")
+        precondition(!asked({ $0.choose(upscaler.id, "spatial") }), "frame generation needs a temporal upscaler")
+        Settings.frameGeneration = false
+        precondition(!asked(), "nor before macOS 26")
     }
 
     static func entries(_ c: Catalogue) {
