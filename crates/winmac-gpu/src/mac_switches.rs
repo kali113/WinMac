@@ -365,6 +365,109 @@ pub(crate) fn dxil_fast_math() -> bool {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::light_descalar` applies: only with
+/// `WINMAC_LIGHT_DESCALAR=1`.
+pub(crate) fn light_descalar() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_LIGHT_DESCALAR").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_LIGHT_DESCALAR=1: lanes of light loops in translated compute shaders take their own lights");
+        }
+        on
+    })
+}
+
+/// `winmac_shader::emit::Options::lazy_mat_sink`: `WINMAC_LAZY_MAT_SINK=1` or
+/// `2`; anything else is off.
+pub(crate) fn lazy_mat_sink() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = match std::env::var("WINMAC_LAZY_MAT_SINK").ok().as_deref().map(str::trim) {
+            Some("1") => 1,
+            Some("2") => 2,
+            _ => 0,
+        };
+        if level != 0 {
+            tracing::info!(level, "WINMAC_LAZY_MAT_SINK: reads of read-only buffers move down to where translated shaders use them");
+        }
+        level
+    })
+}
+
+/// Whether `winmac_shader::emit::Options::remat_ro` applies: only with
+/// `WINMAC_REMAT_RO=1`.
+pub(crate) fn remat_ro() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_REMAT_RO").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_REMAT_RO=1: reads of read-only buffers are made again where translated shaders use them");
+        }
+        on
+    })
+}
+
+/// Whether `winmac_shader::emit::Options::remat_cheap` applies: only with
+/// `WINMAC_REMAT_CHEAP=1`.
+pub(crate) fn remat_cheap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_REMAT_CHEAP").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_REMAT_CHEAP=1: cheap values are made again after crowded blocks of translated shaders");
+        }
+        on
+    })
+}
+
+/// `winmac_shader::emit::Options::tgsm_spill`: `WINMAC_TGSM_SPILL=1` or `2`;
+/// anything else is off.
+pub(crate) fn tgsm_spill() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = tgsm_spill_from(std::env::var("WINMAC_TGSM_SPILL").ok().as_deref());
+        if level != 0 {
+            tracing::info!(level, "WINMAC_TGSM_SPILL: long-lived values of large compute programs wait in thread-group shared memory");
+        }
+        level
+    })
+}
+
+fn tgsm_spill_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    }
+}
+
+/// Whether `winmac_shader::emit::Options::first_lane` applies: only with
+/// `WINMAC_FIRST_LANE=1`.
+pub(crate) fn first_lane() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_FIRST_LANE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_FIRST_LANE=1: needless reads of the wave's first lane are left out of translated shaders");
+        }
+        on
+    })
+}
+
+/// Whether `winmac_shader::emit::Options::typed_fuse` applies: only with
+/// `WINMAC_TYPED_FUSE=1`.
+pub(crate) fn typed_fuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_TYPED_FUSE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_TYPED_FUSE=1: typed buffer reads that branch alike share one branch in translated shaders");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

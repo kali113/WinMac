@@ -68,7 +68,9 @@ pub(crate) mod check;
 mod group;
 mod guard;
 mod lanes;
+mod lazy_mat_sink;
 mod logic;
+mod light_descalar;
 mod meet;
 #[cfg(test)]
 mod lanes_tests;
@@ -82,6 +84,11 @@ mod same;
 mod settle;
 #[cfg(test)]
 pub(crate) mod views;
+mod remat_ro;
+mod remat_cheap;
+mod first_lane;
+mod typed_fuse;
+mod tgsm_spill;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -2179,9 +2186,152 @@ mod tests {
         /// The operands of the block's last read (to read the place again,
         /// and to store to it).
         last: Option<(V, V)>,
+        /// The views and functions of programs that read and write buffers.
+        views: Option<Views>,
+    }
+
+    /// A raw buffer view that is not a UAV, one that is, and what reads and
+    /// writes them.
+    #[derive(Clone, Copy)]
+    struct Views {
+        read_only: V,
+        written: V,
+        load: V,
+        store: V,
+    }
+
+    impl Views {
+        fn new(m: &mut Module, b: usize) -> Views {
+            let (i8t, i32t, f32t, void) = (m.int(8), m.int(32), m.float(), m.void());
+            let i8p = m.ptr(i8t);
+            let handle = m.named_struct("dx.types.Handle", vec![i8p]);
+            let props = m.named_struct("dx.types.ResourceProperties", vec![i32t, i32t]);
+            let ret = m.named_struct("dx.types.ResRet.f32", vec![f32t, f32t, f32t, f32t, i32t]);
+            let ty = m.func_ty(handle, vec![i32t, handle, props]);
+            m.ptr(ty);
+            let annotate = m.function("dx.op.annotateHandle", ty, Some(Attr::ReadNone), false);
+            let ty = m.func_ty(ret, vec![i32t, handle, i32t, i32t, i8t, i32t]);
+            m.ptr(ty);
+            let load = m.function("dx.op.rawBufferLoad.f32", ty, Some(Attr::ReadOnly), false);
+            let ty = m.func_ty(void, vec![i32t, handle, i32t, i32t]);
+            m.ptr(ty);
+            let store = m.function("dx.op.rawBufferStore.i32", ty, None, false);
+            let (raw, zero, code) = (m.undef(handle), m.i32(0), m.i32(216));
+            let mut view = |flags: u32| {
+                let kind = m.i32(flags);
+                let word = m.aggregate(props, &[kind, zero]);
+                m.call(b, annotate, vec![code, raw, word])
+            };
+            let (read_only, written) = (view(11), view(11 | 1 << 12));
+            Views { read_only, written, load, store }
+        }
     }
 
     impl Gen {
+        /// Dwords `count` of the read-only view (or the written one) from
+        /// `at`, as a register.
+        fn load(&mut self, view: V, at: V, count: u32) -> Vec<V> {
+            let v = self.views.unwrap();
+            let c = self.cur;
+            let m = &mut self.k.m;
+            let (i32t, code, align) = (m.int(32), m.i32(139), m.i32(4));
+            let (none, mask) = (m.undef(i32t), m.i8((1 << count) - 1));
+            let r = m.call(c, v.load, vec![code, view, at, none, mask, align]);
+            (0..count)
+                .map(|k| {
+                    let x = m.extract(c, r, k);
+                    m.cast(c, Cast::Bitcast, x, i32t)
+                })
+                .collect()
+        }
+
+        /// A read at a constant place or one register and a constant on, or
+        /// a store.
+        fn buffers(&mut self) {
+            let v = self.views.unwrap();
+            let c = self.cur;
+            let d = self.next(self.regs.len() as u64) as usize;
+            let k = 4 * self.next(8) as u32;
+            let k = self.k.m.i32(k);
+            let at = if self.next(2) == 0 {
+                k
+            } else {
+                let x = self.reg();
+                let op = [Bin::Add, Bin::Or][self.next(2) as usize];
+                self.k.m.bin(c, op, x, k)
+            };
+            match self.next(10) {
+                8 | 9 => {
+                    // Often the condition of the last one.
+                    let c = match self.conds.last().copied() {
+                        Some(c) if self.next(3) != 0 => c,
+                        _ => self.cond(),
+                    };
+                    self.regs[d] = self.typed(c, at);
+                }
+                0 => {
+                    let (code, x) = (self.k.m.i32(140), self.regs[d]);
+                    self.k.m.call(c, v.store, vec![code, v.written, at, x]);
+                }
+                1 => self.regs[d] = self.load(v.written, at, 1)[0],
+                n => {
+                    let got = self.load(v.read_only, at, 1 + (n as u32 & 1));
+                    for (j, x) in got.into_iter().enumerate() {
+                        let n = self.regs.len();
+                        self.regs[(d + j) % n] = x;
+                    }
+                }
+            }
+        }
+
+        /// A read of one kind or another, as typed buffers are read.
+        fn typed(&mut self, c: V, at: V) -> V {
+            let v = self.views.unwrap();
+            let i32t = self.k.m.int(32);
+            let [yes, no, join] = [0; 3].map(|_| self.k.m.new_block());
+            self.k.m.terminate(self.cur, Term::CondBr(c, yes, no));
+            self.cur = yes;
+            let a = self.load(v.read_only, at, 1)[0];
+            self.cur = no;
+            let b = self.load(v.written, at, 1)[0];
+            self.k.m.terminate(yes, Term::Br(join));
+            self.k.m.terminate(no, Term::Br(join));
+            let p = self.k.m.phi(join, i32t);
+            self.k.m.set_phi(p, vec![(a, yes), (b, no)]);
+            self.cur = join;
+            self.last = None;
+            p
+        }
+
+        /// A table of rows read here, for a loop that picks one of them.
+        fn rows(&mut self) -> Vec<V> {
+            let v = self.views.unwrap();
+            let (rows, base) = (3 + self.next(3) as u32, self.reg());
+            let op = [Bin::Add, Bin::Or][self.next(2) as usize];
+            (0..rows)
+                .map(|k| {
+                    let off = self.k.m.i32(16 + 16 * k);
+                    let at = self.k.m.bin(self.cur, op, base, off);
+                    self.load(v.read_only, at, 1)[0]
+                })
+                .collect()
+        }
+
+        /// `rows[n]`, by one comparison and select for each row.
+        fn pick(&mut self, rows: &[V]) {
+            let c = self.cur;
+            let d = self.next(self.regs.len() as u64) as usize;
+            let (x, seven) = (self.reg(), self.k.m.i32(7));
+            let n = self.k.m.bin(c, Bin::And, x, seven);
+            let mut got = self.reg();
+            for (k, &row) in rows.iter().enumerate() {
+                let k = self.k.m.i32(k as u32);
+                let is = self.k.m.cmp(c, pred::EQ, n, k);
+                got = self.k.m.select(c, is, row, got);
+            }
+            self.regs[d] = got;
+        }
+
         fn next(&mut self, n: u64) -> u64 {
             self.rng ^= self.rng << 13;
             self.rng ^= self.rng >> 7;
@@ -2238,6 +2388,9 @@ mod tests {
         }
 
         fn statement(&mut self) {
+            if self.views.is_some() && self.next(3) == 0 {
+                return self.buffers();
+            }
             let c = self.cur;
             let d = self.next(self.regs.len() as u64) as usize;
             let i32t = self.k.m.int(32);
@@ -2264,7 +2417,10 @@ mod tests {
                 }
                 7 => {
                     let (x, y) = (self.value(), self.value());
-                    let f = [self.k.pure, self.input, self.table, self.wave][self.next(4) as usize];
+                    // With buffers, no wave operations: `check::run` gives them
+                    // another value for each block more a pass makes.
+                    let kinds = if self.views.is_some() { 3 } else { 4 };
+                    let f = [self.k.pure, self.input, self.table, self.wave][self.next(kinds) as usize];
                     self.k.m.call(c, f, vec![x, y])
                 }
                 8 | 9 => {
@@ -2331,6 +2487,9 @@ mod tests {
         fn branch(&mut self, depth: u32) {
             let c = self.cond();
             let i32t = self.k.m.int(32);
+            // Tables read above, picked from in one side.
+            let tables = if self.views.is_some() { self.next(4).saturating_sub(1) } else { 0 };
+            let rows: Vec<Vec<V>> = (0..tables).map(|_| self.rows()).collect();
             let (then, other, join) = (
                 self.k.m.new_block(),
                 self.k.m.new_block(),
@@ -2340,6 +2499,12 @@ mod tests {
             let (before, known) = (self.regs.clone(), self.conds.len());
             self.cur = then;
             self.last = None;
+            if self.views.is_some() && self.next(4) == 0 {
+                self.statement();
+            }
+            for rows in &rows {
+                self.pick(rows);
+            }
             self.code(depth);
             let (then_regs, then_end) = (std::mem::replace(&mut self.regs, before), self.cur);
             self.k.m.terminate(then_end, Term::Br(join));
@@ -2369,6 +2534,7 @@ mod tests {
             let i32t = self.k.m.int(32);
             let (head, exit) = (self.k.m.new_block(), self.k.m.new_block());
             let before = self.cur;
+            let rows = if self.views.is_some() && self.next(2) == 0 { self.rows() } else { Vec::new() };
             self.k.m.terminate(before, Term::Br(head));
             let entering = self.regs.clone();
             let joins: Vec<V> = (0..self.regs.len())
@@ -2379,6 +2545,9 @@ mod tests {
             let known = self.conds.len();
             self.cur = head;
             self.last = None;
+            if !rows.is_empty() {
+                self.pick(&rows);
+            }
             self.code(depth);
             let one = self.k.m.i32(1);
             let next = self.k.m.bin(self.cur, Bin::Add, count, one);
@@ -2405,6 +2574,11 @@ mod tests {
     }
 
     fn random_program(seed: u64) -> Module {
+        random_program_with(seed, false)
+    }
+
+    /// With `buffers`, one that reads and writes raw buffers too.
+    fn random_program_with(seed: u64, buffers: bool) -> Module {
         let mut k = kit();
         let i32t = k.m.int(32);
         let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
@@ -2423,6 +2597,7 @@ mod tests {
             false,
         );
         let b = k.b;
+        let views = buffers.then(|| Views::new(&mut k.m, b));
         let mut g = Gen {
             k,
             rng: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -2433,6 +2608,7 @@ mod tests {
             table,
             wave,
             last: None,
+            views,
         };
         for r in 0..5 {
             let (x, y) = (g.k.m.i32(r), g.k.m.i32(r * 3));
@@ -2448,6 +2624,72 @@ mod tests {
         }
         g.k.m.terminate(g.cur, Term::Ret);
         g.k.m
+    }
+
+    /// The passes that keep fewer values in registers, one after another as
+    /// a translation runs them, with limits that let them act on small
+    /// programs: what each leaves does what the program did.
+    #[test]
+    fn the_register_passes_together_leave_what_random_programs_do() {
+        let mut acted = [0usize; 7];
+        for seed in 1..=600u64 {
+            let mut m = random_program_with(seed, true);
+            check::ssa(&m).unwrap();
+            let run = |m: &Module| -> Vec<_> { (0..6).map(|s| check::run(m, s)).collect() };
+            let before = run(&m);
+            assert!(before.iter().all(|(e, _)| !e.iter().any(|e| e.0.starts_with("error"))), "seed {seed}");
+            if seed % 2 == 0 {
+                m.optimise(ALL);
+            }
+            for pass in 0..acted.len() {
+                let near = remat_ro::Limits { span: 2, blocks: 16 };
+                acted[pass] += usize::from(match pass {
+                    0 => m.typed_fuse() != 0,
+                    1 => m.sink_table_mux_loops() != 0,
+                    2 => m.sink_rows() != 0,
+                    3 => m.sink_loads(0) != 0,
+                    4 => m.remat_ro_within(false, near, near, near, usize::MAX),
+                    5 => m.remat_cheap_from(1),
+                    _ => m.tgsm_spill_from(1 + (seed % 3 != 0) as u8, 32, true),
+                });
+                check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}, pass {pass}: {e}"));
+                assert!(run(&m) == before, "seed {seed}, pass {pass}");
+            }
+            m.write();
+        }
+        assert!(acted.iter().all(|&n| n >= 10), "{acted:?}");
+    }
+
+    #[test]
+    fn made_again_values_leave_what_random_programs_store() {
+        let mut moved = 0;
+        for seed in 1..=400u64 {
+            let mut m = random_program(seed);
+            let before: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+            moved += usize::from(m.remat_cheap_from(1));
+            check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            let after: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+            assert!(before == after, "seed {seed}");
+            m.write();
+        }
+        assert!(moved > 0, "no program had a value to move");
+    }
+
+    #[test]
+    fn spilled_values_leave_what_random_programs_store() {
+        let mut spilled = 0;
+        for seed in 1..=400u64 {
+            for (level, threads) in [(1, 32), (2, 32), (2, 64)] {
+                let mut m = random_program(seed);
+                let before: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+                spilled += usize::from(m.tgsm_spill_from(level, threads, true));
+                check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}, level {level}: {e}"));
+                let after: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+                assert!(before == after, "seed {seed}, level {level}");
+                m.write();
+            }
+        }
+        assert!(spilled > 0, "no program had a value to spill");
     }
 
     #[test]

@@ -61,6 +61,10 @@ fn lowered() -> lower::Lowered {
 }
 
 fn lowered_with(mac: lower::Mac) -> lower::Lowered {
+    lowered_words(ROUND_TRIP_WAVE32, mac)
+}
+
+fn lowered_words(words: &[u32], mac: lower::Mac) -> lower::Lowered {
     let range = |kind, slot| UsedResource {
         kind,
         root: RootType::Table,
@@ -95,7 +99,7 @@ fn lowered_with(mac: lower::Mac) -> lower::Lowered {
             rsrc2: 4 << 1,
             threads: [32, 1, 1],
         }),
-        code: ROUND_TRIP_WAVE32
+        code: words
             .iter()
             .flat_map(|w| w.to_le_bytes())
             .collect(),
@@ -153,6 +157,34 @@ fn shader() -> HostShader {
         host_reads: Default::default(),
         reach: None,
     }
+}
+
+/// Two typed reads of one view in a row share one branch with
+/// `Options::typed_fuse`.
+#[test]
+fn typed_reads_in_a_row_share_a_branch() {
+    use super::bitcode::opt;
+    use super::shader::{CleanScope, TypedFuseScope};
+
+    let typed = ROUND_TRIP_WAVE32.iter().position(|&w| w == 0xE01C_2000).unwrap();
+    let last = ROUND_TRIP_WAVE32.iter().position(|&w| w == 0x8006_0C00).unwrap();
+    // As the round trip, without the typed store and the read of the UAV.
+    let mut twice = ROUND_TRIP_WAVE32[..typed].to_vec();
+    twice.extend([
+        0xE00C_2000,
+        0x8006_0500, // buffer_load_format_xyzw v[5:8], v0, s[24:27], 0 idxen
+        0x4A16_0081, // v_add_nc_u32 v11, 1, v0
+        0xE00C_2000,
+        0x8006_0C0B, // buffer_load_format_xyzw v[12:15], v11, s[24:27], 0 idxen
+    ]);
+    twice.extend(&ROUND_TRIP_WAVE32[last + 1..]);
+    let emit = |words: &[u32], on: bool| {
+        let _clean = CleanScope::new(opt::ALL);
+        let _pass = TypedFuseScope::new(on);
+        lowered_words(words, Default::default()).dxil
+    };
+    let (off, on) = (emit(&twice, false), emit(&twice, true));
+    assert!(on.len() < off.len(), "{} {}", on.len(), off.len());
 }
 
 #[test]

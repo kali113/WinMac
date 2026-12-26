@@ -473,6 +473,71 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_LIGHT_DESCALAR=1`; off, nothing.
+    let key = if options.light_descalar {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"light descalar v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_LAZY_MAT_SINK=1`; off, nothing.
+    let key = if options.lazy_mat_sink != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lazy mat sink v1");
+        h.update(&[options.lazy_mat_sink]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_REMAT_RO=1`; off, nothing.
+    let key = if options.remat_ro {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"remat ro v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_REMAT_CHEAP=1`; off, nothing.
+    let key = if options.remat_cheap {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"remat cheap v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_TGSM_SPILL`; off, nothing.
+    let key = if options.tgsm_spill != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"tgsm spill v1");
+        h.update(&[options.tgsm_spill]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_FIRST_LANE=1`; off, nothing.
+    let key = if options.first_lane {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first lane v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_TYPED_FUSE=1`; off, nothing.
+    let key = if options.typed_fuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"typed fuse v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -993,6 +1058,13 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         native_f16: crate::mac_switches::native_f16(),
         f16_lean: crate::mac_switches::f16_lean(),
         f16_const: crate::mac_switches::f16_const(),
+        light_descalar: crate::mac_switches::light_descalar(),
+        lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
+        remat_ro: crate::mac_switches::remat_ro(),
+        remat_cheap: crate::mac_switches::remat_cheap(),
+        tgsm_spill: crate::mac_switches::tgsm_spill(),
+        first_lane: crate::mac_switches::first_lane(),
+        typed_fuse: crate::mac_switches::typed_fuse(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1889,6 +1961,61 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(own));
         let queries = winmac_shader::emit::Options { ray_queries: true, ..off };
         assert_ne!(translation_build(queries), translation_build(winmac_shader::emit::Options { ray_queries: true, ..own }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_light_descalar() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { light_descalar: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_lazy_mat_sink() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { lazy_mat_sink: 1, ..off };
+        let two = winmac_shader::emit::Options { lazy_mat_sink: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_remat_ro() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { remat_ro: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_remat_cheap() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { remat_cheap: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_each_tgsm_spill_level() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { tgsm_spill: 1, ..off };
+        let two = winmac_shader::emit::Options { tgsm_spill: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_first_lane() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { first_lane: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_typed_fuse() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { typed_fuse: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
     }
 
     #[test]

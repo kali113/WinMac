@@ -949,6 +949,39 @@ pub struct Options {
     /// binary16 ALU rounds once to nearest even and keeps denormals. The shader
     /// cache keys on it. Mac.
     pub native_f16: bool,
+    /// In compute loops over light masks that the wave walks together, each lane
+    /// takes its own next light (`bitcode::opt::light_descalar`;
+    /// `WINMAC_LIGHT_DESCALAR=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub light_descalar: bool,
+    /// Values of read-only buffers read long before their use are read where they
+    /// are used (`bitcode::opt::lazy_mat_sink`; `WINMAC_LAZY_MAT_SINK`): 0 off, 1
+    /// tables that loops read, 2 any table and smaller programs. The same
+    /// results. The shader cache keys on it. Mac.
+    pub lazy_mat_sink: u8,
+    /// Reads of read-only buffers are made again where their values are used,
+    /// not held in registers from far above (`bitcode::opt::remat_ro`;
+    /// `WINMAC_REMAT_RO=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub remat_ro: bool,
+    /// Cheap values are made again where they are read, so that they are not
+    /// held across crowded blocks (`bitcode::opt::remat_cheap`;
+    /// `WINMAC_REMAT_CHEAP=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub remat_cheap: bool,
+    /// Long-lived values of large compute programs wait in thread-group shared
+    /// memory (`bitcode::opt::tgsm_spill`; `WINMAC_TGSM_SPILL`): 0 off, 1 one
+    /// place for each value, 2 shared places and more programs. The same
+    /// results. The shader cache keys on it. Mac.
+    pub tgsm_spill: u8,
+    /// Needless reads of the wave's first lane are left out
+    /// (`bitcode::opt::first_lane`; `WINMAC_FIRST_LANE=1`): the same results.
+    /// The shader cache keys on it. Mac.
+    pub first_lane: bool,
+    /// Reads of typed buffers that branch the same way one after another share
+    /// one branch (`bitcode::opt::typed_fuse`; `WINMAC_TYPED_FUSE=1`): the
+    /// same results. The shader cache keys on it. Mac.
+    pub typed_fuse: bool,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1759,6 +1792,13 @@ fn emit_pruned(
     let _first_reads = shader::FirstReadsScope::new(options.first_reads);
     let _rects = shader::RectScope::new(options.rect_corners);
     let _meshes = shader::MeshScope::new(options.mesh_memory);
+    let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
+    let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
+    let _remat_ro = shader::RematRoScope::new(options.remat_ro);
+    let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
+    let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);
+    let _first_lane = shader::FirstLaneScope::new(options.first_lane);
+    let _typed_fuse = shader::TypedFuseScope::new(options.typed_fuse);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
