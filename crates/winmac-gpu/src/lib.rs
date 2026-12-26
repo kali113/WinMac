@@ -250,6 +250,8 @@ mod sampler;
 pub mod shader_cache;
 #[cfg(any(windows, target_os = "macos"))]
 mod legacy_mul;
+#[cfg(any(windows, target_os = "macos"))]
+mod light_limits;
 
 /// Translation settings shared by a launch and its offline shader pass.
 #[cfg(any(windows, target_os = "macos"))]
