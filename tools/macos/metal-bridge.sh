@@ -6115,6 +6115,7 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
     }
 }
 
+#include "twin-join.h"
 #include "mtl4-cmd-state.h"
 #include "mtl4-fx.h"
 #include "mtl4-cmd-submit.h"
@@ -8024,6 +8025,7 @@ static NTSTATUS submit(void *p)
                 break;
             case K_SYNC_DEPTH: {
                 if (len != 6) { ok = 0; break; }
+                TWIN_JOIN_M3()
                 u64 mode = o[0], w = o[3], h = o[4];
                 if (!o[1] || !o[2] || !w || !h) break;
                 if (mode == 1 || mode == 3 || mode == 5) {
@@ -9138,8 +9140,9 @@ static void ct_note(int i, u64 ns)
     n += snprintf(line + n, sizeof line - n, " | gpu busy %llu ms idle %llu ms (gaps>1ms %llu ms/%llu) in %llu CBs",
                   atomic_exchange(&gap_busy_ns, 0) / 1000000, atomic_exchange(&gap_idle_ns, 0) / 1000000,
                   atomic_exchange(&gap_big_ns, 0) / 1000000, atomic_exchange(&gap_big_n, 0), atomic_exchange(&gap_cbs, 0));
-    snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
+    n += snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
              atomic_exchange(&gap_late_ns, 0) / 1000000, atomic_exchange(&scratch_skips, 0), atomic_exchange(&scratch_saved, 0) / 1024);
+    if ((size_t)n < sizeof line) twin_join_line(line + n, sizeof line - n);
     fprintf(stderr, "%s\n", line);
 }
 // WINMAC_METAL_COMMIT_LOG=1 (with WINMAC_METAL_HITCH_MS): a line for each call of 5 ms or more but the wait for a

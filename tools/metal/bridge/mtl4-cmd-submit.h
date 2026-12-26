@@ -2032,6 +2032,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_SYNC_DEPTH: {
                 if (len != 6 || !o[1] || !o[2] || !o[3] || !o[4]) { ok = 0; break; }
+                TWIN_JOIN_M4()
                 u64 mode = o[0], sw = o[3], sh = o[4];
                 __unsafe_unretained id<MTLTexture> sv = OBJ(o[1]), dv = OBJ(o[2]);
                 if (mode == 1 || mode == 3 || mode == 5) {

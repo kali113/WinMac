@@ -5848,6 +5848,71 @@ mod tests {
         crate::metal::memory::unwrap(at as usize, 0);
     }
 
+    /// Copies between several depth textures and their twins with nothing between them, as a barrier about several
+    /// records them: each brings its own texels, one by one or as one group (`WINMAC_METAL_TWIN_JOIN=1`).
+    #[test]
+    fn depth_twin_copies_in_a_row_keep_to_their_own_textures() {
+        let name = "depth_twin_copies_in_a_row_keep_to_their_own_textures";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        // D16_UNORM and D32_FLOAT_S8X24_UINT in turn, of other sizes and depths.
+        let textures: Vec<_> = (0..5u32)
+            .map(|i| {
+                let stencil = i % 2 == 1;
+                let resource = test_texture(16 << i, 16, if stencil { 20 } else { 55 }, 1);
+                let t = crate::metal::texture::texture(resource).expect("depth metal texture");
+                (t, stencil, 0.125 + 0.125 * i as f32, 0x51 + i)
+            })
+            .collect();
+        let size = |t: &MetalTexture| u64::from(t.width) | u64::from(t.height) << 32;
+        let mut s = Stream::default();
+        let fill = |s: &mut Stream, zero: bool| {
+            for (t, stencil, depth, st) in &textures {
+                let twin = t.depth_twin().expect("depth twin");
+                let texel = if twin.is_u16 { (depth * 65535.0) as u32 } else { depth.to_bits() };
+                for (plane, value) in twin.planes.iter().zip([texel, *st]).take(1 + usize::from(*stencil)) {
+                    let v = plane.view((plane.format, crate::metal::texture::kind::TWO, 0, 1, 0, 1, 0)).expect("a view");
+                    s.clear_uav(2, v.handle, 0, size(t), 1, [if zero { 0 } else { value }, 0, 0, 0]);
+                }
+            }
+            s.barrier();
+        };
+        fill(&mut s, false);
+        for (t, ..) in &textures {
+            assert!(t.record_twin_sync(true, &mut s));
+        }
+        s.barrier();
+        fill(&mut s, true);
+        for (t, ..) in &textures {
+            assert!(t.record_twin_sync(false, &mut s));
+        }
+        s.barrier();
+        let mut read = Vec::new();
+        for (t, stencil, depth, st) in &textures {
+            let twin = t.depth_twin().expect("depth twin");
+            let (texel, wide) = if twin.is_u16 { ((depth * 65535.0) as u32, 2) } else { (depth.to_bits(), 4) };
+            for (plane, value, bytes) in [(0, texel, wide), (1, *st, 1usize)].into_iter().take(1 + usize::from(*stencil)) {
+                let row = (t.width as usize * bytes).next_multiple_of(256);
+                let out = m.new_buffer(65536).expect("readback");
+                s.download(twin.planes[plane].handle, 0, 0, [0, 0, 0], [t.width, 16, 1], out.handle, 0, row as u64, row as u64 * 16);
+                read.push((out, value, bytes, row, t.width as usize));
+            }
+        }
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        assert_eq!(m.errors(), 0);
+        for (i, (out, value, bytes, row, width)) in read.into_iter().enumerate() {
+            for (x, y) in [(0, 0), (width - 1, 0), (width / 2, 7), (0, 15), (width - 1, 15)] {
+                // SAFETY: inside the 64 KiB; the GPU has finished.
+                let texel = unsafe { std::slice::from_raw_parts((out.cpu + y * row + x * bytes) as *const u8, bytes) };
+                assert_eq!(texel, &value.to_le_bytes()[..bytes], "copy {i} at {x},{y}");
+            }
+            m.release(out.handle);
+        }
+    }
+
     /// Verifies blit-based depth-twin sync (twin -> depth/stencil -> twin) for
     /// both `Depth16Unorm` and `Depth32Float_Stencil8`, plus `K_CLEAR_UAV` for
     /// buffers and partial-rect 2D textures on real Apple Silicon Metal hardware.
