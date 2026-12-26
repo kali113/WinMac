@@ -247,7 +247,7 @@ fn program(body: &[u32], scalar: bool) -> Vec<u32> {
 /// Lowers a probe's program: a 64-thread group of two waves of 32, 512
 /// bytes of LDS; one view table at s4 (the input buffer, then the output
 /// UAV), the group id in s6.
-fn lower_program(words: &[u32]) -> Result<HostShader, String> {
+fn lower_program(words: &[u32], mac: lower::Mac) -> Result<HostShader, String> {
     let used = |kind, table_offset_dwords| UsedResource {
         kind,
         root: RootType::Table,
@@ -299,7 +299,7 @@ fn lower_program(words: &[u32]) -> Result<HostShader, String> {
         host_wave32: false,
         narrow_waves: false,
         halves_local: Default::default(),
-        mac: Default::default(),
+        mac,
         view_marks: false,
     })
     .map_err(e)?;
@@ -557,6 +557,11 @@ fn defective(probes: Vec<Probe>, defect: &str) -> Vec<Probe> {
 /// Runs probes on the hardware adapter and WARP; returns the failures
 /// (each with its first differing inputs).
 fn check(probes: &[Probe]) -> Vec<String> {
+    check_with(probes, lower::Mac::default())
+}
+
+/// [`check`], the probes lowered with `mac`.
+fn check_with(probes: &[Probe], mac: lower::Mac) -> Vec<String> {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut hosts: Vec<(&str, bool, Host)> = [("hardware", false), ("warp", true)]
         .into_iter()
@@ -568,7 +573,7 @@ fn check(probes: &[Probe]) -> Vec<String> {
     let mut failures = Vec::new();
     for p in probes {
         let what = disassembly(&p.body, p.scalar);
-        let shader = match lower_program(&program(&p.body, p.scalar)) {
+        let shader = match lower_program(&program(&p.body, p.scalar), mac) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("{what}: not lowered: {e}");
@@ -2469,6 +2474,42 @@ fn mix_probes() -> Vec<Probe> {
 #[test]
 fn mixed_precision_matches_the_hardware() {
     assert_clean(check(&passing(mix_probes())));
+}
+
+/// Built-in fractional constants (operand codes 240 to 248) in 16-bit sources, which have the type of their source: 1.0
+/// is 0x3C00 there. `v_pack_b32_f16` with each on either side, and `v_fma_mix_f32` with 1.0 as the 16-bit third source
+/// (a * b + 1) and as both 16-bit first ones (1 * 1 + c); and 1.0 as a 32-bit third source, which is as it was.
+fn f16_const_probes() -> Vec<Probe> {
+    const HALVES: [u32; 9] = [0x3800, 0xB800, 0x3C00, 0xBC00, 0x4000, 0xC000, 0x4400, 0xC400, 0x3118];
+    let mut p = Vec::new();
+    for (code, h) in (240u16..).zip(HALVES) {
+        let words = |src| vop3(0x311, 5, src, NONE);
+        p.push(probe(words([v(1), code, 0]), half_pairs(), INT, move |i| vec![i[0] & 0xFFFF | h << 16]));
+        p.push(probe(words([code, v(2), 0]), half_pairs(), INT, move |i| vec![h | i[1] << 16]));
+    }
+    let inputs = triples(&F32_EDGES[..16], &F32_EDGES[..16], F32_THIRD);
+    for (src, opsel_hi) in [([v(1), v(2), 242], 4u8), ([242, 242, v(3)], 3), ([v(1), v(2), 242], 0)] {
+        let f = move |i: [u32; 4], fused: bool| -> f64 {
+            let s = |k: usize| if src[k] == 242 { 1.0 } else { mix_source(i[k], k as u32, 0, opsel_hi, [0, 0]) };
+            if fused {
+                s(0).mul_add(s(1), s(2))
+            } else {
+                f64::from(fl(out64(s(0) * s(1)))) + s(2)
+            }
+        };
+        p.push(
+            probe(vop3p(0x20, 5, src, 0, opsel_hi, [0, 0]), inputs.clone(), tolerant(1, NONE), move |i| vec![out64(f(i, true))])
+                .shows_where(FMA, move |i| vec![out64(f(i, true))], move |i| vec![out64(f(i, false))]),
+        );
+    }
+    p
+}
+
+/// With `WINMAC_F16_CONST=1` (`f16_const_tests` has what it changes in a translation, on any host).
+#[test]
+fn built_in_constants_of_16_bit_sources_match_the_hardware() {
+    let mac = lower::Mac { f16_const: true, ..Default::default() };
+    assert_clean(check_with(&passing(f16_const_probes()), mac));
 }
 
 /// `v_dot4_i32_i8` and `v_dot4c_i32_i8`: four signed byte products and the
