@@ -72,6 +72,9 @@ pub mod hot_code;
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
+// Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+#[cfg(windows)]
+pub mod title_loops;
 pub mod scene;
 #[cfg(windows)]
 mod rewrite;
