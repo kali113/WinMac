@@ -92,7 +92,7 @@ struct BenchmarksPage: View {
             // The new run is A, and what was A before is what it is compared with.
             if let new = store.runs.first(where: { !before.contains($0.id) }) {
                 if new.result.scored { store.b = store.a; store.a = new.id }
-                else { store.message = "The run got no score: " + (new.result.reasons ?? ["it was stopped"]).joined(separator: ". ") }
+                else { store.message = "The run got no score. " + new.result.noScore + "." }
             } else if !s.benchmarkStopped {
                 // The runner says why in its last line, for example that the scene's signature is wrong.
                 let why = s.output.split(whereSeparator: \.isNewline).last { !$0.hasPrefix("PHASE") && !$0.hasPrefix("PROGRESS") }
@@ -223,7 +223,7 @@ struct BenchmarksPage: View {
                     })) { Text("A").tag("a"); Text("B").tag("b") }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 74).accessibilityLabel("Compare \(r.name ?? "run") as A or B")
             } else {
-                Tag("No score", color: warning).help((r.reasons ?? []).joined(separator: "\n"))
+                Tag("No score", color: warning).help(r.noScore)
             }
             Menu {
                 Button("Use its settings") { use(run) }.disabled(s.running || r.switches == nil)
