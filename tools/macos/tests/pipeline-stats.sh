@@ -44,11 +44,12 @@ static id<MTLDevice> device;
 static void apply_compute_hints(id d, u64 x, u64 y, u64 z) { (void)d; (void)x; (void)y; (void)z; }
 #include "pipeline-stats.h"
 
-// Reads n words, then uses them in the opposite order, so all n are alive at once.
+// Reads n words, then uses them in the opposite order, so all n are alive at once. The reads are volatile: Apple's
+// compiler put plain ones off until each word was used (71 registers for 320 words on an M5 Pro, nothing spilled).
 static id<MTLFunction> program(int n)
 {
     NSMutableString *s = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\n"
-        "kernel void test(device const uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"];
+        "kernel void test(device const volatile uint *in [[buffer(0)]], device uint *out [[buffer(1)]], uint i [[thread_position_in_grid]]) {\n"];
     for (int k = 0; k < n; k++) [s appendFormat:@"uint v%d = in[i * %du + %du];\n", k, n, k];
     [s appendString:@"uint h = i;\n"];
     for (int k = n - 1; k >= 0; k--) [s appendFormat:@"h = (h ^ v%d) * 16777619u;\n", k];
