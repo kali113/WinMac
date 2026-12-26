@@ -98,6 +98,8 @@ mod composite;
 #[cfg(windows)]
 mod compute;
 pub mod console;
+// mac: `WINMAC_COPY_DIRECT=1`, the title's short copies without Wine.
+mod copy_direct;
 // mac: `WINMAC_COPY_BACK_RACE_COUNT=1`, a count only; plain std, so its
 // tests run everywhere.
 #[cfg(any(windows, test))]
