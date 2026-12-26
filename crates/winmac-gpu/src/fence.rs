@@ -3,7 +3,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::collections::BTreeSet;
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::object::{self, E_NOTIMPL, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
@@ -40,6 +41,32 @@ struct Fence {
     waiters: Mutex<Vec<(u64, usize, std::time::Instant)>>,
 }
 
+impl Drop for Fence {
+    fn drop(&mut self) {
+        if let Some(moved) = MOVED.get() {
+            let at = &raw const self.value as usize;
+            LIVE.write().unwrap_or_else(|e| e.into_inner()).remove(&at);
+            moved(at);
+        }
+    }
+}
+
+/// mac (`WINMAC_FENCE_WAIT=1`): who is told that the fence whose value lies at an address has moved
+/// (`winmac_loader::fence_wait::moved`: title threads that watch the value in memory sleep until then).
+static MOVED: OnceLock<fn(usize)> = OnceLock::new();
+/// Where the values of the fences made since [`tell_moves`] lie, as long as they live.
+static LIVE: RwLock<BTreeSet<usize>> = RwLock::new(BTreeSet::new());
+
+/// From now on `moved` hears of every move of a fence, and of its end. Before the title makes any.
+pub fn tell_moves(moved: fn(usize)) {
+    let _ = MOVED.set(moved);
+}
+
+/// Whether the value of a living fence lies at `at`, whose moves [`tell_moves`] tells.
+pub fn live(at: usize) -> bool {
+    LIVE.read().unwrap_or_else(|e| e.into_inner()).contains(&at)
+}
+
 fn fence<'a>(this: This) -> &'a Fence {
     // SAFETY: called from fence methods only.
     unsafe { &*this.cast::<Fence>() }
@@ -59,6 +86,9 @@ pub(crate) extern "system" fn create(
         flags,
         waiters: Mutex::new(Vec::new()),
     });
+    if MOVED.get().is_some() {
+        LIVE.write().unwrap_or_else(|e| e.into_inner()).insert(&raw const fence.value as usize);
+    }
     object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
 }
 
@@ -129,6 +159,7 @@ pub(crate) fn set(this: This, value: u64) -> HRESULT {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     fence.value.store(value, Ordering::Release);
+    let at = &raw const fence.value as usize;
     waiters.retain(|&(wanted, event, since)| {
         let reached = wanted <= value;
         if reached {
@@ -138,6 +169,11 @@ pub(crate) fn set(this: This, value: u64) -> HRESULT {
         }
         !reached
     });
+    drop(waiters);
+    // The fence may be gone by now: only where it lay is told.
+    if let Some(moved) = MOVED.get() {
+        moved(at);
+    }
     S_OK
 }
 
@@ -251,6 +287,30 @@ mod tests {
         // SAFETY: ours.
         unsafe { CloseHandle(event) };
         assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
+    }
+
+    /// `WINMAC_FENCE_WAIT=1`: whoever asked hears of a fence's every move and of its end, at the address the
+    /// title watches, and only a fence made since then counts as one.
+    #[test]
+    fn moves_are_told_at_the_address_of_the_value() {
+        // Other tests' fences are told here too: only this one's address is looked for.
+        static TOLD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+        let told = |at| TOLD.lock().unwrap().iter().filter(|&&a| a == at).count();
+        let mut early = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 0, 0, &FENCE_IIDS[0], &mut early), S_OK);
+        tell_moves(|at| TOLD.lock().unwrap().push(at));
+        assert!(!live(address(early) as usize));
+        let mut f = std::ptr::null();
+        assert_eq!(create(std::ptr::null(), 0, 0, &FENCE_IIDS[0], &mut f), S_OK);
+        let at = address(f) as usize;
+        assert!(live(at) && !live(at + 8) && told(at) == 0);
+        assert_eq!(slot::<extern "system" fn(This, u64) -> HRESULT>(f, 0x50)(f, 1), S_OK);
+        assert_eq!(set(f, 2), S_OK);
+        assert_eq!((value(f), told(at)), (2, 2));
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(early, 0x10)(early), 0);
+        // Its place may be another fence's at once, so only the telling is looked at.
+        assert_eq!(slot::<extern "system" fn(This) -> u32>(f, 0x10)(f), 0);
+        assert!(told(at) >= 3);
     }
 
     #[test]

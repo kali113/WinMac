@@ -6,12 +6,14 @@
 //!   have no entry) from the end of the function before, so only whole instructions count and no bytes
 //!   inside another instruction are taken for one;
 //! - every CLZERO line-clearing loop, by its 12-byte shape (`clzero`, `add rax, 64`, a compare with a
-//!   limit register, and a `jb` back to the `clzero`).
+//!   limit register, and a `jb` back to the `clzero`);
+//! - with `WINMAC_FENCE_WAIT=1`, every `monitorx` and `mwaitx` with its registers' set-up right before it,
+//!   decoded as for `insertq` (`crate::fence_wait`).
 //!
 //! Nothing here is particular to one executable. An `insertq` or loop not found still runs: the crash
 //! handler emulates it where it traps, one exception each time.
 
-use iced_x86::{Decoder, DecoderOptions, Instruction};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction};
 use winmac_pe::{ImageInfo, layout::section_flags::MEM_EXECUTE};
 
 /// Size of one `RUNTIME_FUNCTION` entry of the exception table: begin, end and unwind RVAs.
@@ -91,6 +93,39 @@ pub(crate) fn insertq(image: &[u8], info: &ImageInfo) -> Vec<u32> {
         }
     }
     found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// Every `monitorx` and `mwaitx` of `image` with the set-up `crate::fence_wait` translates, by RVA, sorted.
+/// One that a branch of its own function enters between its instructions is left out.
+pub(crate) fn fence_waits(image: &[u8], info: &ImageInfo) -> Vec<(u32, crate::fence_wait::Kind)> {
+    let mut found = Vec::new();
+    let mut instruction = Instruction::default();
+    for (begin, end) in ranges(image, info) {
+        let code = &image[begin as usize..end as usize];
+        // Almost no function has one: the bytes are looked for before anything is decoded.
+        if !code.windows(3).any(|w| matches!(w, [0x0f, 0x01, 0xfa | 0xfb])) {
+            continue;
+        }
+        let (mut here, mut targets) = (Vec::new(), Vec::new());
+        let mut decoder = Decoder::with_ip(64, code, u64::from(begin), DecoderOptions::NONE);
+        while decoder.can_decode() {
+            decoder.decode_out(&mut instruction);
+            if instruction.is_invalid() {
+                continue;
+            }
+            let at = instruction.ip() as u32;
+            if let Some(kind) = crate::fence_wait::setup(&image[at as usize..end as usize]) {
+                here.push((at, kind));
+            }
+            if matches!(instruction.flow_control(), FlowControl::ConditionalBranch | FlowControl::UnconditionalBranch) {
+                targets.push(instruction.near_branch_target() as u32);
+            }
+        }
+        found.extend(here.into_iter().filter(|&(at, kind)| !crate::fence_wait::entered(at, kind, &targets)));
+    }
+    found.sort_unstable_by_key(|&(at, _)| at);
     found.dedup();
     found
 }
@@ -197,5 +232,24 @@ mod tests {
     fn clear_loops_are_found_by_their_shape() {
         let (image, info) = image();
         assert_eq!(clear_loops(&image, &info), [0x1010]);
+    }
+
+    #[test]
+    fn fence_waits_are_found_whole_and_not_where_a_branch_enters_them() {
+        use crate::fence_wait::Kind;
+        let (mut image, mut info) = image();
+        let mut code = Vec::new();
+        code.extend([0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa]); // 0x1000: ecx, edx, monitorx
+        code.extend([0x48, 0xb8, 0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa, 0x00]); // 0x1007: a constant with its bytes
+        code.extend([0xb9, 2, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x01, 0xfb]); // 0x1011: ecx, eax, mwaitx
+        code.extend([0x75, 0xe3]); // 0x101b: jne 0x1000, the loop
+        code.extend([0x31, 0xc9, 0x31, 0xd2, 0x0f, 0x01, 0xfa]); // 0x101d: one more monitorx,
+        code.extend([0x75, 0xfb]); // 0x1024: jne 0x1021, between its instructions
+        code.push(0xc3);
+        image[0x1000..0x1100].fill(0xcc);
+        image[0x1000..0x1000 + code.len()].copy_from_slice(&code);
+        image[0x2004..0x2008].copy_from_slice(&(0x1000 + code.len() as u32).to_le_bytes());
+        info.sections[1].virtual_size = 12;
+        assert_eq!(fence_waits(&image, &info), [(0x1000, Kind::Monitor), (0x1011, Kind::Wait)]);
     }
 }

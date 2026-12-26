@@ -246,6 +246,16 @@ pub fn run(
         let (count, found) = winmac_loader::amd_sites::translate_insertq_found(image.base() as usize, image.info());
         println!("insertq        {count} of {} found translated to SSE2 {}", found.len(), sites(&found));
     }
+    // Title threads that wait for a GPU fence sleep until it moves (winmac_loader::fence_wait).
+    #[cfg(windows)]
+    if std::env::var("WINMAC_FENCE_WAIT").as_deref() == Ok("1") {
+        let (count, found) =
+            winmac_loader::fence_wait::translate(image.base() as usize, image.info(), winmac_gpu::fence::live);
+        if count > 0 {
+            winmac_gpu::fence::tell_moves(winmac_loader::fence_wait::moved);
+        }
+        println!("fence waits    {count} of {} found translated to sleeps {}", found.len(), sites(&found));
+    }
     // The title's hang watchdog off, for world loads from slow storage.
     #[cfg(windows)]
     if std::env::var_os("WINMAC_NO_HANG_WATCHDOG").is_some_and(|v| v != "0") {
