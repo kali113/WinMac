@@ -3,13 +3,13 @@ name: Fast constants
 
 on:
   push:
-    branches: [ci/mac-fast-constants-probe]
+    branches: [ci/mac-fast-constants-15]
 
 permissions:
   contents: read
 
 concurrency:
-  group: fast-constants-probe
+  group: fast-constants-15
   cancel-in-progress: true
 
 jobs:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [xcode-27]
+        on: [macos-15]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 10
     name: constants on ${{ matrix.on }}
