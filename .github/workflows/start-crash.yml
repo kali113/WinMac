@@ -1,13 +1,13 @@
 # The start crash on macOS 26: what faults, and whether the fix builds and holds. On a branch of its own, never part
 # of a pull request.
-name: Start crash 4
+name: Start crash 5
 on:
   push:
-    branches: [ci/start-crash-4]
+    branches: [ci/start-crash-5]
 permissions:
   contents: read
 concurrency:
-  group: start-crash-4
+  group: start-crash-5
   cancel-in-progress: true
 jobs:
   mac:
@@ -33,10 +33,3 @@ jobs:
             echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }
           done
           exit $r
-      - name: Windows compiler
-        if: ${{ !cancelled() }}
-        run: brew install --quiet mingw-w64
-      - name: Metal bridge, x86_64
-        if: ${{ !cancelled() }}
-        working-directory: fix
-        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
