@@ -1005,6 +1005,12 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    /// A view of `resource` with description `desc` (none: the whole texture).
+    #[cfg(test)]
+    pub(crate) fn test(resource: This, desc: Option<[u32; 6]>) -> Self {
+        RtvRecord { tag: RTV_TAG, described: u32::from(desc.is_some()), resource, desc: desc.unwrap_or_default() }
+    }
+
     /// The subresources the view shows of its texture, as `(mip, first
     /// slice, slice count)`; a count of `u32::MAX` is every slice from the
     /// first (what a view with no description of an array texture shows). Of

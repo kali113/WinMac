@@ -1877,6 +1877,79 @@ fn pixel(desc: &ResourceDesc) -> u64 {
     format::pixel(host)
 }
 
+/// A texture no Metal device made: its handle is 0.
+#[cfg(test)]
+fn synthetic(fmt: u64, w: u32, h: u32) -> MetalTexture {
+    MetalTexture {
+        handle: 0,
+        resource_id: 0,
+        format: fmt,
+        console_format: 0,
+        kind: kind::TWO,
+        width: w,
+        height: h,
+        depth_or_layers: 1,
+        mips: 1,
+        samples: 1,
+        target: true,
+        card: false,
+        gpu_written: AtomicBool::new(true),
+        usage: 1 | 2 | 0x10,
+        memory: 0,
+        layout: None,
+        spans: Vec::new(),
+        state: Mutex::new(RefreshState::default()),
+        tracked: Mutex::new(None),
+        tracked_state: AtomicU8::new(2),
+        tracked_bit: AtomicU32::new(u32::MAX),
+        tracked_len: std::sync::atomic::AtomicUsize::new(0),
+        final_gen: AtomicU64::new(0),
+        tried: AtomicBool::new(true),
+        min_viewed_mip: AtomicU8::new(0),
+        needs_mip_upload: AtomicBool::new(false),
+        last_clamp: AtomicU8::new(u8::MAX),
+        least_clamp: AtomicU8::new(u8::MAX),
+        last_view: Default::default(),
+        views_made: Default::default(),
+        slot_levels: Default::default(),
+        checked: AtomicU64::new(u64::MAX),
+        sum: AtomicU64::new(0),
+        uploading: AtomicBool::new(false),
+        listed: AtomicBool::new(false),
+        live_slots: AtomicUsize::new(0),
+        last_used: AtomicU64::new(0),
+        est_bytes: 0,
+        views: RwLock::new(HashMap::new()),
+        drop: 0,
+        floor: 0,
+        finer_since: AtomicU64::new(u64::MAX),
+        next: Mutex::new(None),
+        ready_since: AtomicU64::new(u64::MAX),
+        twin: OnceLock::new(),
+        written: AtomicU64::new(u64::MAX),
+        evicted: AtomicBool::new(false),
+        reset_orphan: AtomicBool::new(false),
+        pool: None,
+    }
+}
+
+/// Makes `resource`'s Metal texture one no device made: a target of `slices` slices and `mips` levels named by
+/// `handle`, for tests of what is recorded about it.
+#[cfg(test)]
+pub(crate) fn test_target(resource: This, handle: super::Handle, fmt: u64, slices: u32, mips: u32) -> Arc<MetalTexture> {
+    let (memory, desc) = crate::resource::texture_memory(resource).expect("a title texture");
+    let class = if format::compressed(pixel(&desc)) { format::view_class(pixel(&desc)) } else { 0 };
+    let key = (crate::resource::memory_key(memory as u64, &desc).expect("its key"), class);
+    let mut t = synthetic(fmt, desc.width as u32, desc.height);
+    t.handle = handle;
+    (t.depth_or_layers, t.mips) = (slices, mips);
+    t.kind = if slices > 1 { kind::TWO_ARRAY } else { kind::TWO };
+    t.usage = 1 | 2 | 4 | 0x10 | 0x20;
+    let t = Arc::new(t);
+    shard(memory as usize).0.write().unwrap_or_else(|e| e.into_inner()).map.insert(key, t.clone());
+    t
+}
+
 /// The Metal texture for title texture `resource`, made on first use.
 pub(crate) fn texture(resource: This) -> Option<Arc<MetalTexture>> {
     let (memory, desc) = crate::resource::texture_memory(resource)?;
@@ -5046,57 +5119,7 @@ mod tests {
     }
 
     fn synthetic_twin_plane(fmt: u64, w: u32, h: u32) -> Arc<MetalTexture> {
-        Arc::new(MetalTexture {
-            handle: 0,
-            resource_id: 0,
-            format: fmt,
-            console_format: 0,
-            kind: kind::TWO,
-            width: w,
-            height: h,
-            depth_or_layers: 1,
-            mips: 1,
-            samples: 1,
-            target: true,
-            card: false,
-            gpu_written: AtomicBool::new(true),
-            usage: 1 | 2 | 0x10,
-            memory: 0,
-            layout: None,
-            spans: Vec::new(),
-            state: Mutex::new(RefreshState::default()),
-            tracked: Mutex::new(None),
-            tracked_state: AtomicU8::new(2),
-            tracked_bit: AtomicU32::new(u32::MAX),
-            tracked_len: std::sync::atomic::AtomicUsize::new(0),
-            final_gen: AtomicU64::new(0),
-            tried: AtomicBool::new(true),
-            min_viewed_mip: AtomicU8::new(0),
-            needs_mip_upload: AtomicBool::new(false),
-            last_clamp: AtomicU8::new(u8::MAX),
-            least_clamp: AtomicU8::new(u8::MAX),
-            last_view: Default::default(),
-            views_made: Default::default(),
-            slot_levels: Default::default(),
-            checked: AtomicU64::new(u64::MAX),
-            sum: AtomicU64::new(0),
-            uploading: AtomicBool::new(false),
-            listed: AtomicBool::new(false),
-            live_slots: AtomicUsize::new(0),
-            last_used: AtomicU64::new(0),
-            est_bytes: 0,
-            views: RwLock::new(HashMap::new()),
-            drop: 0,
-            floor: 0,
-            finer_since: AtomicU64::new(u64::MAX),
-            next: Mutex::new(None),
-            ready_since: AtomicU64::new(u64::MAX),
-            twin: OnceLock::new(),
-            written: AtomicU64::new(u64::MAX),
-            evicted: AtomicBool::new(false),
-            reset_orphan: AtomicBool::new(false),
-            pool: None,
-        })
+        Arc::new(synthetic(fmt, w, h))
     }
 
     #[test]
