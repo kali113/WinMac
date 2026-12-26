@@ -47,8 +47,8 @@ struct Place {
 
 /// What is known of a number: no larger than `most`, its `low` lowest bits 0.
 #[derive(Clone, Copy, Debug)]
-struct Known {
-    most: u64,
+pub(super) struct Known {
+    pub(super) most: u64,
     low: u32,
 }
 
@@ -351,7 +351,7 @@ impl Module {
     }
 
     /// What is known of the integer `v` of up to 32 bits.
-    fn known_bits(&self, v: V, steps: &mut u32) -> Known {
+    pub(super) fn known_bits(&self, v: V, steps: &mut u32) -> Known {
         let Some(bits) = self.int_bits(self.type_of(v)).filter(|&b| b <= 32) else { return ANY };
         let top = (1u64 << bits) - 1;
         if let Some(k) = self.int_value(v) {
@@ -388,6 +388,10 @@ impl Module {
             }
             &Op::Select(_, x, y) => join(self.known_bits(x, steps), self.known_bits(y, steps)),
             &Op::Cast(Cast::ZExt, x) => self.known_bits(x, steps),
+            // Another lane's value of the same.
+            Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32" => {
+                self.known_bits(args[1], steps)
+            }
             Op::Phi(from) if from.len() <= 4 => (from.iter())
                 .map(|&(x, _)| self.known_bits(x, steps))
                 .reduce(join)

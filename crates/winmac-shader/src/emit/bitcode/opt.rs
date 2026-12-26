@@ -68,6 +68,7 @@ pub(crate) mod check;
 mod group;
 mod guard;
 mod lanes;
+mod counted_loops;
 mod join_reads;
 mod lazy_mat_sink;
 mod logic;

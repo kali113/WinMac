@@ -217,6 +217,27 @@ impl Drop for TgsmSpillScope {
 }
 
 thread_local! {
+    /// `emit::Options::counted_loops` for the programs this thread makes (mac).
+    static COUNTED_LOOPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::counted_loops` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct CountedLoopsScope(bool);
+
+impl CountedLoopsScope {
+    pub(crate) fn new(on: bool) -> Self {
+        CountedLoopsScope(COUNTED_LOOPS.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for CountedLoopsScope {
+    fn drop(&mut self) {
+        COUNTED_LOOPS.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
     /// `emit::Options::no_loop_discard` for the programs this thread makes (mac).
     static NO_LOOP_DISCARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Whether the last program finished lost its loops' discard, and its discards and output stores then.
@@ -1212,6 +1233,13 @@ impl Shader {
         #[cfg(test)]
         opt::views::note(&self.m);
         if passes != 0 {
+            self.m.optimise(passes);
+        }
+        // Mac (`Options::counted_loops`): then once more, for what the limit led to.
+        if passes & opt::FOLD != 0
+            && COUNTED_LOOPS.with(std::cell::Cell::get)
+            && self.m.counted_loops(super::loop_limit()) > 0
+        {
             self.m.optimise(passes);
         }
         // Mac (`Options::first_lane`): after the clean-up, which leaves fewer reads.

@@ -870,3 +870,25 @@ fn a_loop_alone_makes_no_pixel_program_discard() {
         assert_eq!(lowered(&native, outputs, Mac::default()).dxil, off, "{label}");
     }
 }
+
+/// `Options::counted_loops`: a loop that counts to four loses the limit's count and
+/// its way out of the program; a program without a loop stays as it is.
+#[test]
+fn a_loop_to_four_is_not_counted() {
+    use super::shader::{CleanScope, CountedLoopsScope};
+    let mut second = element("SV_Target", 16, 5, Some(1), 1);
+    second.index = 1;
+    let depth = element("SV_Depth", 17, 9, None, 1);
+    let _clean = CleanScope::new(super::bitcode::opt::ALL);
+    for (label, native, outputs, less) in [
+        ("two targets", pixel(&looped(false, false), 0x10, POSITION), vec![target(), second.clone()], true),
+        ("depth", pixel(&looped(false, true), 0x11, POSITION), vec![target(), second, depth], true),
+        ("no loop", pixel(&colour(), 0x10, POSITION), vec![target()], false),
+    ] {
+        let off = lowered(&native, outputs.clone(), Mac::default()).dxil;
+        let _on = CountedLoopsScope::new(true);
+        let on = lowered(&native, outputs, Mac::default()).dxil;
+        assert_eq!(on.len() < off.len(), less, "{label}");
+        assert_eq!(on == off, !less, "{label}");
+    }
+}

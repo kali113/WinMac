@@ -411,6 +411,19 @@ pub(crate) fn lazy_mat_sink() -> u8 {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::counted_loops` applies: only with
+/// `WINMAC_COUNTED_LOOPS=1`.
+pub(crate) fn counted_loops() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_COUNTED_LOOPS").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_COUNTED_LOOPS=1: loops that end by themselves are not counted in translated shaders");
+        }
+        on
+    })
+}
+
 /// Whether `winmac_shader::emit::Options::no_loop_discard` applies: only with
 /// `WINMAC_NO_LOOP_DISCARD=1`.
 pub(crate) fn no_loop_discard() -> bool {
