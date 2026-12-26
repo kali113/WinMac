@@ -531,15 +531,17 @@ static REAL: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
 /// What the title's import of `name` (bound to `address`) is bound to:
 /// with the switch on, its `memcpy` and `memmove` mark the view records
-/// they copy into the marked heap.
+/// they copy into the marked heap. With `WINMAC_COPY_DIRECT=1` short ones
+/// are also copied here ([`crate::copy_direct`]).
 pub fn import(name: &str, address: usize) -> usize {
     let (which, ours) = match name {
         "memcpy" => (0, copy as *const () as usize),
         "memmove" => (1, shift as *const () as usize),
         _ => return address,
     };
+    let direct = crate::copy_direct::on();
     if mode() == Mode::Off || !copies() {
-        return address;
+        return if direct { crate::copy_direct::import(which, address) } else { address };
     }
     REAL[which].store(address, Relaxed);
     IMPORTS.fetch_add(1, Relaxed);
@@ -568,7 +570,7 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
     // SAFETY: the host's function, noted by `import` before the title ran.
     let real: Copy = unsafe { std::mem::transmute(real) };
     // SAFETY: by the caller.
-    let out = unsafe { real(to, from, n) };
+    let out = unsafe { if crate::copy_direct::on() { crate::copy_direct::copy(to, from, n, real as usize) } else { real(to, from, n) } };
     let len = MARKS.len.load(Acquire);
     if len != 0 && n >= 4 {
         let start = MARKS.start.load(Relaxed);
