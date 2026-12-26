@@ -21,7 +21,7 @@ use std::alloc::Layout;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
@@ -646,6 +646,11 @@ impl Xma {
 
     /// Moves the title's read block on, which frees output space.
     fn advance_read(&self, index: u32, blocks: u32) {
+        self.advance_read_with(index, blocks, xma_quiet(), wake_decoder_slot);
+    }
+
+    /// [`Xma::advance_read`]; `quiet` wakes the decoder only for a voice it has something to do for.
+    fn advance_read_with(&self, index: u32, blocks: u32, quiet: bool, wake: impl FnOnce(u32)) {
         let Some(context) = self.context(index) else {
             return;
         };
@@ -671,8 +676,13 @@ impl Xma {
                 }
             }
         }
+        // Refilled whole from what was decoded, a ring needs no decoder: its pass would leave this
+        // voice as it is, and the next advance looks again.
+        let needed = !quiet || slot.as_deref().is_some_and(|voice| needs_decoder(context, voice));
         drop(slot);
-        wake_decoder_slot(index);
+        if needed {
+            wake(index);
+        }
     }
 
     /// The indices of the enabled contexts in `worker`'s partition, in
@@ -704,23 +714,32 @@ impl Xma {
 
     /// Fills every enabled context in `worker`'s partition as far as it has
     /// room; returns the number of enabled voices visited.
+    #[cfg(test)]
     fn pump_partition(&self, worker: usize, workers: usize) -> u32 {
+        self.pass(worker, workers).active
+    }
+
+    /// One pass over `worker`'s partition: fills every enabled context as far as it has room.
+    fn pass(&self, worker: usize, workers: usize) -> Pass {
         let start = Instant::now();
-        let mut active = 0u32;
+        let mut pass = Pass::default();
+        #[cfg(test)]
+        PASSES.fetch_add(1, Ordering::Relaxed);
         for index in self.enabled_in_partition(worker, workers) {
             if let (Some(context), Some(voice)) = (
                 self.context(index),
                 &mut *lock(&self.voices[index as usize]),
             ) {
-                pump(context, voice);
-                active += 1;
+                pass.found |= pump(context, voice);
+                pass.stuck |= needs_decoder(context, voice);
+                pass.active += 1;
             }
         }
         let took = start.elapsed();
         if took.as_millis() >= 4 {
-            tracing::debug!(worker, active, ms = took.as_millis(), "slow XMA decoding pass");
+            tracing::debug!(worker, active = pass.active, ms = took.as_millis(), "slow XMA decoding pass");
         }
-        active
+        pass
     }
 
     /// Fills every enabled context's output as far as it has room; false
@@ -789,19 +808,91 @@ fn fill_block(context: Context, voice: &mut Voice, writer: Writer) -> Option<u32
     Some((write + 1) % size)
 }
 
-fn pump(context: Context, voice: &mut Voice) {
+/// Fills the context's ring as far as it has room; whether there was anything to do.
+fn pump(context: Context, voice: &mut Voice) -> bool {
+    let mut found = false;
     let size = context.field(0, 22, 5);
     if size == 0 {
-        return;
+        return found;
     }
     while context.field(1, 31, 1) == 1 {
         if voice.pcm.len() < SAMPLES_PER_BLOCK && !decode(context, voice) {
-            return;
+            return found;
         }
+        found = true;
         let Some(write) = fill_block(context, voice, Writer::Decoder) else {
-            return;
+            return found;
         };
         publish(context, write);
+    }
+    found
+}
+
+/// Whether [`pump`] would do anything for the voice now: its ring has room, and its stream has not
+/// ended with everything written. The caller holds the voice lock.
+fn needs_decoder(context: Context, voice: &Voice) -> bool {
+    context.field(0, 22, 5) != 0 && context.field(1, 31, 1) == 1 && !(voice.ended && voice.pcm.is_empty())
+}
+
+/// What a decoder's pass over its voices met.
+#[derive(Clone, Copy, Debug, Default)]
+struct Pass {
+    /// Enabled voices visited.
+    active: u32,
+    /// A voice had something to do.
+    found: bool,
+    /// A voice still has: its ring's memory was in use.
+    stuck: bool,
+}
+
+#[cfg(test)]
+static PASSES: AtomicU32 = AtomicU32::new(0);
+
+/// `WINMAC_XMA_QUIET=1` (off by default): the decoders are woken for a voice only when it has
+/// something for them, and rest longer between their own looks once those find nothing ([`Pace`]).
+fn xma_quiet() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("WINMAC_XMA_QUIET").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!("WINMAC_XMA_QUIET=1: the XMA decoders wake when a voice needs them");
+        }
+        on
+    })
+}
+
+/// A 256-byte output block lasts 2.7 ms at 48 kHz mono. Polling also sees what a title writes to
+/// a context without a command.
+const XMA_POLL: Duration = Duration::from_millis(2);
+/// The poll once [`XMA_SETTLED`] looks in a row that no command asked for found nothing.
+const XMA_REST: Duration = Duration::from_millis(20);
+const XMA_SETTLED: u32 = 500;
+/// Finds at the slower poll after which this title is taken to write contexts without commands.
+const XMA_LATE: u32 = 3;
+
+/// How long a decoder with enabled voices waits for a command before it looks by itself
+/// (`WINMAC_XMA_QUIET`). A title that frees output only by command has every wait ended by one, so
+/// the looks between are for nothing; one that writes the contexts keeps the short poll.
+#[derive(Debug, Default)]
+struct Pace {
+    /// Looks no command asked for, in a row, that found nothing.
+    empty: u32,
+    /// Such looks that found something after a long wait.
+    late: u32,
+    resting: bool,
+}
+
+impl Pace {
+    /// The wait after `pass`, which no command asked for if `alone`.
+    fn after(&mut self, pass: Pass, alone: bool) -> Duration {
+        if alone && pass.found {
+            self.late += u32::from(self.resting);
+            self.empty = 0;
+        } else if alone {
+            self.empty = self.empty.saturating_add(1);
+        }
+        self.resting = !pass.stuck && self.empty >= XMA_SETTLED && self.late < XMA_LATE;
+        if self.resting { XMA_REST } else { XMA_POLL }
     }
 }
 
@@ -967,9 +1058,11 @@ fn dump_input(index: u32, context: Context) {
 /// unpark that lands before the park leaves a token that makes it return at
 /// once, so a wake-up is never missed.
 fn wake_decoder_slot(index: u32) {
+    /// A command asked this decoder to look since it last waited.
+    static ASKED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
     static DECODERS: OnceLock<Vec<std::thread::Thread>> = OnceLock::new();
     let threads = DECODERS.get_or_init(|| {
-        const WORKERS: usize = 2;
+        const WORKERS: usize = ASKED.len();
         let workers = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mut handles = Vec::with_capacity(WORKERS);
         for worker in 0..WORKERS {
@@ -990,14 +1083,20 @@ fn wake_decoder_slot(index: u32) {
                     }
                     std::thread::yield_now();
                 };
+                let (quiet, mut pace) = (xma_quiet(), Pace::default());
+                let mut alone = false;
                 loop {
-                    if xma().pump_partition(worker, total) > 0 {
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz
-                        // mono. Polling also sees what a title writes to
-                        // a context without a command.
-                        std::thread::park_timeout(Duration::from_millis(2));
-                    } else {
+                    let pass = xma().pass(worker, total);
+                    if pass.active == 0 {
                         std::thread::park();
+                        alone = false;
+                    } else if quiet {
+                        // One that came during the pass may have made its find.
+                        alone &= !ASKED[worker].load(Ordering::Acquire);
+                        std::thread::park_timeout(pace.after(pass, alone));
+                        alone = !ASKED[worker].swap(false, Ordering::AcqRel);
+                    } else {
+                        std::thread::park_timeout(XMA_POLL);
                     }
                 }
             }) {
@@ -1007,6 +1106,9 @@ fn wake_decoder_slot(index: u32) {
         workers.store(handles.len().max(1), Ordering::Release);
         handles
     });
+    if xma_quiet() && !threads.is_empty() {
+        ASKED[index as usize % threads.len()].store(true, Ordering::Release);
+    }
     unpark_decoder_slot(threads, index);
 }
 
@@ -1510,6 +1612,74 @@ mod tests {
             );
         }
         drop(xma);
+        ApuFree(input);
+        ApuFree(output);
+    }
+
+    /// A mixer that takes two blocks of 24 looping voices every 5.33 ms: the decoders' passes, the
+    /// processor time of the whole process, and rings found short, with and without
+    /// `WINMAC_XMA_QUIET=1` in the environment.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "times the XMA decoder threads for ten seconds"]
+    fn benchmark_xma_threads() {
+        const VOICES: u32 = 24;
+        const RING: usize = 8 * BLOCK_BYTES;
+        const ROUNDS: u32 = 1875;
+        let _serial = lock(&CONTEXT_TESTS);
+        let (mut input, mut input_apu) = (std::ptr::null_mut(), 0);
+        let (mut output, mut output_apu) = (std::ptr::null_mut(), 0);
+        let stream = silent_stream();
+        assert_eq!(ApuAlloc(&mut input, &mut input_apu, stream.len() as u32, 0x800, 1), S_OK);
+        assert_eq!(ApuAlloc(&mut output, &mut output_apu, VOICES * RING as u32, 0x100, 2), S_OK);
+        // SAFETY: the owned APU allocation has exactly this size.
+        unsafe { std::ptr::copy_nonoverlapping(stream.as_ptr(), input.cast(), stream.len()) };
+        let mut request = ShapeContexts { counts: [0, 0, 0, 0, VOICES, 0], arrays: [std::ptr::null_mut(); 6], apu: [0; 6] };
+        assert_eq!(AcpHalAllocateShapeContexts(&mut request), S_OK);
+        for index in 0..VOICES {
+            let context = xma().context(index).unwrap();
+            context.set(0, 2 | 255 << 12 | 1 << 20 | 8 << 22);
+            context.set(1, 1 << 31 | 3 << 27 | 3 << 12);
+            context.set(2, 32);
+            context.set(3, 32);
+            context.set(4, 32);
+            context.set(5, input_apu);
+            context.set(7, output_apu + index * RING as u32);
+            xma().enable(index);
+        }
+        let cpu = || {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+            let mut t = [windows_sys::Win32::Foundation::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+            let [a, b, c, d] = &mut t;
+            // SAFETY: four live out parameters.
+            unsafe { GetProcessTimes(GetCurrentProcess(), a, b, c, d) };
+            [t[2], t[3]].iter().map(|t| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)).sum::<u64>() as f64 / 1e4
+        };
+        let period = Duration::from_nanos(5_333_333);
+        let mut short = 0;
+        let (mut start, mut before, mut passes) = (Instant::now(), cpu(), 0);
+        for round in 0..ROUNDS + 400 {
+            if round == 400 {
+                (start, before, passes, short) = (Instant::now(), cpu(), PASSES.load(Ordering::Relaxed), 0);
+            }
+            for index in 0..VOICES {
+                short += u32::from(xma().context(index).unwrap().field(1, 31, 1) == 1);
+                xma().advance_read(index, 2);
+            }
+            let at = start + period * (if round < 400 { round } else { round - 400 } + 1);
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        }
+        let secs = start.elapsed().as_secs_f64();
+        eprintln!(
+            "xma-threads quiet={} voices={VOICES}: {:.0} passes/s, {:.1} ms of processor time/s, {short} rings found short",
+            xma_quiet(),
+            f64::from(PASSES.load(Ordering::Relaxed) - passes) / secs,
+            (cpu() - before) / secs,
+        );
+        for index in 0..VOICES {
+            xma().disable(index);
+        }
+        assert_eq!(AcpHalReleaseShapeContexts(), S_OK);
         ApuFree(input);
         ApuFree(output);
     }
@@ -2135,6 +2305,113 @@ mod tests {
         assert_eq!(&out[..4], &[0x2e, 0xfb, 42, 0]);
         assert!(out[4..].iter().all(|&b| b == 0));
         heap_free(ptr);
+    }
+
+    fn plain_voice(pcm: usize, ended: bool) -> Box<Voice> {
+        Box::new(Voice {
+            decoder: None,
+            pcm: VecDeque::from(vec![7; pcm]),
+            skip: 0,
+            ended,
+            trace: Trace {
+                since: Instant::now(),
+                produced: 0,
+                taken: 0,
+                takes: 0,
+                partial_takes: 0,
+                frames: 0,
+                bad_frames: 0,
+                peak: 0,
+                ended_ms: None,
+            },
+        })
+    }
+
+    /// `WINMAC_XMA_QUIET`: an advance wakes the decoder exactly when a pass would do something.
+    #[test]
+    fn a_quiet_advance_wakes_only_for_a_ring_the_mixer_could_not_refill() {
+        let _serial = lock(&CONTEXT_TESTS);
+        let (ptr, apu) = heap_alloc(BLOCK_BYTES * 4, 256).unwrap();
+        let mut words = [[0u32; 16]; 1];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        context.set(7, apu);
+        context.set_field(0, 22, 5, 4);
+        // The ring is full; four more blocks are decoded.
+        *lock(&xma.voices[0]) = Some(plain_voice(SAMPLES_PER_BLOCK * 4, false));
+        xma.occupied[0].store(1, Ordering::Release);
+        let advance = |quiet| {
+            let mut woke = false;
+            xma.advance_read_with(0, 2, quiet, |_| woke = true);
+            woke
+        };
+        assert!(!advance(true), "refilled from what was decoded");
+        assert_eq!(context.field(1, 31, 1), 0);
+        // A pass has nothing to do there, which is why nobody was woken.
+        let pass = xma.pass(0, 1);
+        assert_eq!((pass.active, pass.found, pass.stuck), (1, false, false));
+        assert!(advance(false), "without the switch each advance wakes");
+        assert!(advance(true), "nothing decoded is left: the decoder must");
+        assert_eq!(context.field(1, 31, 1), 1);
+        assert!(needs_decoder(context, lock(&xma.voices[0]).as_deref().unwrap()));
+        // The stream has ended: its last short block goes out, then nothing is left to do.
+        *lock(&xma.voices[0]) = Some(plain_voice(5, true));
+        context.set_field(1, 31, 1, 0);
+        assert!(!advance(true));
+        // A disabled voice needs nobody.
+        *lock(&xma.voices[0]) = None;
+        assert!(!advance(true));
+        heap_free(ptr);
+    }
+
+    /// A ring whose memory is in use stays the decoder's to fill, at the short poll.
+    #[test]
+    fn a_voice_left_unfilled_is_stuck() {
+        let _serial = lock(&CONTEXT_TESTS);
+        let (ptr, apu) = heap_alloc(BLOCK_BYTES * 2, 256).unwrap();
+        let mut words = [[0u32; 16]; 1];
+        let xma = Xma::new(words.as_mut_ptr() as usize, 1);
+        let context = xma.context(0).unwrap();
+        context.set(7, apu);
+        context.set_field(0, 22, 5, 2);
+        context.set_field(1, 31, 1, 1);
+        *lock(&xma.voices[0]) = Some(plain_voice(SAMPLES_PER_BLOCK * 2, false));
+        xma.occupied[0].store(1, Ordering::Release);
+        // SAFETY: the range is this test's.
+        let pin = unsafe { Input::pin(apu, BLOCK_BYTES) }.unwrap();
+        assert!(xma.pass(0, 1).stuck);
+        drop(pin);
+        let pass = xma.pass(0, 1);
+        assert!(pass.found && !pass.stuck);
+        heap_free(ptr);
+    }
+
+    #[test]
+    fn a_decoder_rests_only_while_its_own_looks_find_nothing() {
+        let pass = |found, stuck| Pass { active: 1, found, stuck };
+        let settle = |pace: &mut Pace| {
+            for _ in 1..XMA_SETTLED {
+                assert_eq!(pace.after(pass(false, false), true), XMA_POLL);
+            }
+            assert_eq!(pace.after(pass(false, false), true), XMA_REST);
+        };
+        let mut pace = Pace::default();
+        settle(&mut pace);
+        // What a command asked for says nothing about the looks between.
+        assert_eq!(pace.after(pass(true, false), false), XMA_REST);
+        // A ring that could not be written is tried again soon.
+        assert_eq!(pace.after(pass(true, true), false), XMA_POLL);
+        assert_eq!(pace.after(pass(true, false), false), XMA_REST);
+        // Found without a command: back to the short poll, and after a few times for good.
+        for _ in 0..XMA_LATE {
+            assert_eq!(pace.after(pass(true, false), true), XMA_POLL);
+            if pace.late < XMA_LATE {
+                settle(&mut pace);
+            }
+        }
+        for _ in 0..XMA_SETTLED * 2 {
+            assert_eq!(pace.after(pass(false, false), true), XMA_POLL);
+        }
     }
 
     #[test]
