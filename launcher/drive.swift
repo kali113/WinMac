@@ -57,25 +57,57 @@ func shot(_ label: String) {
 func region(_ label: String) {
     _ = run("/usr/sbin/screencapture", ["-x", "-R", "\(frame.minX),\(frame.minY),\(frame.width),\(frame.height)", "\(out)/\(name)-\(label).png"])
 }
-/// Every line of text in the window as drawn, in screen points.
+var visionFailed = false
+/// Every line of text in the window as drawn, in screen points. Empty where text recognition does not run.
 func read() -> [(text: String, box: CGRect)] {
+    if visionFailed { return [] }
     let file = "\(out)/ocr.png"
     _ = run("/usr/sbin/screencapture", ["-x", "-R", "\(frame.minX),\(frame.minY),\(frame.width),\(frame.height)", file])
-    guard let image = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
-    let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
-    try? VNImageRequestHandler(cgImage: image).perform([request])
+    guard let image = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { say("no picture to read"); return [] }
     let area = CGDisplayBounds(CGMainDisplayID()).intersection(frame)
-    return (request.results ?? []).compactMap { o in
-        guard let t = o.topCandidates(1).first?.string else { return nil }
-        let b = o.boundingBox
-        return (t, CGRect(x: area.minX + b.minX * area.width, y: area.minY + (1 - b.maxY) * area.height, width: b.width * area.width, height: b.height * area.height))
+    for level in [VNRequestTextRecognitionLevel.accurate, .fast] {
+        let request = VNRecognizeTextRequest(); request.recognitionLevel = level; request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US"]
+        request.usesCPUOnly = true
+        do { try VNImageRequestHandler(cgImage: image).perform([request]) } catch { say("text recognition: \(error)"); continue }
+        let lines = (request.results ?? []).compactMap { o -> (text: String, box: CGRect)? in
+            guard let t = o.topCandidates(1).first?.string else { return nil }
+            let b = o.boundingBox
+            return (t, CGRect(x: area.minX + b.minX * area.width, y: area.minY + (1 - b.maxY) * area.height, width: b.width * area.width, height: b.height * area.height))
+        }
+        if !lines.isEmpty { return lines }
+        say("text recognition (\(level.rawValue)) read nothing")
     }
+    visionFailed = true; return []
+}
+/// What the app tells accessibility: where it thinks its controls are.
+func tree(_ e: AXUIElement, _ depth: Int = 0, _ visit: (AXUIElement, String, String, CGRect) -> Void) {
+    if depth > 40 { return }
+    var r = CGRect.null
+    if let p = attr(e, kAXPositionAttribute), let s = attr(e, kAXSizeAttribute) {
+        var o = CGPoint.zero, z = CGSize.zero
+        AXValueGetValue(p as! AXValue, .cgPoint, &o); AXValueGetValue(s as! AXValue, .cgSize, &z); r = CGRect(origin: o, size: z)
+    }
+    let role = (attr(e, kAXSubroleAttribute) as? String).flatMap { $0 == "AXSearchField" ? $0 : nil } ?? attr(e, kAXRoleAttribute) as? String ?? "?"
+    let words = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap { attr(e, $0) as? String }.joined(separator: " / ")
+    visit(e, role, words, r)
+    for c in attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] { tree(c, depth + 1, visit) }
+}
+func known(_ role: String?, _ text: String, where ok: (CGRect) -> Bool) -> CGRect? {
+    var hit: CGRect?
+    guard let w = axWindow() else { return nil }
+    tree(w) { _, r, t, b in
+        if hit == nil, !b.isNull, b.width > 1, role == nil || r == role, text.isEmpty || t.localizedCaseInsensitiveContains(text), ok(b) { hit = b }
+    }
+    return hit
 }
 func find(_ text: String, where ok: (CGRect) -> Bool = { _ in true }) -> CGRect? {
     let lines = read()
     if let hit = lines.first(where: { $0.text.localizedCaseInsensitiveContains(text) && ok($0.box) }) { return hit.box }
-    say("not drawn: \(text). Seen: " + lines.map(\.text).prefix(60).joined(separator: " | ")); return nil
+    if !lines.isEmpty { say("not drawn: \(text). Seen: " + lines.map(\.text).prefix(60).joined(separator: " | ")) }
+    return nil
 }
+func either(_ role: String?, _ text: String, where ok: (CGRect) -> Bool = { _ in true }) -> CGRect? { find(text, where: ok) ?? known(role, text, where: ok) }
 func click(_ p: CGPoint) {
     let src = CGEventSource(stateID: .hidSystemState)
     CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap); rest(0.08)
@@ -105,54 +137,53 @@ func value() -> String {
     return String(saved()[r])
 }
 func sidebar(_ title: String) -> Bool {
-    guard let r = find(title, where: { $0.maxX < frame.minX + 235 }) else { return false }
-    click(mid(r)); rest(1); return true
+    guard let r = either(nil, title, where: { $0.maxX < frame.minX + 235 && $0.height < 40 }) else { say("no \(title) in the sidebar"); return false }
+    click(mid(r)); rest(1.2); return true
+}
+func search(_ text: String) {
+    guard let f = known("AXSearchField", "", where: { _ in true }) ?? find("Find a setting") ?? find("Name, or what") else { say("no search field"); return }
+    click(mid(f)); key(0, .maskCommand); type(text); rest(0.8)
 }
 /// The panel on the right starts at about three quarters of the window.
 let panel: (CGRect) -> Bool = { $0.minX > frame.minX + frame.width * 0.68 }
+func inWindow(_ y: CGFloat) -> Int { Int(y - frame.minY) }
 
 region("0-start")
 // Settings
-if sidebar("Settings") { shot("1-settings") }
-if name == "polish", let field = find("Find a setting") {
-    click(mid(field)); type("memory"); rest(0.6); shot("2-settings-search"); key(0, .maskCommand); key(51); rest(0.4)
-}
+if sidebar("Settings") { region("1-settings") }
+if name == "polish" { search("memory"); region("2-settings-search"); key(0, .maskCommand); key(51); rest(0.4) }
 // All switches
 if sidebar("All switches") {
-    if let field = find("Name, or what") { click(mid(field)); type("HDR paper white"); rest(0.8) }
-    shot("3-all-switches")
-    if let label = find("Use my own value", where: panel) {
-        say("drawn at \(label)")
-        let x = label.minX - 9, y = label.midY
-        var offset: CGFloat?
+    search("HDR paper white")
+    region("3-all-switches")
+    if let w = axWindow() { tree(w) { _, r, t, b in if !b.isNull, panel(b), b.height < 60, !t.isEmpty || r == "AXCheckBox" || r == "AXTextField" { say("  \(r) y \(inWindow(b.minY))..\(inWindow(b.maxY)) x \(Int(b.minX - frame.minX))..\(Int(b.maxX - frame.minX)): \(t.prefix(60))") } } }
+    let drawn = find("Use my own value", where: panel)
+    let told = known("AXCheckBox", "", where: panel)
+    say("box, drawn: \(drawn.map { "y \(inWindow($0.midY))" } ?? "unknown"), by accessibility: \(told.map { "y \(inWindow($0.midY))" } ?? "unknown")")
+    // Down the panel in small steps: at which heights does the box react?
+    let x = drawn.map { $0.minX + 30 } ?? told.map { $0.minX + 40 } ?? frame.maxX - 200
+    if let y = (drawn ?? told)?.midY {
         click(CGPoint(x: x, y: y))
-        if isOn() { offset = 0 } else {
-            click(mid(label))
-            if isOn() { offset = 0; say("only the words react, not the box") }
-        }
-        say("RESULT click-where-drawn \(offset == 0 ? "WORKS" : "DOES NOTHING")")
-        if offset == nil {
-            region("3b-after-click")
-            for step in stride(from: 4, through: 120, by: 4) {
-                for dy in [CGFloat(-step), CGFloat(step)] where offset == nil { click(CGPoint(x: x, y: y + dy)); if isOn() { offset = dy } }
-                if offset != nil { break }
+        say("RESULT one click at y \(inWindow(y)): \(isOn() ? "the box is on" : "nothing happens")")
+        region("4-after-the-click")
+        if isOn() {
+            let field = known("AXTextField", "", where: panel)
+            say("field by accessibility: \(field.map { "y \(inWindow($0.midY))" } ?? "none")")
+            if let field {
+                click(mid(field)); key(0, .maskCommand); type("250"); rest(0.4)
+                say("RESULT typed 250 in the field: saved \(value())"); region("5-typed")
+                click(CGPoint(x: x, y: y)); say("off again: \(!isOn())")
             }
-            say("RESULT reacts-at-offset \(offset.map { "\($0) points" } ?? "nowhere within 120 points")")
-        }
-        if let dy = offset {
-            region("4-value-on"); say("saved after the click: \(value())")
-            let again = find("Use my own value", where: panel) ?? label
-            func typed(_ d: CGFloat, _ text: String) -> Bool {
-                click(CGPoint(x: again.minX + 40, y: again.maxY + 21 + d)); key(0, .maskCommand); type(text); rest(0.3)
-                return value().contains("\"\(text)\"")
-            }
-            let ok = typed(0, "250")
-            say("RESULT typing-where-drawn \(ok ? "WORKS" : "DOES NOTHING"), saved: \(value())")
-            if !ok && dy != 0 { say("RESULT typing-at-the-offset \(typed(dy, "250") ? "WORKS" : "DOES NOTHING"), saved: \(value())") }
-            region("5-typed")
         }
     }
+    var was = isOn(), heights: [Int] = []
+    for y in stride(from: frame.minY + 56, to: frame.minY + 420, by: 6) {
+        click(CGPoint(x: x, y: y)); let now = isOn()
+        if now != was { heights.append(inWindow(y)); was = now }
+    }
+    say("RESULT the box reacts to clicks at these heights in the window: \(heights)")
+    region("6-after-the-sweep")
 }
-if let b = find("Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("6-reset-all"); key(53) }
+if let b = either("AXButton", "Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("7-reset-all"); key(53) } else { say("no Reset all") }
 try? FileManager.default.removeItem(atPath: "\(out)/ocr.png")
 say("done")

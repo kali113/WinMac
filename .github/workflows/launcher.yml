@@ -30,9 +30,18 @@ jobs:
         with:
           ref: ${{ matrix.ref }}
           persist-credentials: false
+      # Once built, an app is kept, so that a change to the driver needs no new build.
+      - run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        id: at
+      - uses: actions/cache@v4
+        id: kept
+        with:
+          path: target/release-assets
+          key: app-${{ matrix.name }}-${{ steps.at.outputs.sha }}
       - run: sw_vers; xcodebuild -version; xcrun --sdk macosx --show-sdk-version; git log -1 --format='%H %s'
       # The same command as the project's own check.
       - name: Build and test the app as a release
+        if: steps.kept.outputs.cache-hit != 'true'
         run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
       - uses: actions/upload-artifact@v4
         with:
