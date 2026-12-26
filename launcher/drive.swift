@@ -187,3 +187,4 @@ if sidebar("All switches") {
 if let b = either("AXButton", "Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("7-reset-all"); key(53) } else { say("no Reset all") }
 try? FileManager.default.removeItem(atPath: "\(out)/ocr.png")
 say("done")
+// Reviewed branches of 01:28.
