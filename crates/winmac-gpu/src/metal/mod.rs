@@ -955,7 +955,7 @@ pub(crate) fn watch_hitches(dump: fn()) {
         const FREEZES: u32 = 2;
         let (mut freezes, mut frozen_at, mut frozen_dumps) = (0u32, 0u64, 0u64);
         loop {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(hitch_look(dumped < most));
             let last = LAST_PRESENT_NS.load(Ordering::Relaxed);
             let usual = FRAME_NS.load(Ordering::Relaxed);
             if last == 0 || usual == 0 || usual > 83_000_000 {
@@ -986,6 +986,14 @@ pub(crate) fn watch_hitches(dump: fn()) {
             }
         }
     });
+}
+
+/// Between two looks of the hitch watch: 10 ms while a long frame's stacks may be asked for
+/// (`WINMAC_METAL_HITCH_STACKS`), which must be taken during that frame. A title that stopped for
+/// good is looked for in steps of seconds, so without them four looks a second are enough.
+#[cfg(any(windows, test))]
+fn hitch_look(stacks_left: bool) -> Duration {
+    Duration::from_millis(if stacks_left { 10 } else { 250 })
 }
 
 #[cfg(windows)]
@@ -1459,6 +1467,13 @@ impl Metal {
 #[cfg(test)]
 mod stats_tests {
     use super::{FrameTimeSummary, FrameTimes};
+
+    #[test]
+    fn the_hitch_watch_looks_often_only_for_a_long_frames_stacks() {
+        assert_eq!(super::hitch_look(true).as_millis(), 10);
+        // A stop is said after 5 s: the slow look is far below that.
+        assert_eq!(super::hitch_look(false).as_millis(), 250);
+    }
 
     #[test]
     fn frame_times_empty_and_single() {
