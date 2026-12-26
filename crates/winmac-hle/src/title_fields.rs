@@ -8,8 +8,13 @@
 //! limit and motion blur none has been checked in play here, so a field is written only where the block
 //! holds a value of its kind already, and nothing is set by default. Some fields the title reads only when
 //! the world is made again.
+//!
+//! `WINMAC_PRO_LOOK=1` turns more than forty of them up together ([`super::pro_look`]); a field that
+//! `WINMAC_TITLE_SET` names keeps the value given there.
 
 use std::sync::OnceLock;
+
+use super::pro_look::To;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -167,7 +172,56 @@ unsafe fn held(settings: *const u8, at: usize, kind: Kind) -> Option<String> {
     }
 }
 
-/// Logs the block's fields once (`WINMAC_TITLE_DUMP=1`), then writes `WINMAC_TITLE_SET`'s.
+/// The bytes of a field that holds `raw` when it becomes `to`; `None` where nothing changes, or where the look
+/// names a value of another kind than the field's.
+fn raised(raw: [u8; 4], kind: Kind, to: To) -> Option<[u8; 4]> {
+    let whole = i32::from_le_bytes(raw);
+    match (kind, to) {
+        (Kind::I32, To::AtLeast(least)) => (whole < least).then(|| least.to_le_bytes()),
+        (Kind::I32, To::AtMost(most)) => (whole > most).then(|| most.to_le_bytes()),
+        (Kind::F32, To::AtLeastF(least)) => (f32::from_le_bytes(raw) < least).then(|| least.to_le_bytes()),
+        (Kind::Bool, To::On) => (raw[0] == 0).then_some([1, 0, 0, 0]),
+        (Kind::Bool, To::Off) => (raw[0] == 1).then_some([0; 4]),
+        _ => None,
+    }
+}
+
+/// Writes the look's settings into the block, but for those `asked` names, and gives what changed ("name old to
+/// new") and how many were as high already.
+///
+/// # Safety
+/// `settings` points to the title's writable settings block of [`BLOCK`] bytes.
+unsafe fn look(
+    settings: *mut u8,
+    look: impl Iterator<Item = (&'static str, To)>,
+    asked: &[(&'static str, usize, Kind, [u8; 4])],
+) -> (Vec<String>, usize) {
+    let (mut changed, mut kept) = (Vec::new(), 0);
+    for (name, to) in look {
+        let Some(&(name, at, kind)) = FIELDS.iter().find(|f| f.0 == name) else { continue };
+        if asked.iter().any(|a| a.0 == name) {
+            continue;
+        }
+        // SAFETY: the caller's block.
+        let Some(was) = (unsafe { held(settings, at, kind) }) else { continue };
+        // SAFETY: `held` checked that `at + 4` is inside the block.
+        let raw = unsafe { settings.add(at).cast::<[u8; 4]>().read_unaligned() };
+        let Some(bytes) = raised(raw, kind, to) else {
+            kept += 1;
+            continue;
+        };
+        let n = if kind == Kind::Bool { 1 } else { 4 };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), settings.add(at), n) };
+        // SAFETY: as above.
+        let now = unsafe { held(settings, at, kind) }.unwrap_or_default();
+        changed.push(format!("{name} {was} to {now}"));
+    }
+    (changed, kept)
+}
+
+/// Logs the block's fields once (`WINMAC_TITLE_DUMP=1`), writes the settings of `WINMAC_PRO_LOOK`, then
+/// `WINMAC_TITLE_SET`'s.
 ///
 /// # Safety
 /// `settings` points to the title's writable settings block of [`BLOCK`] bytes, on the applying thread.
@@ -182,6 +236,15 @@ pub(crate) unsafe fn applying(settings: *mut u8) {
             }
         }
     });
+    if winmac_gpu::pro_look::on() {
+        let list = super::pro_look::settings(true, winmac_gpu::pro_look::rays());
+        // SAFETY: the caller's block.
+        let (changed, kept) = unsafe { look(settings, list, asked()) };
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(turned_up = changed.len(), as_high_already = kept, changed = %changed.join(", "), "WINMAC_PRO_LOOK=1")
+        });
+    }
     for &(name, at, kind, bytes) in asked() {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { held(settings, at, kind) }) else {
@@ -221,6 +284,70 @@ mod tests {
         assert_eq!(got[0].3, 1i32.to_le_bytes());
         assert_eq!(got[1].3, 0.75f32.to_le_bytes());
         assert_eq!(got[2].3, [1, 0, 0, 0]);
+    }
+
+    fn get(block: &[u8], name: &str) -> String {
+        let &(_, at, kind) = FIELDS.iter().find(|f| f.0 == name).unwrap();
+        // SAFETY: a block of the size.
+        unsafe { held(block.as_ptr(), at, kind) }.unwrap()
+    }
+
+    fn set(block: &mut [u8], name: &str, value: [u8; 4]) {
+        let &(_, at, kind) = FIELDS.iter().find(|f| f.0 == name).unwrap();
+        let n = if kind == Kind::Bool { 1 } else { 4 };
+        block[at..at + n].copy_from_slice(&value[..n]);
+    }
+
+    #[test]
+    fn every_setting_of_the_look_is_a_field_of_its_kind() {
+        for (name, to) in super::super::pro_look::settings(true, true) {
+            let &(_, _, kind) = FIELDS.iter().find(|f| f.0 == name).unwrap_or_else(|| panic!("{name}"));
+            // From the far end every one changes, so none is of another kind.
+            let far = match to {
+                To::AtLeast(_) | To::AtLeastF(_) | To::On => [0; 4],
+                To::AtMost(_) => 9i32.to_le_bytes(),
+                To::Off => [1, 0, 0, 0],
+            };
+            assert!(raised(far, kind, to).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_look_turns_up_what_is_lower_and_leaves_the_rest() {
+        let list = || super::super::pro_look::settings(true, true);
+        let mut block = vec![0u8; BLOCK];
+        set(&mut block, "vrs_enabled", [1, 0, 0, 0]);
+        set(&mut block, "decoration_resolution_shift", 1i32.to_le_bytes());
+        set(&mut block, "vehicle_hd_count", 6i32.to_le_bytes());
+        set(&mut block, "timecycle_quality", 3i32.to_le_bytes());
+        set(&mut block, "local_shadow_quality", 0xDEAD_BEEFu32.to_le_bytes());
+        let before = block.clone();
+        let asked = parse("water_quality=1,lod_scale=2");
+        // SAFETY: a block of the size, here and below.
+        let (changed, kept) = unsafe { look(block.as_mut_ptr(), list(), &asked) };
+        assert_eq!((get(&block, "reflection_quality"), get(&block, "directional_shadow_quality")), ("3".into(), "2".into()));
+        assert_eq!(get(&block, "directional_screen_space_shadow_quality"), "2");
+        assert_eq!((get(&block, "vrs_enabled"), get(&block, "decoration_resolution_shift")), ("0".into(), "0".into()));
+        // Higher already: left, not lowered.
+        assert_eq!((get(&block, "vehicle_hd_count"), get(&block, "timecycle_quality")), ("6".into(), "3".into()));
+        // The player's own, and one that holds no value of its kind: not the look's to write.
+        assert_eq!(get(&block, "water_quality"), "0");
+        assert_eq!((changed.len(), kept), (43 - 4, 2));
+        assert!(changed.contains(&"reflection_quality 0 to 3".to_owned()), "{changed:?}");
+        // Nothing outside the look's fields moved.
+        for (at, (a, b)) in before.iter().zip(&block).enumerate() {
+            let inside = list().any(|(name, _)| FIELDS.iter().any(|f| f.0 == name && (f.1..f.1 + 4).contains(&at)));
+            assert!(a == b || inside, "{at:#x}");
+        }
+        // The next apply finds it done.
+        let once = block.clone();
+        assert!(unsafe { look(block.as_mut_ptr(), list(), &asked) }.0.is_empty() && once == block);
+        // Off, or without rays: the title's own values stay.
+        let mut off = before.clone();
+        assert!(unsafe { look(off.as_mut_ptr(), super::super::pro_look::settings(false, true), &[]) }.0.is_empty());
+        assert_eq!(off, before);
+        assert!(!unsafe { look(off.as_mut_ptr(), super::super::pro_look::settings(true, false), &[]) }.0.is_empty());
+        assert_eq!((get(&off, "reflection_quality"), get(&off, "rt_dynamic_shadows")), ("0".into(), "0".into()));
     }
 
     #[test]

@@ -24,6 +24,7 @@ WINMAC_METAL_PRESENT_FILTER=linear tools/macos/repro-native.sh "/path/to/<title 
 | `tools/macos/play-main-mac.sh <exe>` | Apple's D3DMetal path. No Metal ray tracing |
 
 `WINMAC_CONSOLE=series-x` plays the Series X profile (more memory and GPU load; Series S is the measured one).
+`WINMAC_PRO_LOOK=1` is Series X with the title's own picture settings turned up further, for Macs with 24 GB or more (**PS5 Pro look** in the app's Console profile; see [below](#the-ps5-pro-look)).
 In the launcher’s **All switches** page, search for `WINMAC_SKIP_CPU_CHECK`, enable it and enter `1` only if your environment can execute AVX2 instructions despite failing the startup check. This skips the check alone. Without AVX2 support or emulation, the game can still crash with an illegal instruction. Leave it disabled by default.
 
 
@@ -584,6 +585,8 @@ If memory is tight or textures turn to coloured noise:
 | `WINMAC_VIGNETTE` | `1` | `0` leaves out the composite's vignette, the darker corners. 13 programs |
 | `WINMAC_HEAT_HAZE` | `1` | `0` takes the early composite's and the in-scattering programs' own no-heat-haze path: no shimmer, with the sky and haze kept. 6 programs |
 | `WINMAC_GLASS_SMOOTH` | `1` | How many times as much the neighbouring rays count, up to `50`, where the title makes its reflections on glass full size. It traces them at half size each way, takes nearly only the nearest ray and keeps the result for about half a second, so on glass that moves the noise of one frame stays as small blocks. In a model of the title's formula `5` halves that grain and takes about a fifth of the finest detail of a reflection at rest. No extra pass. 1 program |
+| `WINMAC_PRO_LOOK` | off | `1`: the PS5 Pro look, Series X with 43 of the title's own settings turned up and reflections at the full render size ([below](#the-ps5-pro-look)). Not measured on any Mac yet |
+| `WINMAC_FULL_REFLECTIONS` | off; on with `WINMAC_PRO_LOOK=1` where rays are traced | `1` traces reflections at the full render size, where the title takes half of it in each direction on the levels a console uses. Its quality table gets the full size at start, and 5 programs that count on the half are corrected, under a shader cache key of their own. `0` keeps the title's size. Not measured on any Mac yet |
 
 **Water and fog.** `WINMAC_WATER_FIX` and `WINMAC_FOG_FIX` come from earlier GPL-3.0-or-later projects (see [NOTICE](../NOTICE)), ported in `crates/winmac-shader/src/emit/water.rs`: stretches of a program's console code are replaced before translation, and only in the program whose code has the length and hash looked for; the resolve's fallback loads get the ray-ID test the program makes everywhere else. The first start after a change of either switch translates those programs again.
 
@@ -601,6 +604,17 @@ With `WINMAC_HDR=1` on a screen with headroom, the F10 menu's Picture page has r
 6. **HDR HUD brightness**, then **HDR before / after** off.
 
 They need the Metal 4 queue and presenter, which the launcher turns on from macOS 26. With all of them at default the HDR10 picture is shown as before.
+
+### The PS5 Pro look
+
+`WINMAC_PRO_LOOK=1` (the app: **Console profile**, *PS5 Pro look*) asks for the Series X profile and turns 43 of the title's own settings up, in the same settings block that `WINMAC_TITLE_SET` writes (`crates/winmac-hle/src/pro_look.rs` has the list). It makes the picture richer and nothing faster, and needs more memory: it is meant for Macs with 24 GB or more.
+
+- A setting is only ever raised. Where the title or the profile already asks for more, its own value stays.
+- Settings that only ray tracing reads are left alone without ray tracing (`RAYS=0`).
+- What you set yourself wins: `WINMAC_TITLE_SET` over a setting of the look, `WINMAC_CONSOLE` over the profile, `WINMAC_FULL_REFLECTIONS=0` over the reflections.
+- Nothing is kept: the next start without it has the settings from before.
+
+Its picture, frame rate and memory have not been compared on a Mac yet.
 
 ### HDR10 with a separate HUD
 
