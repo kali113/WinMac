@@ -429,7 +429,7 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
-    // And what compute programs touch (`HostShader::reach`); off, nothing.
+    // And what compute programs touch (`WINMAC_WAIT_CENSUS`); off, nothing.
     let key = if options.reach {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -827,6 +827,10 @@ pub(crate) fn exact_options(thread_counts: bool) -> winmac_shader::emit::Options
 }
 
 pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
+    #[cfg(windows)]
+    let reach_on = || crate::metal::on() && crate::metal::waits::on();
+    #[cfg(not(windows))]
+    let reach_on = || false;
     // Writes through views mark their pages: copy-backs compare only those
     // (`crate::shadow::copy_back_marks`).
     // Under Wine (D3DMetal), 64-bit image atomics run under locks: its own
@@ -852,7 +856,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         early_depth: crate::mac_switches::early_depth(under_wine()),
         atomic_lock_helpers: lock_writers[0],
         atomic_lock_keys: lock_writers[1],
-        reach: false,
+        reach: reach_on(),
         lds_order: false,
         halves_exchange: crate::mac_switches::exchange(),
         uav_size_level0: crate::mac_switches::uav_size_level0(),

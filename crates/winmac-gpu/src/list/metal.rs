@@ -410,6 +410,8 @@ pub(crate) struct Recording {
     arg_buf: Vec<u8>,
     // Cleared for each user-data block. Retain only the allocation across recordings.
     arg_places: Vec<(u64, Option<crate::metal::memory::Place>)>,
+    /// Where the user data is in the bytes [`Recording::arguments_into`] made last, and its dwords.
+    user_at: Option<(usize, usize)>,
     stage_args: Vec<(RenderStage, Vec<u8>, ArgFixes)>,
     /// `WINMAC_WIRE_OVERLAY`: the open pass's wire draws, drawn again when it ends.
     pass_wires: Vec<crate::metal::wire_overlay::Capture>,
@@ -474,6 +476,7 @@ impl Default for Recording {
             reach_writes: Vec::new(),
             arg_buf: Vec::new(),
             arg_places: Vec::new(),
+            user_at: None,
             stage_args: Vec::new(),
             pass_wires: Vec::new(),
             pass_rain: Vec::new(),
@@ -1013,6 +1016,7 @@ impl Recording {
         use crate::metal::stream::ArgFix;
         out.clear();
         arg_fixes.clear();
+        self.user_at = None;
         let (shader, visibility) = &p.stages[stage];
         let Some(translated) = shader.translated() else { return false };
         let t = &translated.host;
@@ -1049,6 +1053,7 @@ impl Recording {
                     let base = out.len();
                     let values = append_constants(out, dwords);
                     if binding.user_data.is_some_and(|(at, _)| at == index) {
+                        self.user_at = Some((base, values.len()));
                         self.arg_places.clear();
                         for u in &t.user_data {
                             let root_addr = if u.root == RootType::Descriptor
@@ -2886,6 +2891,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         let held = if reach && r.current.stream.holds_barrier() { r.barrier_before_dispatch(known) } else { None };
         r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
         r.current.stream.fix_bytes(&arg_fixes);
+        r.note_job(p, &args, Some(groups), &[]);
         if reach {
             if known {
                 r.current.stream.run_touch(&r.reach_reads, &r.reach_writes);
@@ -3507,6 +3513,33 @@ thread_local! {
 }
 
 impl Recording {
+    /// What the compute job just recorded touches, for the waits around it (`crate::metal::waits`): it runs `p` with
+    /// the arguments `args` over `groups` (`None`: the GPU says how many), which it reads at `arguments`.
+    fn note_job(&mut self, p: &crate::pipeline::metal::MetalPipeline, args: &[u8], groups: Option<[u32; 3]>, arguments: &[(u64, u64)]) {
+        if !crate::metal::waits::on() {
+            return;
+        }
+        let Some((shader, translated)) = p.stages.first().and_then(|s| Some((&s.0, s.0.translated()?))) else { return };
+        let (from, dwords) = self.user_at.unwrap_or((0, 0));
+        let user: Vec<u32> =
+            args.get(from..from + dwords * 4).unwrap_or(&[]).chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let roots = &self.roots[1];
+        let bound = crate::metal::waits::Bound {
+            program: &shader.hash,
+            reach: translated.host.reach.as_deref(),
+            user: &user,
+            groups,
+            root: &|slot| match roots.get(usize::from(slot)) {
+                Some(&Root::View(address)) => Some(address),
+                _ => None,
+            },
+            heap: self.heap_spans[0].filter(|s| s.2 == 32).map(|(start, end, step, twin)| (twin, ((end - start) / step) as u32)),
+            arguments,
+        };
+        let word = self.current.stream.last_word();
+        self.current.stream.jobs.add(word, &bound, |address| crate::shadow::buffer_holding(address, 1));
+    }
+
     /// The title memory the dispatch about to be recorded with compute pipeline `p` may read, into
     /// `self.reach_reads`, and may write, into `self.reach_writes`: its root views (taken as written) and the
     /// views its tables' descriptors name (an unordered access view as written). `false`: it cannot be told
@@ -4026,6 +4059,9 @@ impl Recording {
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);
             self.current.stream.fix_bytes(&arg_fixes);
+            // The records, and the count where there is one.
+            let read = [(records_va, len), (count_va.unwrap_or(0), 4)];
+            self.note_job(p, &arguments, None, &read[..1 + usize::from(count_va.is_some())]);
             if p.barrier_after {
                 self.current.stream.barrier();
             }

@@ -298,6 +298,8 @@ pub(crate) struct Stream {
     /// joined at submission with no order between them), after any other command, after a dispatch whose reach
     /// is not known, with more ranges than are kept.
     run_known: bool,
+    /// The memory of its compute jobs, while `super::waits` is on.
+    pub(crate) jobs: super::waits::Jobs,
 }
 
 impl Stream {
@@ -903,6 +905,14 @@ impl Stream {
         self.last_barrier = other.last_barrier;
         self.held = None;
         self.run_known = false;
+        if !other.jobs.is_empty() {
+            self.jobs.append(&other.jobs, w);
+        }
+    }
+
+    /// The word the last command starts at.
+    pub(crate) fn last_word(&self) -> usize {
+        self.last_op - 1
     }
 
     /// One stage's root arguments (at buffer 2) and heaps (at 0 and 1).
@@ -1247,8 +1257,29 @@ impl Stream {
 }
 
 #[cfg(test)]
+impl Stream {
+    /// The words, sealed, for a test that also reads its jobs.
+    pub(crate) fn sealed_words(&mut self) -> &'static [u64] {
+        Box::leak(self.sealed().to_vec().into_boxed_slice())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_plan_knows_the_kinds() {
+        use crate::wait_plan as plan;
+        assert_eq!([plan::DISPATCH, plan::BARRIER, plan::PASS, plan::END_PASS, plan::INDIRECT], [Kind::Dispatch, Kind::Barrier, Kind::Pass, Kind::EndPass, Kind::Indirect].map(|k| k as u64));
+        assert_eq!(plan::COPIES, [Kind::Copy, Kind::Fill, Kind::Upload, Kind::Download, Kind::CopyTexture].map(|k| k as u64));
+        // And where it looks for what an indirect call runs.
+        let mut s = Stream::default();
+        let what = Indirect::Dispatch { pipeline: 9, threads: [1, 1, 1], heaps: (3, 4), arguments: &[] };
+        s.indirect(what, (1, 2), 12, 1, None, 7);
+        assert_eq!(s.words()[1], 2);
+        assert_eq!(s.last_word(), 0);
+    }
 
     #[test]
     fn argument_copies_clear_only_padding_and_preserve_earlier_blocks() {

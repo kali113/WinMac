@@ -202,6 +202,9 @@ pub mod queue;
 mod physical_runs;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
+mod wait_plan;
+// Plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
 mod ranges;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
