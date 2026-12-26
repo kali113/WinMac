@@ -110,8 +110,35 @@ extern "system" fn Sleep(ms: u32) {
     sleep(ms);
 }
 
+/// The same with the place that called (`WINMAC_TASK_YIELDS`): the return
+/// address is on the stack only here, before any frame of ours.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod placed {
+    #[unsafe(naked)]
+    pub(super) extern "system" fn Sleep(_ms: u32) {
+        core::arch::naked_asm!("mov rdx, [rsp]", "jmp {from}", from = sym sleep_from)
+    }
+
+    extern "system" fn sleep_from(ms: u32, caller: usize) {
+        if ms != 0 || !super::super::task_yields::leave_out(caller) {
+            super::sleep(ms);
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn module() -> HleModule {
+    #[cfg(target_arch = "x86_64")]
+    if super::task_yields::on() {
+        return HleModule {
+            name: "sleep_direct",
+            dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"],
+            exports: vec![{
+                use placed::Sleep;
+                hle_export!(Sleep)
+            }],
+        };
+    }
     HleModule {
         name: "sleep_direct",
         dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"],
@@ -122,6 +149,17 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The entry that knows its caller sleeps as the plain one does, and
+    /// passes on a yield from anywhere but the two places.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn the_placed_sleep_still_sleeps() {
+        let began = std::time::Instant::now();
+        placed::Sleep(20);
+        assert!(began.elapsed() >= std::time::Duration::from_millis(19));
+        placed::Sleep(0);
+    }
 
     #[test]
     fn switch_values() {
