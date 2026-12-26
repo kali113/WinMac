@@ -3760,29 +3760,30 @@ static NTSTATUS make_pipeline(void *p)
                     if ((cthreads & 31) == 0) d4.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
                 }
                 apply_compute_hints(d4, tx, ty, tz);
-                int has_arc = use_mtl4_archive_kind(ARCHIVE_KIND_COMPUTE);
+                int kind4 = mtl4_kind(ARCHIVE_KIND_COMPUTE);
+                int has_arc = use_mtl4_archive_kind(kind4);
                 if (has_arc) pipeline = mtl4_lookup_compute_archive(d4);
                 if (pipeline) {
                     atomic_fetch_add(&archive_hits, 1);
                 } else {
                     if (has_arc) atomic_fetch_add(&archive_misses, 1);
-                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(ARCHIVE_KIND_COMPUTE);
+                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(kind4);
                     __block int compiled_slot = 0;
                     __block u64 dirty_after = 0;
                     pipeline = compile_with_retry("compute-mtl4", &error, ^id(NSError **e) {
-                        int s = mtl4_acquire_slot_rdlock(ARCHIVE_KIND_COMPUTE);
-                        id<MTL4Compiler> comp4 = mtl4_compilers[ARCHIVE_KIND_COMPUTE][s];
+                        int s = mtl4_acquire_slot_rdlock(kind4);
+                        id<MTL4Compiler> comp4 = mtl4_compilers[kind4][s];
                         id<MTLComputePipelineState> pso = [comp4 newComputePipelineStateWithDescriptor:d4 compilerTaskOptions:opts4 error:e];
-                        if (pso && mtl4_serializers[ARCHIVE_KIND_COMPUTE][s]) {
+                        if (pso && mtl4_serializers[kind4][s]) {
                             compiled_slot = s;
-                            dirty_after = atomic_fetch_add_explicit(&mtl4_slot_dirty[ARCHIVE_KIND_COMPUTE][s], 1, memory_order_acq_rel) + 1;
+                            dirty_after = atomic_fetch_add_explicit(&mtl4_slot_dirty[kind4][s], 1, memory_order_acq_rel) + 1;
                         }
-                        pthread_rwlock_unlock(&mtl4_slot_rwlock[ARCHIVE_KIND_COMPUTE][s]);
+                        pthread_rwlock_unlock(&mtl4_slot_rwlock[kind4][s]);
                         return pso;
                     });
                     if (pipeline) {
                         atomic_fetch_add(&archive_added, 1);
-                        if (dirty_after) schedule_mtl4_archive_flush(ARCHIVE_KIND_COMPUTE, compiled_slot, dirty_after);
+                        if (dirty_after) schedule_mtl4_archive_flush(kind4, compiled_slot, dirty_after);
                     } else if (is_transient_compiler_error(error)) {
                         mtl4_transient_fail = 1;
                     } else {

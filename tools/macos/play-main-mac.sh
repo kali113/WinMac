@@ -405,7 +405,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   # Apple family 9: starts with 0), so the Metal 3 compiler is kept there. sw_vers can name macOS 26 "16".
   macos_major=$(sw_vers -productVersion 2>/dev/null || true); macos_major=${macos_major%%.*}
   case "$macos_major" in
-    16|26) d WINMAC_METAL_MTL4_COMPILER 0 ;;
+    # WINMAC_METAL_MTL4_MACOS26=1 or 2 steps over that divide, so the Metal 4 compiler is on with it.
+    16|26) case "${WINMAC_METAL_MTL4_MACOS26:-0}" in 1|2) d WINMAC_METAL_MTL4_COMPILER 1 ;; *) d WINMAC_METAL_MTL4_COMPILER 0 ;; esac ;;
     *) d WINMAC_METAL_MTL4_COMPILER 1 ;;
   esac
   d WINMAC_METAL_FWD_PROGRESS 2
