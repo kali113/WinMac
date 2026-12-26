@@ -27,7 +27,7 @@ jobs:
   # One Mac, not two. GitHub drops a job that no Mac took within 15 minutes; then the next try asks the other kind of Mac.
   mac1:
     name: On a Mac
-        runs-on: xcode-27
+    runs-on: xcode-27
     timeout-minutes: 45
     continue-on-error: true # "What came out" decides
     outputs: &out
