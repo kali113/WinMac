@@ -75,6 +75,7 @@ pub use insertq::translate_insertq;
 pub mod scene;
 #[cfg(windows)]
 pub mod wait_events;
+pub mod texture_records;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]

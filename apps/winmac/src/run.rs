@@ -837,6 +837,9 @@ pub fn run(
     // The title's wait events and table locks do not run out (`WINMAC_WAIT_EVENTS=1`).
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::wait_events::install(image.base()) };
+    // The texture streaming's pool of records made larger (`WINMAC_TEXTURE_ROOM=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::texture_records::install(image.base()) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
