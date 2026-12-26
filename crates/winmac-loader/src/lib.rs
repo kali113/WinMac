@@ -67,6 +67,10 @@ pub use clzero::translate_clear_loops;
 #[cfg(windows)]
 mod insertq;
 #[cfg(windows)]
+mod mwaitx;
+#[cfg(windows)]
+pub use mwaitx::{sleep_with, translate_mwaitx_found};
+#[cfg(windows)]
 pub mod hot_code;
 #[cfg(windows)]
 pub mod amd_sites;
