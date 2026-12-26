@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [xcode-27, macos-15]
+        os: [xcode-27, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -43,7 +43,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
       - name: Mac tests
-        if: ${{ !cancelled() && matrix.os == 'xcode-27' }}
+        if: ${{ !cancelled() && matrix.os != 'macos-15' }}
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           for t in tools/macos/tests/*.sh; do
