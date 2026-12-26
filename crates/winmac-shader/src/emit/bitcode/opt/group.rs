@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use super::super::{Module, Op, Term, TypeDef, V, for_each_operand, successors};
 use super::Effect;
-use super::check::{Event, constant, fit, global, hash, name_word, pure, small};
+use super::check::{Event, Reads, constant, fit, global, hash, name_word, pure, small};
 
 /// Lanes of a host wave.
 const WAVE: usize = 32;
@@ -71,6 +71,7 @@ pub(super) struct Group<'a> {
     /// Per thread: each instruction's value, and whether it has one.
     vals: Vec<Vec<Option<u64>>>,
     shared: HashMap<u64, u64>,
+    reads: Reads,
     did: Did,
 }
 
@@ -88,6 +89,7 @@ impl<'a> Group<'a> {
             live,
             vals: vec![vec![None; m.insts.len()]; threads],
             shared: HashMap::new(),
+            reads: Reads::default(),
             did: Did { threads: vec![Vec::new(); threads], ..Did::default() },
         };
         let mut waves: Vec<Wave> = (0..threads.div_ceil(WAVE))
@@ -245,7 +247,9 @@ impl<'a> Group<'a> {
                 out.extend(args.iter().map(|a| if *n == 0 { a[0] & 0xFFFF_FFFF } else { 0 }));
             }
             // (`pure` makes a field small; done twice, its lower 32 bits alone would always come out 0.)
-            Op::Extract(..) => out.extend(args.iter().map(|a| pure(m, seed, inst, a))),
+            Op::Extract(_, n) => out.extend(args.iter().map(|a| {
+                self.reads.dword(m, ty, seed, a[0], *n).unwrap_or_else(|| pure(m, seed, inst, a))
+            })),
             Op::Bin(..) | Op::Cmp(..) | Op::Select(..) | Op::Cast(..) | Op::Gep(..) => {
                 out.extend(args.iter().map(|a| pure(m, seed, inst, a)));
             }
@@ -319,7 +323,11 @@ impl<'a> Group<'a> {
                                     let n = if short == "createHandleFromHeap" { 3 } else { a.len() };
                                     w.extend(&a[..n]);
                                     let x = hash(seed, &w);
-                                    if e == Effect::Reads { small(seed, x) } else { x }
+                                    if e == Effect::Reads && !self.reads.note(m, name, &ops, a, x, 0) {
+                                        small(seed, x)
+                                    } else {
+                                        x
+                                    }
                                 }
                             };
                             out.push(fit(m, ty, r));

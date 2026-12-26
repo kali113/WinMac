@@ -217,6 +217,72 @@ impl Drop for TgsmSpillScope {
 }
 
 thread_local! {
+    /// `emit::Options::no_loop_discard` for the programs this thread makes (mac).
+    static NO_LOOP_DISCARD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether the last program finished lost its loops' discard, and its discards and output stores then.
+    #[cfg(test)]
+    pub(crate) static LOST_DISCARD: std::cell::Cell<(bool, usize, usize)> = const { std::cell::Cell::new((false, 0, 0)) };
+}
+
+/// Sets `emit::Options::no_loop_discard` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct NoLoopDiscardScope(bool);
+
+impl NoLoopDiscardScope {
+    pub(crate) fn new(on: bool) -> Self {
+        NoLoopDiscardScope(NO_LOOP_DISCARD.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for NoLoopDiscardScope {
+    fn drop(&mut self) {
+        NO_LOOP_DISCARD.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::meet_together` for the programs this thread makes (mac).
+    static MEET_TOGETHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::meet_together` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct MeetTogetherScope(bool);
+
+impl MeetTogetherScope {
+    pub(crate) fn new(on: bool) -> Self {
+        MeetTogetherScope(MEET_TOGETHER.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for MeetTogetherScope {
+    fn drop(&mut self) {
+        MEET_TOGETHER.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::join_reads` for the programs this thread makes (mac).
+    static JOIN_READS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::join_reads` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct JoinReadsScope(u8);
+
+impl JoinReadsScope {
+    pub(crate) fn new(level: u8) -> Self {
+        JoinReadsScope(JOIN_READS.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for JoinReadsScope {
+    fn drop(&mut self) {
+        JOIN_READS.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
     /// `emit::Options::first_lane` for the programs this thread makes (mac).
     static FIRST_LANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -541,6 +607,10 @@ pub(crate) struct Shader {
     pub remat_cheap: bool,
     /// `emit::Options::tgsm_spill`, from the thread's [`TgsmSpillScope`] (mac).
     pub tgsm_spill: u8,
+    /// The block a pixel leaves a loop through that the lowering stopped.
+    pub loop_stop: Option<usize>,
+    /// `emit::Options::join_reads`, from the thread's [`JoinReadsScope`] (mac).
+    pub join_reads: u8,
     /// `emit::Options::first_lane`, from the thread's [`FirstLaneScope`] (mac).
     pub first_lane: bool,
     /// `emit::Options::typed_fuse`, from the thread's [`TypedFuseScope`] (mac).
@@ -620,6 +690,8 @@ impl Shader {
             remat_ro: REMAT_RO.with(|c| c.get()),
             remat_cheap: REMAT_CHEAP.with(|c| c.get()),
             tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
+            loop_stop: None,
+            join_reads: JOIN_READS.with(|c| c.get()),
             first_lane: FIRST_LANE.with(|c| c.get()),
             typed_fuse: TYPED_FUSE.with(|c| c.get()),
         }
@@ -1104,12 +1176,35 @@ impl Shader {
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
+        // Mac (`Options::no_loop_discard`): first, so that the passes see the program as it will be.
+        let colours_only = self.outputs.iter().all(|o| o.kind == 16) && self.flags & (flags::ROVS | flags::STENCIL_REF) == 0;
+        if NO_LOOP_DISCARD.with(std::cell::Cell::get)
+            && self.pixel
+            && colours_only
+            && let Some(stop) = self.loop_stop
+        {
+            #[cfg(test)]
+            let run = |m: &Module| (0..8).map(|seed| opt::check::run(m, seed)).collect::<Vec<_>>();
+            #[cfg(test)]
+            let before = run(&self.m);
+            let _lost = self.m.stop_without_discard(stop);
+            #[cfg(test)]
+            {
+                for (seed, (b, a)) in before.into_iter().zip(run(&self.m)).enumerate() {
+                    // A run that the interpreter cut short, or that came to the limit, says nothing.
+                    let cut = b.0.iter().any(|e| format!("{e:?}").contains("discard"));
+                    assert!(cut && _lost || a == b, "seed {seed}: the program changed");
+                }
+                LOST_DISCARD.with(|c| c.set((_lost, self.m.calls_to("dx.op.discard"), self.m.calls_to("dx.op.storeOutput"))));
+            }
+        }
         // Mac: the clean-up passes, before anything is declared about the
         // code; `uses` below then sees
         // what they left. Exact: the module computes the same values and
         // has the same effects for every input. Off by default.
         let passes = self.clean;
         self.m.group = self.threads;
+        self.m.meet_together = MEET_TOGETHER.with(std::cell::Cell::get);
         self.m.one_wave = self.threads.is_some_and(|t| t.iter().product::<u32>() <= 64);
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
@@ -1135,6 +1230,10 @@ impl Shader {
         // Mac (`Options::lazy_mat_sink`): after the clean-up, which would undo it.
         if self.lazy_mat_sink != 0 {
             self.m.lazy_mat_sink(self.lazy_mat_sink);
+        }
+        // Mac (`Options::join_reads`): after the rows have gone where they are used, before single reads are made again.
+        if self.join_reads != 0 {
+            self.m.join_reads(self.join_reads);
         }
         // Mac (`Options::remat_ro`): after the clean-up, which would undo it.
         if self.remat_ro {
