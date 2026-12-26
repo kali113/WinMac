@@ -21,6 +21,7 @@ const SOURCES: &[&str] = &[
     "winmac.example.toml",
 ];
 const CATALOGUE: &str = "tools/macos/launcher/data/switches.json";
+const APP: &str = "tools/macos/launcher/Catalogue.swift";
 
 /// Every `WINMAC_NAME` in a text. A name that ends in `_` stands for a group ("`WINMAC_X_*`") and is no switch.
 fn names(text: &str) -> BTreeSet<String> {
@@ -62,6 +63,64 @@ fn every_named_switch_is_described() {
         .map(|(name, path)| format!("{name} ({path})"))
         .collect();
     assert!(missing.is_empty(), "describe these switches in {CATALOGUE}: {}", missing.join(", "));
+}
+
+/// The words between quotes in `text`.
+fn quoted(text: &str) -> BTreeSet<String> {
+    text.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+/// The `status` words and the groups the app knows, from its source.
+fn known(app: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let after = |start: &str, end: &str| {
+        let from = app.find(start).unwrap_or_else(|| panic!("{APP}: no {start}")) + start.len();
+        &app[from..from + app[from..].find(end).unwrap()]
+    };
+    // `case stable, optIn = "opt-in", ...`: a case without a word of its own is its name.
+    let cases = after("enum Status: String, Codable, CaseIterable {", "var ").trim().trim_start_matches("case");
+    let status = cases.split(',').map(|c| match c.split_once('=') {
+        Some((_, word)) => word.trim().trim_matches('"').to_owned(),
+        None => c.trim().trim_matches('`').to_owned(),
+    });
+    (status.collect(), quoted(after("static let groups = [", "]")))
+}
+
+/// What is wrong with the entries' `status` and `group`. One status the app does not know and it can't read the file at
+/// all; a group it does not know shows on no page.
+fn unknown(catalogue: &str, app: &str) -> Vec<String> {
+    let (status, groups) = known(app);
+    let field = |line: &str, name: &str| {
+        let start = format!("\"{name}\": \"");
+        line.find(&start).and_then(|at| line[at + start.len()..].split('"').next()).unwrap_or_default().to_owned()
+    };
+    let entries = catalogue.lines().filter(|line| line.trim_start().starts_with("{\"key\": \""));
+    let mut wrong = Vec::new();
+    for line in entries {
+        for (name, known) in [("status", &status), ("group", &groups)] {
+            let word = field(line, name);
+            if !known.contains(&word) {
+                wrong.push(format!("{}: {name} \"{word}\"", field(line, "key")));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn the_app_knows_every_status_and_group() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let (catalogue, app) = (read(CATALOGUE), read(APP));
+    let wrong = unknown(&catalogue, &app);
+    assert!(wrong.is_empty(), "{CATALOGUE}: {APP} does not know {}", wrong.join(", "));
+
+    let (status, groups) = known(&app);
+    assert!(status.contains("stable") && status.contains("opt-in") && status.contains("internal"), "{status:?}");
+    assert!(groups.contains("Picture") && groups.contains("Setup"), "{groups:?}");
+    let entry = " {\"key\": \"WINMAC_A\", \"group\": \"Picture\", \"status\": \"opt-in\"},";
+    assert_eq!(unknown(entry, &app), [""; 0]);
+    let entry = " {\"key\": \"WINMAC_A\", \"group\": \"Pictures\", \"status\": \"experimental\"},";
+    assert_eq!(unknown(entry, &app), ["WINMAC_A: status \"experimental\"", "WINMAC_A: group \"Pictures\""]);
 }
 
 #[test]
