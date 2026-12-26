@@ -2552,7 +2552,7 @@ fn prune_unwired_overlap(start: usize, len: usize) {
     if len == 0 || UNWIRED_WRAPS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
-    let mut unwired = UNWIRED_WRAPS.write();
+    let mut unwired = UNWIRED_WRAPS.write().unwrap_or_else(|e| e.into_inner());
     prune_unwired_overlap_in(&mut unwired, start, len);
     UNWIRED_WRAPS_LEN.store(unwired.len(), Ordering::Release);
 }
@@ -2561,7 +2561,7 @@ fn find_unwired_covering(va: usize) -> Option<(usize, usize)> {
     if UNWIRED_WRAPS_LEN.load(Ordering::Acquire) == 0 {
         return None;
     }
-    let unwired = UNWIRED_WRAPS.read();
+    let unwired = UNWIRED_WRAPS.read().unwrap_or_else(|e| e.into_inner());
     find_unwired_covering_in(&unwired, va)
 }
 
@@ -2706,7 +2706,7 @@ fn evict_cold_unexposed_wraps(frame: u64) {
         WRAPPED.fetch_sub(total_bytes, Ordering::Relaxed);
         WRAP_EPOCH.fetch_add(1, Ordering::Release);
         MOVE_EPOCH.fetch_add(1, Ordering::AcqRel);
-        let mut unwired = UNWIRED_WRAPS.write();
+        let mut unwired = UNWIRED_WRAPS.write().unwrap_or_else(|e| e.into_inner());
         for (s, l) in unwired_ranges {
             prune_unwired_overlap_in(&mut unwired, s, l);
             unwired.insert(s, l);
