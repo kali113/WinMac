@@ -53,6 +53,7 @@ use std::collections::HashMap;
 pub(crate) mod check;
 #[cfg(test)]
 mod group;
+mod counted_loops;
 mod join_reads;
 mod lazy_mat_sink;
 mod logic;

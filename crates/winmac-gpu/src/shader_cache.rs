@@ -475,6 +475,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_COUNTED_LOOPS=1`; off, nothing.
+    let key = if options.counted_loops {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"counted loops v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And `WINMAC_NO_LOOP_DISCARD=1`; off, nothing.
     let key = if options.no_loop_discard {
         let mut h = blake3::Hasher::new();
@@ -950,6 +959,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         f16_lean: crate::mac_switches::f16_lean(),
         light_descalar: crate::mac_switches::light_descalar(),
         lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
+        counted_loops: crate::mac_switches::counted_loops(),
         no_loop_discard: crate::mac_switches::no_loop_discard(),
         meet_together: crate::mac_switches::meet_together(),
         join_reads: crate::mac_switches::join_reads(),
@@ -1743,6 +1753,13 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(one));
         assert_ne!(translation_build(one), translation_build(two));
         assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_counted_loops() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { counted_loops: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
     }
 
     #[test]

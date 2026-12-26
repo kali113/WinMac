@@ -47,8 +47,8 @@ struct Place {
 
 /// What is known of a number: no larger than `most`, its `low` lowest bits 0.
 #[derive(Clone, Copy, Debug)]
-struct Known {
-    most: u64,
+pub(super) struct Known {
+    pub(super) most: u64,
     low: u32,
 }
 
@@ -289,7 +289,7 @@ impl Module {
                 continue;
             }
             let mut p = Place::default();
-            self.take_apart(place, 1, &mut STEPS.clone(), &mut p);
+            self.take_place_apart(place, 1, &mut STEPS.clone(), &mut p);
             p.terms.retain(|_, k| *k != 0);
             let key = (*f, args[1], index, p.terms.iter().map(|(&i, &k)| (i, k)).collect());
             let next = names.len();
@@ -301,7 +301,7 @@ impl Module {
     }
 
     /// Adds `v` times `times` to `p`, in 32 bits.
-    fn take_apart(&self, v: V, times: u32, steps: &mut u32, p: &mut Place) {
+    fn take_place_apart(&self, v: V, times: u32, steps: &mut u32, p: &mut Place) {
         if let Some(k) = self.int_value(v) {
             p.at = p.at.wrapping_add(times.wrapping_mul(k as u32));
             return;
@@ -317,24 +317,24 @@ impl Module {
             let (kx, ky) = (self.int_value(x).map(|k| k as u32), self.int_value(y).map(|k| k as u32));
             match (op, kx, ky) {
                 (Bin::Add, ..) => {
-                    self.take_apart(x, times, steps, p);
-                    return self.take_apart(y, times, steps, p);
+                    self.take_place_apart(x, times, steps, p);
+                    return self.take_place_apart(y, times, steps, p);
                 }
                 (Bin::Sub, ..) => {
-                    self.take_apart(x, times, steps, p);
-                    return self.take_apart(y, times.wrapping_neg(), steps, p);
+                    self.take_place_apart(x, times, steps, p);
+                    return self.take_place_apart(y, times.wrapping_neg(), steps, p);
                 }
-                (Bin::Shl, _, Some(k)) if k < 32 => return self.take_apart(x, times << k, steps, p),
-                (Bin::Mul, _, Some(k)) => return self.take_apart(x, times.wrapping_mul(k), steps, p),
-                (Bin::Mul, Some(k), _) => return self.take_apart(y, times.wrapping_mul(k), steps, p),
+                (Bin::Shl, _, Some(k)) if k < 32 => return self.take_place_apart(x, times << k, steps, p),
+                (Bin::Mul, _, Some(k)) => return self.take_place_apart(x, times.wrapping_mul(k), steps, p),
+                (Bin::Mul, Some(k), _) => return self.take_place_apart(y, times.wrapping_mul(k), steps, p),
                 // `or` with bits the number never has is a sum.
                 (Bin::Or, _, Some(k)) if self.is_clear(x, k) => {
-                    self.take_apart(x, times, steps, p);
+                    self.take_place_apart(x, times, steps, p);
                     p.at = p.at.wrapping_add(times.wrapping_mul(k));
                     return;
                 }
                 (Bin::Or, Some(k), _) if self.is_clear(y, k) => {
-                    self.take_apart(y, times, steps, p);
+                    self.take_place_apart(y, times, steps, p);
                     p.at = p.at.wrapping_add(times.wrapping_mul(k));
                     return;
                 }
@@ -347,11 +347,11 @@ impl Module {
 
     /// Whether the bits `k` of `v` are always 0, by its low ones.
     fn is_clear(&self, v: V, k: u32) -> bool {
-        u64::from(k) < 1 << self.known(v, &mut STEPS.clone()).low
+        u64::from(k) < 1 << self.known_bits(v, &mut STEPS.clone()).low
     }
 
     /// What is known of the integer `v` of up to 32 bits.
-    fn known(&self, v: V, steps: &mut u32) -> Known {
+    pub(super) fn known_bits(&self, v: V, steps: &mut u32) -> Known {
         let Some(bits) = self.int_bits(self.type_of(v)).filter(|&b| b <= 32) else { return ANY };
         let top = (1u64 << bits) - 1;
         if let Some(k) = self.int_value(v) {
@@ -366,7 +366,7 @@ impl Module {
         let filled = |x: u64| if x == 0 { 0 } else { u64::MAX >> x.leading_zeros() };
         let k = match &self.insts[i as usize].op {
             &Op::Bin(op, x, y) => {
-                let (a, b) = (self.known(x, steps), self.known(y, steps));
+                let (a, b) = (self.known_bits(x, steps), self.known_bits(y, steps));
                 let by = self.int_value(y).map(|k| k as u64 & top);
                 let low = a.low.min(b.low);
                 match (op, by) {
@@ -386,10 +386,14 @@ impl Module {
                     _ => any,
                 }
             }
-            &Op::Select(_, x, y) => join(self.known(x, steps), self.known(y, steps)),
-            &Op::Cast(Cast::ZExt, x) => self.known(x, steps),
+            &Op::Select(_, x, y) => join(self.known_bits(x, steps), self.known_bits(y, steps)),
+            &Op::Cast(Cast::ZExt, x) => self.known_bits(x, steps),
+            // Another lane's value of the same.
+            Op::Call(f, args) if self.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32" => {
+                self.known_bits(args[1], steps)
+            }
             Op::Phi(from) if from.len() <= 4 => (from.iter())
-                .map(|&(x, _)| self.known(x, steps))
+                .map(|&(x, _)| self.known_bits(x, steps))
                 .reduce(join)
                 .unwrap_or(any),
             _ => any,
@@ -450,7 +454,7 @@ impl Place {
         let end = 1u64 << 32;
         let (mut low, mut most) = (32, u64::from(self.at) + u64::from(bytes));
         for (&i, &times) in &self.terms {
-            let k = m.known(V::Inst(i), &mut STEPS.clone());
+            let k = m.known_bits(V::Inst(i), &mut STEPS.clone());
             low = low.min(k.low + times.trailing_zeros());
             most = most.saturating_add(k.most.saturating_mul(times.into()));
         }

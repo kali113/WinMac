@@ -734,6 +734,11 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                         ("dx.op.unary.f16", &[6, x]) => x & 0x7FFF,
                         ("dx.op.unary.f32", &[7, x]) => u64::from(f32::from_bits(x as u32).max(0.0).min(1.0).to_bits()),
                         ("dx.op.unary.f16", &[7, x]) => u64::from(rne16(ext16(x).max(0.0).min(1.0))),
+                        // The lowest set bit, all ones for none.
+                        ("dx.op.unaryBits.i32", &[32, x]) => match x as u32 {
+                            0 => 0xFFFF_FFFF,
+                            x => u64::from(x.trailing_zeros()),
+                        },
                         _ => hash(seed, &w),
                     };
                     let read = matches!(effects[*f as usize], Effect::Reads | Effect::Lanes);

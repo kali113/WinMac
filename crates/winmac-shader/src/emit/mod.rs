@@ -916,6 +916,11 @@ pub struct Options {
     /// tables that loops read, 2 any table and smaller programs. The same
     /// results. The shader cache keys on it. Mac.
     pub lazy_mat_sink: u8,
+    /// A loop that a number of its own ends well below the lowering's limit of
+    /// passes is not counted (`bitcode::opt::counted_loops`;
+    /// `WINMAC_COUNTED_LOOPS=1`), with [`Options::shader_clean`]'s pass for
+    /// constants. The same results. The shader cache keys on it. Mac.
+    pub counted_loops: bool,
     /// A pixel program with a loop, no discard of its own and no output but
     /// colours holds no discard: a pixel that comes to the lowering's limit of
     /// loop passes writes zeros (`bitcode::opt::loop_stop`;
@@ -1670,6 +1675,7 @@ fn emit_pruned(
     let _clean = shader::CleanScope::new(options.shader_clean);
     let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
     let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
+    let _counted_loops = shader::CountedLoopsScope::new(options.counted_loops);
     let _no_loop_discard = shader::NoLoopDiscardScope::new(options.no_loop_discard);
     let _meet_together = shader::MeetTogetherScope::new(options.meet_together);
     let _join_reads = shader::JoinReadsScope::new(options.join_reads);
