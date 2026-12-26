@@ -320,6 +320,7 @@ fn lower_program(words: &[u32]) -> Result<HostShader, String> {
         heap_writes: lowered.heap_writes,
         view_marks: lowered.view_marks,
         host_reads: Default::default(),
+        reach: None,
     })
 }
 

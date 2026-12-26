@@ -122,6 +122,7 @@ pub(crate) struct Lowered {
     /// Mac (prep115): the read marks left to the host
     /// (`HostShader::host_reads`).
     pub host_reads: Vec<Vec<u32>>,
+    pub reach: Option<crate::reach::Reach>,
     pub user_data: Vec<UserData>,
     pub samplers: Vec<[u32; 4]>,
     /// Heap handles made with a non-uniform index.
@@ -1976,7 +1977,8 @@ impl<'a> Lower<'a> {
         }
         self.fill_phis()?;
         self.early_depth_flag();
-        let user_data = self.user_reads.values().copied().collect();
+        let user_data: Vec<UserData> = self.user_reads.values().copied().collect();
+        let reach = self.reach(&user_data);
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         // With the host structures a query traces (`lower::bvh`), root SRVs to the host.
@@ -2024,6 +2026,7 @@ impl<'a> Lower<'a> {
             offsets.into_iter().zip(masks).collect()
         };
         Ok(Lowered {
+            reach,
             cmp_samplers,
             root_cbvs,
             root_srvs,
@@ -5986,9 +5989,11 @@ impl<'a> Lower<'a> {
         let handle = self.s.heap_handle(c, view, false, true, props);
         // Pages written here are marked in the page table's bitmap.
         self.s.view_index.remove(&handle);
+        let offset = self.s.m.bin(c, Bin::Sub, lo, start);
+        self.s.m.points(handle, lo, hi, offset);
         MemoryEntry {
             handle,
-            offset: self.s.m.bin(c, Bin::Sub, lo, start),
+            offset,
             entry,
             block,
             l1,

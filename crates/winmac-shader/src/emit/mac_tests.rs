@@ -139,6 +139,7 @@ fn lowered_with(
 }
 
 const EARLY: Mac = Mac {
+    reach: false,
     native_metal: false,
     early_depth: true,
     lock_helpers: false,
@@ -328,6 +329,7 @@ fn the_early_depth_option_reaches_the_translation() {
 // ---- Lock writers (`Mac::lock_helpers`, `Mac::lock_keys`) ----
 
 const WRITERS: Mac = Mac {
+    reach: false,
     native_metal: false,
     early_depth: false,
     lock_helpers: true,

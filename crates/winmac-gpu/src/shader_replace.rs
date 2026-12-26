@@ -1021,6 +1021,8 @@ fn replaced_with(host: &HostShader, file: &File, layout_words: Option<u32>, stru
     }
     let mut with = with;
     with.dxil = file.bytes.clone();
+    // What the translation touches says nothing of the replacement.
+    with.reach = None;
     Ok(with)
 }
 
@@ -1178,6 +1180,7 @@ pub(crate) fn standalone_for_test(path: &Path) -> Result<(HostShader, &'static s
         heap_writes: false,
         view_marks: false,
         host_reads: Default::default(),
+        reach: None,
     };
     for b in &file.bindings {
         for register in b.lower..=b.upper.min(b.lower + 255) {
@@ -1341,6 +1344,7 @@ mod tests {
             heap_writes: false,
             view_marks: false,
             host_reads: Default::default(),
+            reach: None,
         }
     }
 
@@ -1362,7 +1366,9 @@ mod tests {
         // The title's ray tile sort as this port translates it: two tables, at dwords 4 and 5.
         let host = translation(HwStage::Cs, vec![table(4, 0), table(5, 1)]);
         let f = file(vec![binding(2, USER_DATA_SPACE, 0), binding(4, ROOT_CBV_SPACE, 252), binding(4, ROOT_CBV_SPACE, 253)]);
+        let host = HostShader { reach: Some(Default::default()), ..host };
         let with = replaced(&host, &f, Some(6)).expect("it binds what the host declares");
+        assert_eq!(with.reach, None, "what the translation touches is not what the replacement does");
         assert_eq!(with.dxil, vec![9, 9]);
         assert_eq!(with.root_srvs, vec![SLOT_TABLES, SLOT_SHIFTS]);
         assert_eq!(
