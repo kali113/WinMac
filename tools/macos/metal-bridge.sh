@@ -6115,6 +6115,7 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
     }
 }
 
+#include "raster-diff.h"
 #include "mtl4-cmd-state.h"
 #include "mtl4-fx.h"
 #include "mtl4-cmd-submit.h"
@@ -7684,14 +7685,16 @@ static NTSTATUS submit(void *p)
                 break;
             case K_RASTER:
                 if (len != 8 || !render) { ok = 0; break; }
-                if (!cur_has_raster || memcmp(cur_raster, o, sizeof(cur_raster)) != 0) {
+                {
+                    unsigned set = raster_to_set(cur_has_raster, cur_raster, o);
+                    if (!set) break;
                     memcpy(cur_raster, o, sizeof(cur_raster));
                     cur_has_raster = 1;
-                    [render setCullMode:(MTLCullMode)o[0]];
-                    [render setFrontFacingWinding:(MTLWinding)o[1]];
-                    [render setTriangleFillMode:(MTLTriangleFillMode)o[2]];
-                    [render setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
-                    [render setDepthClipMode:(MTLDepthClipMode)o[6]];
+                    if (set & RASTER_CULL) [render setCullMode:(MTLCullMode)o[0]];
+                    if (set & RASTER_WINDING) [render setFrontFacingWinding:(MTLWinding)o[1]];
+                    if (set & RASTER_FILL) [render setTriangleFillMode:(MTLTriangleFillMode)o[2]];
+                    if (set & RASTER_BIAS) [render setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
+                    if (set & RASTER_CLIP) [render setDepthClipMode:(MTLDepthClipMode)o[6]];
                 }
                 break;
             case K_VIEWPORTS: {
