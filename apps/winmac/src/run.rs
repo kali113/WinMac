@@ -840,6 +840,12 @@ pub fn run(
     // The texture streaming's pool of records made larger (`WINMAC_TEXTURE_ROOM=1`).
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::texture_records::install(image.base()) };
+    // A job whose object is gone is left out (`WINMAC_STALE_JOB_GUARD=1`).
+    let constants = winmac_loader::stale_jobs::constant_data(
+        image.info().sections.iter().map(|s| (s.name.as_str(), s.rva, s.virtual_size)),
+    );
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::stale_jobs::install(image.base(), constants) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),

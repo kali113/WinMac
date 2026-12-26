@@ -76,6 +76,7 @@ pub mod scene;
 #[cfg(windows)]
 pub mod wait_events;
 pub mod texture_records;
+pub mod stale_jobs;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]
