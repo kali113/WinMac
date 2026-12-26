@@ -149,6 +149,8 @@ pub mod frame;
 // mac: `WINMAC_HAIR_ROWS=1`, off by default.
 #[cfg(windows)]
 mod hair_rows;
+// mac: the lamps with new shadows follow the GPU's time (`WINMAC_LAMP_SHADOWS`); plain std, so its tests run everywhere.
+pub mod lamps;
 mod hold;
 #[cfg(windows)]
 mod host;

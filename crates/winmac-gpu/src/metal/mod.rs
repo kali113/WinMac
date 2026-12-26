@@ -1183,6 +1183,7 @@ impl Metal {
         let since = *p.since.get_or_insert(now);
         p.frames += 1;
         p.cpu_ns += args.cpu_ns;
+        crate::lamps::frame(GPU_NS.load(Ordering::Relaxed));
         p.fast_verify_frames += u64::from(texture::advance_verify_mode(now).unwrap_or(false));
         if let Some(last) = p.last.replace(now) {
             let took = (now - last).as_nanos() as u64;

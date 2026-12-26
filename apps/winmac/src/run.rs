@@ -428,6 +428,10 @@ pub fn run(
             Err(why) => println!("stream budget  not applied: {why}"),
         }
     }
+    // macOS port: how many lamps get a new shadow map in a frame (`WINMAC_LAMP_SHADOWS`); nothing without the switch.
+    // SAFETY: the image is mapped, whole, at its base.
+    #[cfg(windows)]
+    unsafe { winmac_gpu::lamps::find(image.base() as usize) };
     // macOS port: the longest step the title's clamped timers take in a
     // frame, made longer (winmac_loader::time_step); off unless asked for.
     if let Ok(asked) = std::env::var(winmac_loader::time_step::SWITCH) {
