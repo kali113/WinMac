@@ -950,6 +950,15 @@ impl Shader {
         if passes != 0 {
             self.m.optimise(passes);
         }
+        // Mac (`Options::first_lane`): after the clean-up, which leaves fewer reads.
+        if self.first_lane {
+            let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
+            self.m.first_lane(group);
+        }
+        // Mac (`Options::typed_fuse`): after the clean-up, which would undo it.
+        if self.typed_fuse {
+            self.m.typed_fuse();
+        }
         // Mac (`Options::light_descalar`): after the clean-up, which would undo it.
         if self.light_descalar && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
             self.m.light_descalar();
@@ -974,15 +983,6 @@ impl Shader {
             && let Some(t) = self.threads
         {
             self.m.tgsm_spill(self.tgsm_spill, t.iter().product());
-        }
-        // Mac (`Options::first_lane`): after the clean-up, which leaves fewer reads.
-        if self.first_lane {
-            let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
-            self.m.first_lane(group);
-        }
-        // Mac (`Options::typed_fuse`): after the clean-up, which would undo it.
-        if self.typed_fuse {
-            self.m.typed_fuse();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

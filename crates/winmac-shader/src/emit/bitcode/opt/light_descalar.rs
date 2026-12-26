@@ -921,7 +921,14 @@ mod tests {
             let before = run(&m);
             assert!(before.iter().all(|d| d.fault.is_none() && !d.cut));
             assert!(before.iter().any(|d| d.threads[1] != d.threads[2]));
+            // As a translation with every switch runs them.
+            m.first_lane(Some([32, 1, 1]));
+            m.typed_fuse();
             assert!(m.light_descalar());
+            assert!(run(&m) == before, "{kind:?}");
+            m.lazy_mat_sink(1);
+            m.remat_ro(false);
+            m.remat_cheap_from(1);
             assert!(run(&m) == before, "{kind:?}");
         }
     }

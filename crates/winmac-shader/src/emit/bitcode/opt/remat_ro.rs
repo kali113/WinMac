@@ -28,8 +28,8 @@ use super::map_operands;
 /// blocks one read is made again.
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
-    span: usize,
-    blocks: usize,
+    pub(super) span: usize,
+    pub(super) blocks: usize,
 }
 
 const LOOPS: Limits = Limits {
