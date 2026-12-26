@@ -1532,6 +1532,12 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// Last frame a non-pressure (`over == 0`) headroom shrink ran, so `GRAVE`
+    /// clears and `governor::look()` sees the reclaimed bytes before shrinking again.
+    shrink_at: Option<u64>,
+    /// The frame of the last cut for the governor's excess with headroom
+    /// scaling on, and the excess it was for ([`excess_left`]).
+    cut: Option<(u64, u64)>,
 }
 
 impl Store {
@@ -1616,17 +1622,49 @@ impl Store {
         }
         let frame = crate::frame::current();
         #[cfg(not(windows))]
-        let (target, over) = (0, 0);
+        let (target, room, over) = (0, 0, 0);
         #[cfg(windows)]
-        let (target, over) = (
-            crate::metal::governor::figures().map_or(0, |f| f.target()),
-            crate::metal::governor::over(),
-        );
+        let (target, room, over) = {
+            let figs = crate::metal::governor::figures();
+            (
+                figs.map_or(0, |f| f.target()),
+                figs.map_or(0, |f| f.room()),
+                crate::metal::governor::over(),
+            )
+        };
         if over > 0 || self.looked != Some(frame) {
             self.looked = Some(frame);
-            self.limit = kept_limit_under_pressure(target, kept_cap(), over);
+            let headroom = kept_headroom_max();
+            let (over, had) = self.excess_to_cut(over, headroom.is_some(), frame);
+            if had {
+                self.trim_to_limit(frame);
+                return;
+            }
+            let desired = kept_limit_for_headroom(target, kept_cap(), over, room, self.kept_bytes, headroom);
+            let (next_limit, next_shrink) = pace_headroom_limit(
+                self.limit,
+                desired,
+                over,
+                headroom.is_some(),
+                frame,
+                self.shrink_at,
+            );
+            self.limit = next_limit;
+            self.shrink_at = next_shrink;
         }
         self.trim_to_limit(frame);
+    }
+
+    /// The part of the governor's excess `over` that nothing was dropped for
+    /// yet, and whether all of it was (then the ceiling stays as it is).
+    fn excess_to_cut(&mut self, over: u64, headroom_on: bool, frame: u64) -> (u64, bool) {
+        if !headroom_on || over == 0 {
+            self.cut = None;
+            return (over, false);
+        }
+        let (left, cut) = excess_left(over, frame, self.cut);
+        self.cut = cut;
+        (left, left == 0)
     }
 
     fn trim_to_limit(&mut self, frame: u64) {
@@ -1663,6 +1701,117 @@ fn kept_limit_under_pressure(target: u64, cap: Option<u64>, over: u64) -> u64 {
     kept_limit(target, cap).saturating_sub(over)
 }
 
+/// Default ceiling cap for `WINMAC_KEPT_MIPS_HEADROOM=1` (2 GiB).
+const HEADROOM_DEFAULT_MAX: u64 = 2048 << 20;
+/// Minimum headroom preserved under the governor target so frame resets and
+/// streaming spikes retain room without triggering governor eviction (1.5 GiB).
+const HEADROOM_RESERVE: u64 = 1536 << 20;
+/// Maximum bytes trimmed per non-pressure (`over == 0`) headroom shrink step so
+/// transient streaming dips cannot trigger a multi-gigabyte eviction cliff.
+const HEADROOM_SHRINK_STEP: u64 = 64 << 20;
+/// Frames to wait between non-pressure headroom shrink steps (exceeds
+/// `GRAVE_FRAMES = 3` so reclaimed textures actually free and update `room`).
+const HEADROOM_SHRINK_COOLDOWN: u64 = 4;
+
+/// With `WINMAC_KEPT_MIPS_HEADROOM`, expands the kept-mip ceiling smoothly up
+/// to `headroom_max` when the governor reports ample spare memory below target,
+/// while preserving [`HEADROOM_RESERVE`]. When `over > 0`, trims proportionally
+/// from the active headroom level instead of cliff-dropping straight to `base`.
+/// Uses `room + kept_bytes` (headroom excluding kept mips themselves) so the
+/// ceiling does not oscillate as the cache fills.
+fn kept_limit_for_headroom(
+    target: u64,
+    cap: Option<u64>,
+    over: u64,
+    room: u64,
+    kept_bytes: u64,
+    headroom_max: Option<u64>,
+) -> u64 {
+    let base = kept_limit(target, cap);
+    if base == 0 || target == 0 {
+        return base.saturating_sub(over);
+    }
+    let Some(max_bytes) = headroom_max else {
+        return kept_limit_under_pressure(target, cap, over);
+    };
+    if over > 0 {
+        let active = kept_bytes.min(max_bytes).max(base);
+        return active.saturating_sub(over);
+    }
+    let avail = room.saturating_add(kept_bytes);
+    let dynamic = avail.saturating_sub(HEADROOM_RESERVE).min(max_bytes);
+    base.max(dynamic)
+}
+
+/// The part of the governor's excess `over` still to be cut from the kept
+/// levels in `frame`, and the cut to remember. The ceiling is worked out at
+/// every texture let go, tens a frame, and from what is kept then, while what
+/// was dropped only leaves the device's memory [`HEADROOM_SHRINK_COOLDOWN`]
+/// frames later: cut again each time, 64 MiB too much would empty gigabytes.
+fn excess_left(over: u64, frame: u64, cut: Option<(u64, u64)>) -> (u64, Option<(u64, u64)>) {
+    match cut {
+        Some((at, had)) if frame.saturating_sub(at) < HEADROOM_SHRINK_COOLDOWN => {
+            let left = over.saturating_sub(had);
+            (left, if left > 0 { Some((frame, over)) } else { cut })
+        }
+        _ => (over, Some((frame, over))),
+    }
+}
+
+/// Paces downward adjustments of the headroom ceiling while `over == 0`:
+/// limits each shrink to [`HEADROOM_SHRINK_STEP`] and waits
+/// [`HEADROOM_SHRINK_COOLDOWN`] frames so evicted textures clear `GRAVE` and
+/// `governor::look()` observes the freed memory before shrinking again
+/// (preventing a positive-feedback eviction spiral). Upward changes and real
+/// over-target pressure (`over > 0`) apply immediately.
+fn pace_headroom_limit(
+    prev_limit: u64,
+    desired: u64,
+    over: u64,
+    headroom_on: bool,
+    frame: u64,
+    shrink_at: Option<u64>,
+) -> (u64, Option<u64>) {
+    if !headroom_on || over > 0 || prev_limit == 0 || desired >= prev_limit {
+        return (desired, None);
+    }
+    if shrink_at.is_some_and(|at| frame.saturating_sub(at) < HEADROOM_SHRINK_COOLDOWN) {
+        return (prev_limit, shrink_at);
+    }
+    let next = desired.max(prev_limit.saturating_sub(HEADROOM_SHRINK_STEP));
+    (next, Some(frame))
+}
+
+/// `WINMAC_KEPT_MIPS_HEADROOM`: off unless set (`1` allows up to 2048 MiB, or
+/// a MiB cap `>= 128`). Expands kept mip levels when the Metal governor reports
+/// headroom past [`HEADROOM_RESERVE`].
+fn kept_headroom_max() -> Option<u64> {
+    static MAX: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let max = parse_kept_headroom(std::env::var("WINMAC_KEPT_MIPS_HEADROOM").ok().as_deref());
+        if let Some(bytes) = max {
+            tracing::info!(
+                mb = bytes >> 20,
+                reserve_mb = HEADROOM_RESERVE >> 20,
+                "kept mip levels: headroom-scaled ceiling up to this limit (WINMAC_KEPT_MIPS_HEADROOM)"
+            );
+        }
+        max
+    })
+}
+
+fn parse_kept_headroom(value: Option<&str>) -> Option<u64> {
+    let raw = value?.trim();
+    if raw.is_empty() || raw == "0" {
+        return None;
+    }
+    if raw == "1" {
+        return Some(HEADROOM_DEFAULT_MAX);
+    }
+    let mb: u64 = raw.parse().ok()?;
+    (mb >= 128).then(|| mb.min(1 << 20) << 20)
+}
+
 /// `WINMAC_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -1682,7 +1831,11 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, kept_limit_under_pressure, parse_kept_cap};
+    use super::{
+        HEADROOM_DEFAULT_MAX, HEADROOM_SHRINK_COOLDOWN, HEADROOM_SHRINK_STEP, excess_left, kept_limit,
+        kept_limit_for_headroom, kept_limit_under_pressure, pace_headroom_limit, parse_kept_cap,
+        parse_kept_headroom,
+    };
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
@@ -1722,6 +1875,110 @@ mod kept_cap_tests {
         // Never overflows.
         assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
     }
+
+    #[test]
+    fn headroom_scaling_expands_safely_and_does_not_oscillate() {
+        const MIB: u64 = 1 << 20;
+        let target = 15_340 * MIB; // ~14.98 GiB on an 18 GB Mac
+        let cap = Some(320 * MIB);
+        let max = Some(HEADROOM_DEFAULT_MAX);
+
+        // Off (None): identical to fixed limit.
+        assert_eq!(kept_limit_for_headroom(target, cap, 0, 3500 * MIB, 500 * MIB, None), 320 * MIB);
+
+        // Explicit 0 disables the cache even when headroom scaling is on.
+        assert_eq!(kept_limit_for_headroom(target, Some(0), 0, 4000 * MIB, 0, max), 0);
+
+        // Plenty of headroom (other_used ~11.8 GiB => avail 3200 MiB): leaves 1536 MiB reserve => 1664 MiB.
+        let lim_empty = kept_limit_for_headroom(target, cap, 0, 3200 * MIB, 0, max);
+        let lim_full = kept_limit_for_headroom(target, cap, 0, 1536 * MIB, 1664 * MIB, max);
+        assert_eq!(lim_empty, 1664 * MIB);
+        assert_eq!(lim_full, 1664 * MIB, "invariant as kept_bytes fills up");
+
+        // Very large headroom clamps at headroom_max (2048 MiB).
+        assert_eq!(kept_limit_for_headroom(target, cap, 0, 5000 * MIB, 0, max), 2048 * MIB);
+
+        // Tight 16 GB headroom (< 1536 MiB available) stays at base floor and shrinks under pressure.
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 0, 300 * MIB, 200 * MIB, max), 320 * MIB);
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 100 * MIB, 0, 320 * MIB, max), 220 * MIB);
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 500 * MIB, 0, 320 * MIB, max), 0);
+
+        // Minor over-target excursion trims proportionally from active kept_bytes instead of
+        // cliff-dropping straight from 2048 MiB down to the 320 MiB base cap.
+        assert_eq!(kept_limit_for_headroom(target, cap, 64 * MIB, 0, 2026 * MIB, max), 1962 * MIB);
+        assert_eq!(kept_limit_for_headroom(target, cap, 2500 * MIB, 0, 2026 * MIB, max), 0);
+    }
+
+    #[test]
+    fn headroom_shrink_is_paced_under_target_and_immediate_over_target() {
+        const MIB: u64 = 1 << 20;
+        let prev = 2048 * MIB;
+        let low = 500 * MIB;
+
+        // Under target (over == 0): slews down by at most HEADROOM_SHRINK_STEP, then waits cooldown.
+        let (lim1, sh1) = pace_headroom_limit(prev, low, 0, true, 100, None);
+        assert_eq!(lim1, prev - HEADROOM_SHRINK_STEP);
+        assert_eq!(sh1, Some(100));
+
+        // Within cooldown: holds steady so GRAVE can release and governor room updates.
+        let (lim2, sh2) = pace_headroom_limit(lim1, low, 0, true, 100 + HEADROOM_SHRINK_COOLDOWN - 1, sh1);
+        assert_eq!(lim2, lim1);
+        assert_eq!(sh2, Some(100));
+
+        // After cooldown: steps down one more slice.
+        let (lim3, sh3) = pace_headroom_limit(lim2, low, 0, true, 100 + HEADROOM_SHRINK_COOLDOWN, sh2);
+        assert_eq!(lim3, lim1 - HEADROOM_SHRINK_STEP);
+        assert_eq!(sh3, Some(100 + HEADROOM_SHRINK_COOLDOWN));
+
+        // Upward recovery applies immediately and clears cooldown.
+        let (lim4, sh4) = pace_headroom_limit(lim3, 2048 * MIB, 0, true, 105, sh3);
+        assert_eq!(lim4, 2048 * MIB);
+        assert_eq!(sh4, None);
+
+        // Real over-target pressure (over > 0) bypasses cooldown immediately.
+        let (lim5, sh5) = pace_headroom_limit(prev, 1900 * MIB, 148 * MIB, true, 101, Some(100));
+        assert_eq!(lim5, 1900 * MIB);
+        assert_eq!(sh5, None);
+    }
+
+    /// Forty textures let go in one frame, 64 MiB past the target: with the same excess cut at each of them the cache
+    /// went from 2026 MiB to 256; now it loses the excess once.
+    #[test]
+    fn an_excess_is_cut_once_however_often_it_is_looked_at() {
+        const MIB: u64 = 1 << 20;
+        let (target, cap, max) = (15_340 * MIB, Some(320 * MIB), Some(HEADROOM_DEFAULT_MAX));
+        let run = |once: bool| {
+            let (mut kept, mut cut) = (2026 * MIB, None);
+            for _ in 0..40 {
+                let (left, now) = excess_left(64 * MIB, 100, cut);
+                cut = now;
+                let left = if once { left } else { 64 * MIB };
+                if left > 0 {
+                    kept = kept.min(kept_limit_for_headroom(target, cap, left, 0, kept, max));
+                }
+            }
+            kept / MIB
+        };
+        assert_eq!((run(false), run(true)), (256, 1962));
+
+        // A larger excess in the same frames is cut by what is new; after the wait it counts whole again.
+        let (left, cut) = excess_left(100 * MIB, 100, None);
+        assert_eq!(left, 100 * MIB);
+        assert_eq!(excess_left(100 * MIB, 101, cut).0, 0);
+        let (left, cut) = excess_left(150 * MIB, 102, cut);
+        assert_eq!((left, cut), (50 * MIB, Some((102, 150 * MIB))));
+        assert_eq!(excess_left(150 * MIB, 102 + HEADROOM_SHRINK_COOLDOWN, cut).0, 150 * MIB);
+    }
+
+    #[test]
+    fn headroom_switch_parses_off_default_and_explicit_mb() {
+        assert_eq!(parse_kept_headroom(None), None);
+        assert_eq!(parse_kept_headroom(Some("")), None);
+        assert_eq!(parse_kept_headroom(Some("0")), None);
+        assert_eq!(parse_kept_headroom(Some("64")), None);
+        assert_eq!(parse_kept_headroom(Some("1")), Some(HEADROOM_DEFAULT_MAX));
+        assert_eq!(parse_kept_headroom(Some(" 1536 ")), Some(1536 << 20));
+    }
 }
 fn trim_on_submission(store: &RwLock<Option<Mips>>, misses: &AtomicU64) {
     let mut guard = match store.try_write() {
@@ -1758,7 +2015,12 @@ pub(crate) fn trim_for_pressure(target: u64, over: u64) {
     if let Some(m) = guard.as_mut() {
         let frame = crate::frame::current();
         m.store.looked = Some(frame);
-        m.store.limit = kept_limit_under_pressure(target, kept_cap(), over);
+        let headroom = kept_headroom_max();
+        let (over, had) = m.store.excess_to_cut(over, headroom.is_some(), frame);
+        if !had {
+            m.store.limit = kept_limit_for_headroom(target, kept_cap(), over, 0, m.store.kept_bytes, headroom);
+            m.store.shrink_at = None;
+        }
         m.store.trim_to_limit(frame);
         sync_kept_bytes(m);
     }
