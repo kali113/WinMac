@@ -18,6 +18,13 @@ use crate::ir::{EXEC, Exit, Inst, Program, Reg, Value};
 use crate::native::{HwStage, RootParam, RootType};
 use crate::structure::{Bool, LaneExit, Structured};
 
+mod nested;
+#[cfg(test)]
+pub(crate) mod nested_tests;
+mod width;
+#[cfg(test)]
+pub(crate) mod width_tests;
+
 /// An instruction: block and index in [`crate::ir::Block::insts`].
 pub type Site = (usize, usize);
 
@@ -149,6 +156,10 @@ pub struct Waterfall {
     /// Descriptor loads at a table offset among `reads` (the console
     /// compiler's form): each lane loads its own entry.
     pub loads: Vec<Site>,
+    /// Those among `loads` taken only because [`MoreLoops`] asked.
+    pub(crate) more: Vec<Site>,
+    /// The accesses of those that only the lanes under their guard may run ([`nested`]).
+    pub(crate) guarded: Vec<Site>,
 }
 
 /// Traces every descriptor and scalar address of `p`, which runs as
@@ -163,6 +174,29 @@ pub fn track(
     stage: HwStage,
     lanes: Option<&Structured>,
 ) -> Result<Resources, ShaderError> {
+    track_with(p, layout, stage, lanes, MoreLoops::default())
+}
+
+/// Waterfall loops [`track_with`] also takes for one, beyond those a per-lane descriptor needs to be traced at all.
+/// Each is exact: every lane gets what the loop gave it. Off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MoreLoops {
+    /// Loops that only read a texture's width ([`width`]).
+    pub width: bool,
+    /// Loops over a texture inside one over a sampler ([`nested`]).
+    pub nested: bool,
+}
+
+/// [`track`], with the loops `more` names taken too.
+pub(crate) fn track_with(
+    p: &Program,
+    layout: &[RootParam],
+    stage: HwStage,
+    lanes: Option<&Structured>,
+    more: MoreLoops,
+) -> Result<Resources, ShaderError> {
+    // (A lane of a wave32 program is one of the host wave; every thread of a compute group starts with EXEC set.)
+    let more = if p.wave64 || p.thread_counts || stage != HwStage::Cs { MoreLoops::default() } else { more };
     let t = Tracer::new(p, layout, stage, lanes)?;
     let mut out = Resources {
         params: p
@@ -295,9 +329,28 @@ pub fn track(
             out.waterfall.compares.extend(proof.compares);
             out.waterfall.reads.extend(proof.reads);
             out.waterfall.loads.extend(loads);
+        } else if more.nested
+            && let Some((proof, access)) = t.nested_loop(&out, block, &accesses, &reads, &loads)
+        {
+            out.waterfall.add(proof);
+            out.waterfall.guarded.push(access);
+        }
+    }
+    if more.width {
+        for proof in t.width_loops(&out) {
+            out.waterfall.add(proof);
         }
     }
     Ok(out)
+}
+
+impl Waterfall {
+    fn add(&mut self, proof: Waterfall) {
+        self.compares.extend(proof.compares);
+        self.reads.extend(proof.reads);
+        self.loads.extend(proof.loads);
+        self.more.extend(proof.more);
+    }
 }
 
 /// A dword after copy propagation.
@@ -1991,6 +2044,17 @@ impl<'a> Tracer<'a> {
         accesses: &[usize],
         reads: &[Value],
     ) -> Result<Waterfall, &'static str> {
+        self.waterfall_with(b, accesses, reads, false)
+    }
+
+    /// [`Tracer::waterfall`]; `retries`: [`Tracer::retries_the_rest`] has shown that the back edge keeps the other lanes.
+    fn waterfall_with(
+        &self,
+        b: usize,
+        accesses: &[usize],
+        reads: &[Value],
+        retries: bool,
+    ) -> Result<Waterfall, &'static str> {
         const LOOP: &str = "a descriptor read from the first lane outside a waterfall loop";
         const SPLIT: &str = "a waterfall loop nested in another or split over blocks";
         const SELECT: &str = "a waterfall loop whose compares do not select the access's lanes";
@@ -2118,9 +2182,10 @@ impl<'a> Tracer<'a> {
         }
         // The retry must keep exactly the lanes that were eligible but did
         // not perform the access.
-        if meet(&[reach, (retry, true), (remaining, false)])
-            || meet(&[reach, (retry, true), (selected, true)])
-            || meet(&[reach, (remaining, true), (selected, false), (retry, false)])
+        if !retries
+            && (meet(&[reach, (retry, true), (remaining, false)])
+                || meet(&[reach, (retry, true), (selected, true)])
+                || meet(&[reach, (remaining, true), (selected, false), (retry, false)]))
         {
             return Err(RETRY);
         }
