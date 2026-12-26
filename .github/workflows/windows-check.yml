@@ -1,0 +1,27 @@
+# Can the graphics crate's own tests run on GitHub's Windows machines, which are free at once? Never in a pull request.
+name: Windows check
+on:
+  push:
+    branches: [ci/windows-check]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [main, test/joined-others]
+    name: ${{ matrix.ref }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Graphics crate, its own tests
+        run: cargo test -p winmac-gpu --lib --locked --no-fail-fast
