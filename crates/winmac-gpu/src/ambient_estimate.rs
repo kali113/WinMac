@@ -1052,8 +1052,35 @@ pub(crate) fn metal_sky_drawn(resource: This) {
     }
 }
 
+/// Frames the light around was kept in, for [`noise_tick`].
+static KEPT_FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// mac: `WINMAC_AMBIENT_NOISE_MOVES=1` (off unless set): the noise that turns the shade's samples and blurs the grid of the
+/// light is another one in every frame, 64 in turn. Held still it stays in the picture as a pattern of dots, in rooms and
+/// around whatever stands before something, as the upscaler only blends away what changes. 0 is the still one.
+fn noise_tick() -> u32 {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| var("WINMAC_AMBIENT_NOISE_MOVES").is_some_and(|v| v.trim() == "1"));
+    tick_of(on, KEPT_FRAMES.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The noise's number in frame `kept`: 64 in turn where it moves, else 0, the still one.
+fn tick_of(moves: bool, kept: u32) -> u32 {
+    if moves { kept % 64 } else { 0 }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    #[test]
+    fn the_noise_stands_still_unless_it_is_asked_to_move() {
+        assert!((0..200).all(|kept| super::tick_of(false, kept) == 0));
+        assert_eq!([0, 1, 63, 64, 65].map(|kept| super::tick_of(true, kept)), [0, 1, 63, 0, 1]);
+    }
+}
+
+/// The Metal passes' constants: those of [`set::constants`], and [`noise_tick`] behind them.
 fn constants_bytes(given: &set::Pass) -> Vec<u8> {
-    set::constants(given).into_iter().flat_map(u32::to_le_bytes).collect()
+    set::constants(given).into_iter().chain([noise_tick()]).flat_map(u32::to_le_bytes).collect()
 }
 
 /// Metal equivalent of [`keep`]: averages `radiance` into the 64x36 cells and
@@ -1074,6 +1101,7 @@ pub(crate) fn metal_keep(
         return false;
     }
     let Some(rad_view) = t.view((mtl::RG11B10_FLOAT, kind::TWO, 0, 1, 0, 1, 0)) else { return false };
+    KEPT_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (level, tint, follows) = crate::ambient::light_settings();
     let dome = METAL_SKY.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let (sky, floor) = set::floor_of(floor_share(), level, tint, follows, dome.is_some());

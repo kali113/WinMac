@@ -10,7 +10,7 @@ static const char *AMBIENT_SOURCE =
     "    float mean_part; float turn; float least_part; float most_part;\n"
     "    float sky_gain; float sky_least; float sky_power; float floor_r;\n"
     "    float floor_g; float floor_b; uint sky_width; uint sky_height;\n"
-    "    float reflect_least;\n"
+    "    float reflect_least; uint tick;\n"
     "};\n"
     "static inline float luma(float3 c) { return dot(c, float3(0.2126f, 0.7152f, 0.0722f)); }\n"
     "static inline float3 seen(texture2d<float, access::read> depth, int2 p, float2 size, float near_z, float tan_y) {\n"
@@ -228,7 +228,8 @@ static const char *AMBIENT_SOURCE =
     "        float3 n = normalize(cross(dy, dx) + float3(0.0f, 0.0f, -1e-9f));\n"
     "        if (dot(n, c) > 0.0f) n = -n;\n"
     "        float px = min(s.radius * size.y / (2.0f * s.tan_y * c.z), 128.0f);\n"
-    "        float noise = fract(52.9829189f * fract(dot(float2(p), float2(0.06711056f, 0.00583715f))));\n"
+    // tick: WINMAC_AMBIENT_NOISE_MOVES=1, another pattern in every frame, which the upscaler blends away; 0 keeps it still.
+    "        float noise = fract(52.9829189f * fract(dot(float2(p) + 5.588238f * float(s.tick), float2(0.06711056f, 0.00583715f))));\n"
     "        if (s.strength > 0.0f && px >= 1.5f && c.z < 400.0f) {\n"
     "            float shut = 0.0f;\n"
     "#if AMBIENT_SHADE\n"
