@@ -1072,7 +1072,8 @@ fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
     let hash = blake3::hash(container).to_hex();
     let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
     let edit = |old: &[u32], new: &[u32], places| CodeEdit { old: bytes(old), new: bytes(new), places };
-    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE)) {
+    // Not beside reflections at the full size: every pixel owns a ray then, and that program gets its corrections instead.
+    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE) && !crate::full_reflections::on()) {
         return Some(falloff_words(times).iter().map(|(old, new, places)| edit(old, new, *places)).collect());
     }
     let of_program = RAIN_LAYER.iter().filter(|(h, ..)| rain && hash.starts_with(h));
