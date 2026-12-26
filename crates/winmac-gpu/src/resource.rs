@@ -2741,6 +2741,7 @@ impl Drop for Resource {
             life::note(h.texture.as_raw() as usize, life::RELEASED, 0, life::holders(&h.texture));
         }
         crate::bindless::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        crate::hair_rows::forget(std::ptr::from_ref::<Resource>(self) as usize);
         if self.desc.dimension != BUFFER {
             LIVE_TEXTURES
                 .lock()
