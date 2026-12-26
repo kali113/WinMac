@@ -828,6 +828,10 @@ pub fn run(
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };
+    // The title's search for hidden objects with less work (`WINMAC_HIDDEN_CHECK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    unsafe { winmac_loader::hidden_check::install(image.base(), image.info().size_of_image as usize) };
     // The title's sound output stays open over a short stall (`WINMAC_AUDIO_PATIENCE_MS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_hle::modules::audio::patience::install(image.base(), image.info().size_of_image as usize) };

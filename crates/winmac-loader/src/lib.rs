@@ -66,6 +66,8 @@ mod clzero;
 pub use clzero::translate_clear_loops;
 #[cfg(windows)]
 mod insertq;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod hidden_check;
 #[cfg(windows)]
 pub mod hot_code;
 #[cfg(windows)]
