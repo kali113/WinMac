@@ -23,7 +23,8 @@ static NSUInteger fg_flow_div(void)
 }
 
 // How many sizes it is looked for in, each half the one before. The coarsest reaches 8 of its pixels to every side: six in half
-// size pictures 512 output pixels. In the quarter size ones three do: 128. What the flow speaks for stands nearly still.
+// size pictures 512 output pixels. In the quarter size ones three do: 128. What the flow speaks for stands nearly
+// still, but for reflections in frames whose HUD is apart, and those count up to 64 output pixels.
 static int fg_flow_levels(void) { return fg_flow_div() == 4 ? 3 : FG_FLOW_LEVELS; }
 
 // WINMAC_METALFX_FG_BEHIND=1 (off by default): what something nearer covers in one of the two pictures is taken from the
@@ -149,9 +150,10 @@ static BOOL fg_flow_init(NSUInteger outW, NSUInteger outH, NSUInteger cells)
     return YES;
 }
 
-// `beside`: the projection's steps, each needing the one before. They and the check for a hard cut have nothing to do with
-// the flow, so each runs in one of the flow's steps instead of after them: the same work with five waits fewer. A step sets
-// all it needs and may leave the argument table as it likes.
+// `beside`: the projection's steps, each needing the one before. They, the check for a hard cut, the light and the darkening
+// towards the edges have nothing to do with the flow, so each runs in one of the flow's steps instead of after them: the
+// same work with fewer waits, the longer ones beside the search in the smallest pictures. A step sets all it needs and may
+// leave the argument table as it likes.
 static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTable> at, id<MTLTexture> current, id<MTLTexture> previous,
                            id<MTLTexture> motion, u64 scale, void (^const beside[FG_BESIDE])(void)) API_AVAILABLE(macos(26.0))
 {
@@ -190,6 +192,15 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
             [at setTexture:fg_flow_level[1][1].gpuResourceID atIndex:1];
             [at setAddress:fg_flow_bins.gpuAddress atIndex:0];
             [ce dispatchThreads:FLOW_SIZE(fg_flow_level[0][1]) threadsPerThreadgroup:eight];
+            [ce setComputePipelineState:fg_flow_light]; // behind the scene check's place in its buffer
+            [at setTexture:current.gpuResourceID atIndex:0];
+            [at setTexture:previous.gpuResourceID atIndex:1];
+            [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
+            [ce dispatchThreads:MTLSizeMake((current.width + 7) / 8, (current.height + 7) / 8, 1) threadsPerThreadgroup:eight];
+            [ce setComputePipelineState:fg_flow_dim]; // the pictures as for the light
+            [at setTexture:motion.gpuResourceID atIndex:2];
+            [at setAddress:scale atIndex:1];
+            [ce dispatchThreadgroups:one threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         }
         FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
         [ce setComputePipelineState:fg_flow_median];
@@ -224,15 +235,6 @@ static void fg_flow_encode(id<MTL4ComputeCommandEncoder> ce, id<MTL4ArgumentTabl
     [at setTexture:fg_flow_pic[1].gpuResourceID atIndex:2];
     [at setAddress:fg_flow_field.gpuAddress atIndex:0];
     [ce dispatchThreads:FLOW_SIZE(fg_flow_vec[0][0]) threadsPerThreadgroup:eight];
-    [ce setComputePipelineState:fg_flow_light]; // behind the scene check's place in its buffer
-    [at setTexture:current.gpuResourceID atIndex:0];
-    [at setTexture:previous.gpuResourceID atIndex:1];
-    [at setAddress:fg_flow_scene.gpuAddress atIndex:0];
-    [ce dispatchThreads:MTLSizeMake((current.width + 7) / 8, (current.height + 7) / 8, 1) threadsPerThreadgroup:eight];
-    [ce setComputePipelineState:fg_flow_dim]; // the pictures as for the light
-    [at setTexture:motion.gpuResourceID atIndex:2];
-    [at setAddress:scale atIndex:1];
-    [ce dispatchThreadgroups:one threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
     FLOW_THEN(MTLStageDispatch, MTLStageDispatch);
 #undef FLOW_SIZE
 #undef FLOW_THEN

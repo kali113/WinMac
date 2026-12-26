@@ -1424,7 +1424,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                                     ce4_stages_dirty |= MTLStageDispatch;
                                     compute_dirty = 1;
-                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso) {
+                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso && fg_risk_wanted()) {
                                         [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
                                                      visibilityOptions:MTL4VisibilityOptionDevice];
                                         id<MTLBuffer> rbuf = [device newBufferWithLength:sizeof(uint32_t)

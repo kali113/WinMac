@@ -431,6 +431,7 @@ static void mtl4_draw_panels(
     }
 }
 
+static BOOL fg_risk_wanted(void);
 static int fg_pass_capture_mtl4(
     id<MTLTexture> color, id<MTL4CommandQueue> q4, u64 frame_id) API_AVAILABLE(macos(26.0))
 {
@@ -501,7 +502,7 @@ static int fg_pass_capture_mtl4(
     int has_risk = 0;
     __strong id<MTLBuffer> risk_buf = nil;
     size_t risk_off = 0;
-    if (fg_project_enabled && !fg_project_failed && fg_risk_pso) {
+    if (fg_project_enabled && !fg_project_failed && fg_risk_pso && fg_risk_wanted()) {
         [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
                      visibilityOptions:MTL4VisibilityOptionDevice];
         uint32_t zero_risk = 0;

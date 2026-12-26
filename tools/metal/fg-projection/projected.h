@@ -484,7 +484,7 @@ static BOOL fg_project_encode(
             fg_project_previous.reverse == (uint32_t)reverse && fg_project_previous.sx == sx &&
             fg_project_previous.sy == sy;
     float focal = 0.5f * h / tanf(fov * (float)(M_PI / 360.0));
-    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal) valid = NO;
+    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal || fg_project_no_depth) valid = NO;
     FGProjectParams args = {
         (uint32_t)w,
         (uint32_t)h,
@@ -538,6 +538,7 @@ static BOOL fg_project_encode(
     [copy copyFromTexture:mv toTexture:fg_project_motion];
     [copy updateFence:gate];
     [copy endEncoding];
+    fg_project_no_depth = NO;
     fg_project_previous = args;
     fg_project_ready = YES;
     return YES;
