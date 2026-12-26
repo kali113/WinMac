@@ -26,6 +26,10 @@ test "$(launch 26.2)" = 0
 test "$(launch 26.0.1)" = 0
 test "$(launch 16.2)" = 0
 test "$(launch 26.2 WINMAC_METAL_MTL4_COMPILER=1)" = 1
+test "$(launch 26.2 WINMAC_METAL_MTL4_MACOS26=1)" = 1
+test "$(launch 26.2 WINMAC_METAL_MTL4_MACOS26=2)" = 1
+test "$(launch 26.2 WINMAC_METAL_MTL4_MACOS26=0)" = 0
+test "$(launch 26.2 WINMAC_METAL_MTL4_MACOS26=1 WINMAC_METAL_MTL4_COMPILER=0)" = 0
 test "$(launch 27.0)" = 1
 test "$(launch 27.2.1)" = 1
 test "$(launch 27.2.1 WINMAC_METAL_MTL4_COMPILER=0)" = 0
