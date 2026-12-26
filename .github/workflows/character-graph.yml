@@ -23,8 +23,8 @@ jobs:
       - name: Made-up characters
         run: |
           rustup toolchain install
-          cargo test --locked -p winmac-gpu --lib character_graph
-          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph::tests::write_fixtures -- --ignored
+          export CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" CARGO_TARGET_DIR=/tmp/maker
+          (cd probe/maker && cargo test --release && cargo test --release write_fixtures -- --ignored)
           ls fixtures
       - uses: actions/upload-artifact@v4
         with:
