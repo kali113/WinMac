@@ -241,6 +241,34 @@ fn next_wrap_id() -> u64 {
     NEXT_WRAP_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Walks contiguous wraps in `map` starting from the wrap containing `at` and
+/// returns the end address of the contiguous wrapped run (or `None` if `at` is
+/// not currently wrapped). Used by descriptor-heap sync to avoid per-page
+/// `VirtualQuery` syscalls when write-watch guards split a committed region.
+fn wrapped_run_end_in(map: &BTreeMap<usize, Wrap>, at: usize) -> Option<usize> {
+    let (&start, w) = map.range(..=at).next_back()?;
+    let mut end = start.saturating_add(w.len);
+    if at >= end {
+        return None;
+    }
+    while let Some(next) = map.get(&end) {
+        if next.len == 0 {
+            break;
+        }
+        let next_end = end.saturating_add(next.len);
+        if next_end == end {
+            break;
+        }
+        end = next_end;
+    }
+    Some(end)
+}
+
+pub(crate) fn wrapped_run_end(at: usize) -> Option<usize> {
+    let map = WRAPS.read();
+    wrapped_run_end_in(&map, at)
+}
+
 /// Wraps by their start.
 static WRAPS: Shared<BTreeMap<usize, Wrap>> = Shared::new(BTreeMap::new());
 /// Ranges asked for that ran past their wrap, and lookups that found none.
@@ -289,7 +317,7 @@ pub(crate) struct Slices<'a>(&'a BTreeMap<usize, Wrap>);
 
 /// Runs `f` with the wraps there are.
 pub(crate) fn with_slices<R>(f: impl FnOnce(&Slices<'_>) -> R) -> R {
-    f(&Slices(&WRAPS.read().unwrap_or_else(|e| e.into_inner())))
+    f(&Slices(&WRAPS.read()))
 }
 
 impl Slices<'_> {
@@ -2521,7 +2549,7 @@ fn prune_unwired_overlap(start: usize, len: usize) {
     if len == 0 || UNWIRED_WRAPS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
-    let mut unwired = UNWIRED_WRAPS.write().unwrap_or_else(|e| e.into_inner());
+    let mut unwired = UNWIRED_WRAPS.write();
     prune_unwired_overlap_in(&mut unwired, start, len);
     UNWIRED_WRAPS_LEN.store(unwired.len(), Ordering::Release);
 }
@@ -2530,7 +2558,7 @@ fn find_unwired_covering(va: usize) -> Option<(usize, usize)> {
     if UNWIRED_WRAPS_LEN.load(Ordering::Acquire) == 0 {
         return None;
     }
-    let unwired = UNWIRED_WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let unwired = UNWIRED_WRAPS.read();
     find_unwired_covering_in(&unwired, va)
 }
 
@@ -2675,7 +2703,7 @@ fn evict_cold_unexposed_wraps(frame: u64) {
         WRAPPED.fetch_sub(total_bytes, Ordering::Relaxed);
         WRAP_EPOCH.fetch_add(1, Ordering::Release);
         MOVE_EPOCH.fetch_add(1, Ordering::AcqRel);
-        let mut unwired = UNWIRED_WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let mut unwired = UNWIRED_WRAPS.write();
         for (s, l) in unwired_ranges {
             prune_unwired_overlap_in(&mut unwired, s, l);
             unwired.insert(s, l);
@@ -3670,7 +3698,7 @@ mod tests {
         }
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+                let mut wraps = WRAPS.write();
                 wraps.remove(&self.base);
                 wraps.remove(&(self.base + self.page));
                 let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
@@ -3693,7 +3721,7 @@ mod tests {
         };
         let _cleanup = Cleanup { base, page: PAGE };
         {
-            let mut wraps = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+            let mut wraps = WRAPS.write();
             wraps.insert(base, mk(PAGE, 0x1001, 0x1000_0000, Some(1), 96_001));
             wraps.insert(base + PAGE, mk(PAGE, 0x1002, 0x2000_0000, Some(2), 96_002));
             let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
@@ -3876,5 +3904,32 @@ mod tests {
             // 64 to each, were they even.
             assert!(parts.iter().all(|&n| (16..192).contains(&n)), "handles {step:#x} apart: {parts:?}");
         }
+    }
+
+    #[test]
+    fn wrapped_run_end_walks_contiguous_wraps_and_stops_at_gap() {
+        let mut map = BTreeMap::new();
+        let mk = |len: usize, wrap_id: u64| Wrap {
+            len,
+            handle: 1,
+            base_offset: 0,
+            gpu: 0,
+            id: None,
+            wrap_id,
+            owned: false,
+            touched: AtomicBool::new(false),
+            lazy: AtomicBool::new(false),
+            last_used: AtomicU64::new(0),
+        };
+        map.insert(0x10_0000, mk(0x1_0000, 1));
+        map.insert(0x11_0000, mk(0x2_0000, 2));
+        map.insert(0x13_0000, mk(0x1_0000, 3));
+        // Gap at 0x14_0000..0x15_0000.
+        map.insert(0x15_0000, mk(0x1_0000, 4));
+
+        assert_eq!(wrapped_run_end_in(&map, 0x10_0000), Some(0x14_0000));
+        assert_eq!(wrapped_run_end_in(&map, 0x11_8000), Some(0x14_0000));
+        assert_eq!(wrapped_run_end_in(&map, 0x14_0000), None);
+        assert_eq!(wrapped_run_end_in(&map, 0x15_0000), Some(0x16_0000));
     }
 }
