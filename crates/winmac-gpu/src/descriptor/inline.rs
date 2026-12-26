@@ -20,10 +20,10 @@
 // The readers are Windows and test code (`super::view_at`, the heap sync).
 #![cfg_attr(not(any(windows, test)), allow(dead_code))]
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{LazyLock, OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use super::{FxBuildHasher, FxHashMap, View, fx_hash};
+use super::View;
 
 /// Where the kind sits in a record's `generation` word.
 pub(super) const KIND_SHIFT: u32 = 30;
@@ -54,8 +54,8 @@ const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
 type Shape = (bool, [u32; 14], [u32; 14]);
 
 /// Lock-free append-only slab storage for placed view shapes: 1,024 shapes
-/// per slab (4,096 slabs = `SHAPES`), allocated on demand so `view_of` and
-/// `current` never take a lock.
+/// per slab (4,096 slabs = `SHAPES`), allocated on demand so `view_of`,
+/// `current` and `shape_number` never take a lock.
 const SHAPE_SLAB_SHIFT: usize = 10;
 const SHAPE_SLAB_SIZE: usize = 1 << SHAPE_SLAB_SHIFT;
 const SHAPE_SLAB_MASK: usize = SHAPE_SLAB_SIZE - 1;
@@ -63,24 +63,24 @@ const SHAPE_SLAB_COUNT: usize = SHAPES >> SHAPE_SLAB_SHIFT;
 
 static SHAPE_SLABS: [OnceLock<Box<[OnceLock<Shape>]>>; SHAPE_SLAB_COUNT] =
     [const { OnceLock::new() }; SHAPE_SLAB_COUNT];
-static SHAPE_NEXT_ID: AtomicU32 = AtomicU32::new(0);
+/// How many shapes there are; held to add one.
+static SHAPE_NEW: Mutex<u32> = Mutex::new(0);
 
-const SHAPE_SHARD_COUNT: usize = 64;
+/// mac: the shapes' numbers by the shapes' hashes: a table with a place for each, its upper half the hash's, its lower
+/// one the number and one (0: free), looked at from the hash's place on. Numbers are only ever added, so a look takes no
+/// lock: the title writes thousands of these views a frame on a dozen threads, which passed the lines of this index's
+/// locks around (230 ns a view with eight threads at it, 95 with one). A table half full gives way to the next, of twice its
+/// size, and stays for who still looks at it.
+static SHAPE_TABLES: [OnceLock<Box<[AtomicU64]>>; SHAPE_TABLE_SIZES] = [const { OnceLock::new() }; SHAPE_TABLE_SIZES];
+/// The one in use.
+static SHAPE_TABLE: AtomicUsize = AtomicUsize::new(0);
+/// Places in the first (512 KB).
+const SHAPE_TABLE_FIRST: usize = 1 << 16;
+/// The last is half full with every shape there can be.
+const SHAPE_TABLE_SIZES: usize = (2 * SHAPES / SHAPE_TABLE_FIRST).ilog2() as usize + 1;
 
-#[repr(align(64))]
-struct ShapeShard(RwLock<FxHashMap<Shape, u32>>);
-
-static SHAPE_SHARDS: LazyLock<Box<[ShapeShard]>> = LazyLock::new(|| {
-    (0..SHAPE_SHARD_COUNT)
-        .map(|_| ShapeShard(RwLock::new(FxHashMap::with_hasher(FxBuildHasher))))
-        .collect::<Vec<_>>()
-        .into_boxed_slice()
-});
-
-#[inline]
-fn shape_shard(shape: &Shape) -> &'static ShapeShard {
-    let h = fx_hash(shape);
-    &SHAPE_SHARDS[((h ^ (h >> 32)) as usize) & (SHAPE_SHARD_COUNT - 1)]
+fn empty_table(size: usize) -> Box<[AtomicU64]> {
+    (0..SHAPE_TABLE_FIRST << size).map(|_| AtomicU64::new(0)).collect()
 }
 
 #[inline]
@@ -92,24 +92,6 @@ fn shape_get(id: usize) -> Option<&'static Shape> {
         .get()?
         .get(id & SHAPE_SLAB_MASK)?
         .get()
-}
-
-fn claim_shape_id() -> Option<u32> {
-    let mut cur = SHAPE_NEXT_ID.load(Ordering::Relaxed);
-    loop {
-        if cur as usize >= SHAPES {
-            return None;
-        }
-        match SHAPE_NEXT_ID.compare_exchange_weak(
-            cur,
-            cur + 1,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => return Some(cur),
-            Err(next) => cur = next,
-        }
-    }
 }
 
 /// The kind a record's `generation` word says (0: a table entry).
@@ -223,18 +205,79 @@ fn shape_of(unordered: bool, resource: &[u32; 14], desc: &[u32; 16]) -> (Shape, 
     ((unordered, resource, rest), u64::from(desc[10]) | u64::from(desc[11]) << 32)
 }
 
+/// A shape's hash: a product for each pair of its words, no one waiting for another.
+#[inline]
+fn shape_hash((unordered, resource, desc): &Shape) -> u64 {
+    const ODD: u64 = 0x9e37_79b9_7f4a_7c15;
+    let pair = |w: &[u32; 14], i: usize| u64::from(w[2 * i]) | u64::from(w[2 * i + 1]) << 32;
+    let mut sum = u64::from(*unordered);
+    for i in 0..7 {
+        let odd = ODD.wrapping_mul(2 * i as u64 + 3);
+        let other = odd ^ 0x5555_5555_0000_0000;
+        sum = sum.wrapping_add((pair(resource, i) ^ odd).wrapping_mul(odd));
+        sum = sum.wrapping_add((pair(desc, i) ^ !odd).wrapping_mul(other));
+    }
+    let sum = (sum ^ (sum >> 32)).wrapping_mul(ODD);
+    sum ^ (sum >> 29)
+}
+
+/// Whether two shapes are the same: every word is looked at, as most compared are the same.
+#[inline]
+fn same_shape(a: &Shape, b: &Shape) -> bool {
+    let differs = |a: &[u32; 14], b: &[u32; 14]| a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b));
+    (u32::from(a.0 != b.0) | differs(&a.1, &b.1) | differs(&a.2, &b.2)) == 0
+}
+
+/// The number of `shape` by the index `table`, if it is in it.
+#[inline]
+fn find_shape(table: &[AtomicU64], hash: u64, shape: &Shape) -> Option<u32> {
+    let mut at = hash as usize & (table.len() - 1);
+    loop {
+        // (Its shape was put in its place before its number was here.)
+        let entry = table[at].load(Ordering::Acquire);
+        if entry == 0 {
+            return None;
+        }
+        let number = entry as u32 - 1;
+        if entry >> 32 == hash >> 32 && shape_get(number as usize).is_some_and(|kept| same_shape(kept, shape)) {
+            return Some(number);
+        }
+        at = (at + 1) & (table.len() - 1);
+    }
+}
+
+/// Notes `number` under `hash` in `table`, at the first free place ([`SHAPE_NEW`] is held).
+fn note_shape(table: &[AtomicU64], hash: u64, number: u32) {
+    let mut at = hash as usize & (table.len() - 1);
+    while table[at].load(Ordering::Relaxed) != 0 {
+        at = (at + 1) & (table.len() - 1);
+    }
+    table[at].store(hash >> 32 << 32 | u64::from(number + 1), Ordering::Release);
+}
+
+/// The index in use.
+#[inline]
+fn shape_table() -> Option<&'static [AtomicU64]> {
+    SHAPE_TABLES[SHAPE_TABLE.load(Ordering::Acquire)].get().map(|table| &**table)
+}
+
 /// The number of `shape`, a new one if it is not there yet; `None` when the
 /// shapes are full (the view is then a table entry).
-fn shape_number(shape: Shape) -> Option<u32> {
-    let shard = shape_shard(&shape);
-    if let Some(&at) = shard.0.read().unwrap_or_else(|e| e.into_inner()).get(&shape) {
+fn shape_number(shape: &Shape) -> Option<u32> {
+    let hash = shape_hash(shape);
+    if let Some(at) = shape_table().and_then(|table| find_shape(table, hash, shape)) {
         return Some(at);
     }
-    let mut map = shard.0.write().unwrap_or_else(|e| e.into_inner());
-    if let Some(&at) = map.get(&shape) {
+    let mut count = SHAPE_NEW.lock().unwrap_or_else(|e| e.into_inner());
+    let size = SHAPE_TABLE.load(Ordering::Relaxed);
+    let mut table = SHAPE_TABLES[size].get_or_init(|| empty_table(size));
+    if let Some(at) = find_shape(table, hash, shape) {
         return Some(at);
     }
-    let at = claim_shape_id()?;
+    let at = *count;
+    if at as usize >= SHAPES {
+        return None;
+    }
     // `WINMAC_HEAP_PROFILE`: what a new shape is, at each doubling of their number.
     if crate::heapprof::on() && at >= 1024 && at.is_power_of_two() {
         tracing::info!("heap profile: placed shape {at}: unordered {}, resource {:x?}, view {:x?}", shape.0, shape.1, shape.2);
@@ -246,8 +289,19 @@ fn shape_number(shape: Shape) -> Option<u32> {
             .collect::<Vec<_>>()
             .into_boxed_slice()
     });
-    let _ = slab[id & SHAPE_SLAB_MASK].set(shape);
-    map.insert(shape, at);
+    let _ = slab[id & SHAPE_SLAB_MASK].set(*shape);
+    // Half full: a table of twice the size takes over, once every shape so far is in it.
+    if (id + 1) * 2 > table.len() {
+        table = SHAPE_TABLES[size + 1].get_or_init(|| empty_table(size + 1));
+        for number in 0..at {
+            if let Some(kept) = shape_get(number as usize) {
+                note_shape(table, shape_hash(kept), number);
+            }
+        }
+        SHAPE_TABLE.store(size + 1, Ordering::Release);
+    }
+    note_shape(table, hash, at);
+    *count += 1;
     Some(at)
 }
 
@@ -259,7 +313,7 @@ pub(super) fn words(view: &View, placed: bool) -> Option<[u32; 2]> {
         View::Constant(address, size) => constant_words(*address, *size),
         View::Placed(unordered, resource, desc) if crate::mips::is_handle(u64::from(desc[11]) << 32) => {
             let (shape, handle) = shape_of(*unordered, resource, desc);
-            let shape = shape_number(shape)?;
+            let shape = shape_number(&shape)?;
             Some(kind_words(MIP, u64::from(shape) << PLACED_ADDRESS_BITS | crate::mips::to_record(handle)))
         }
         View::Placed(unordered, resource, desc) if placed => {
@@ -267,7 +321,7 @@ pub(super) fn words(view: &View, placed: bool) -> Option<[u32; 2]> {
             if address >> PLACED_ADDRESS_BITS != 0 {
                 return None;
             }
-            let shape = shape_number(shape)?;
+            let shape = shape_number(&shape)?;
             Some(kind_words(PLACED, u64::from(shape) << PLACED_ADDRESS_BITS | address))
         }
         _ => None,
@@ -311,7 +365,7 @@ pub(super) fn current(i: u32, generation: u32) -> bool {
 /// The shapes of placed views kept (for the views line).
 #[cfg(windows)]
 pub(super) fn shapes() -> usize {
-    SHAPE_NEXT_ID.load(Ordering::Relaxed) as usize
+    *SHAPE_NEW.lock().unwrap_or_else(|e| e.into_inner()) as usize
 }
 
 #[cfg(test)]
@@ -493,6 +547,36 @@ mod tests {
         let results: Vec<Vec<u64>> = threads.into_iter().map(|h| h.join().unwrap()).collect();
         for other in &results[1..] {
             assert_eq!(other, &results[0]);
+        }
+    }
+
+    /// Threads that number the same shapes at once, each in an order of its own, agree on them while the index grows
+    /// under them, and no two shapes share a number.
+    #[test]
+    fn threads_agree_on_shapes_while_the_index_grows() {
+        // More than half the places of the first table.
+        const COUNT: u32 = SHAPE_TABLE_FIRST as u32 / 2 + 5_000;
+        let shape = |n: u32| -> Shape { (n % 2 == 1, std::array::from_fn(|k| [3, n / 2, 0x5ade][k % 3]), [n % 7; 14]) };
+        let grown = SHAPE_TABLE.load(Ordering::Relaxed);
+        let numbers: Vec<Vec<u32>> = std::thread::scope(|scope| {
+            let number = |thread: u32| {
+                let mut numbers = vec![u32::MAX; COUNT as usize];
+                for k in 0..COUNT {
+                    let n = (k * 7 + thread * 4_001) % COUNT;
+                    numbers[n as usize] = shape_number(&shape(n)).expect("room");
+                }
+                numbers
+            };
+            let threads: Vec<_> = (0..8).map(|thread| scope.spawn(move || number(thread))).collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        assert!(SHAPE_TABLE.load(Ordering::Relaxed) > 0 || grown > 0, "the index grew");
+        for other in &numbers[1..] {
+            assert!(*other == numbers[0], "every thread was given the same numbers");
+        }
+        for (n, &number) in (0..).zip(&numbers[0]) {
+            assert_eq!(shape_get(number as usize), Some(&shape(n)), "shape {n} is number {number}");
+            assert_eq!(shape_number(&shape(n)), Some(number), "and stays it");
         }
     }
 

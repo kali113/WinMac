@@ -16,9 +16,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 
 use super::Handle;
+use crate::spread::{Line, Shared};
 
 /// One wrapped range.
 #[derive(Debug)]
@@ -179,7 +180,7 @@ static SECTION_WHY: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// ([`SECTION_PAGES`]).
 pub(crate) fn lazy_section_use() -> [u64; 5] {
     // Match the order in wrap_slice, which checks section_waits under WRAPS.
-    let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let map = WRAPS.read();
     let sections = LAZY_SECTIONS.read().unwrap_or_else(|e| e.into_inner());
     let (mut mapped, mut touched) = (0u64, 0u64);
     for w in map.values().filter(|w| !w.owned && sections.contains_key(&w.handle)) {
@@ -241,7 +242,7 @@ fn next_wrap_id() -> u64 {
 }
 
 /// Wraps by their start.
-static WRAPS: RwLock<BTreeMap<usize, Wrap>> = RwLock::new(BTreeMap::new());
+static WRAPS: Shared<BTreeMap<usize, Wrap>> = Shared::new(BTreeMap::new());
 /// Ranges asked for that ran past their wrap, and lookups that found none.
 static CROSSINGS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
@@ -348,14 +349,14 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
     // hand-out runs from one step into the next: each step is a buffer of its own, and a window over two is a
     // third buffer of 64 MiB over both.
     let (lo_limit, hi_limit) = crate::pager::within_step(va_u, lo_limit, hi_limit);
-    let mut map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut map = WRAPS.read();
     let (&first, w) = match map.range(..=va_u).next_back() {
         Some((s, w)) if va_u - *s < w.len => (s, w),
         _ => {
             if UNWIRED_WRAPS_LEN.load(Ordering::Acquire) > 0 {
                 drop(map);
                 if try_rewrap_unwired(va) {
-                    map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+                    map = WRAPS.read();
                     match map.range(..=va_u).next_back() {
                         Some((s, w)) if va_u - *s < w.len => (s, w),
                         _ => {
@@ -1137,7 +1138,7 @@ pub(crate) fn drain_subsumed_wraps() -> bool {
         taken
     };
     let (views, deferred_slots, any_forgotten) = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
         crate::descriptor::metal::wrap_gone_batch(&ids, crate::descriptor::metal::ForgetMode::DeferUntilComplete)
     };
     if !deferred_slots.is_empty() {
@@ -1258,7 +1259,7 @@ impl Drop for WrapCacheGuard {
 /// Where a view of the range is cut short, this is the page a wrap must
 /// arrive on for the view to be made whole.
 pub(crate) fn first_gap(va: u64, len: u64) -> Option<u64> {
-    let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let map = WRAPS.read();
     let end = va.saturating_add(len);
     let mut at = va;
     while at < end {
@@ -1314,12 +1315,12 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
         collect(hit.handle);
         return Some((hit, true));
     }
-    let mut map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    let mut map = WRAPS.read();
     let mut place = find(&map, va as usize);
     if place.is_none() && UNWIRED_WRAPS_LEN.load(Ordering::Acquire) > 0 {
         drop(map);
         let rewrapped = try_rewrap_unwired(va);
-        map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        map = WRAPS.read();
         if rewrapped {
             place = find(&map, va as usize);
         }
@@ -1642,8 +1643,8 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
     let mut fast = wrap_fast();
     loop {
         // mac: without the slot builders' lock while the range overlaps no wrap ([`wrap_fast`]).
-        let _building = (!fast).then(|| BUILDING.write().unwrap_or_else(|e| e.into_inner()));
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = (!fast).then(|| BUILDING.write());
+        let mut map = WRAPS.write();
         if map
             .get(&at)
             .is_some_and(|w| w.len == len && w.handle == handle && w.base_offset == base_offset && w.gpu == gpu)
@@ -1753,7 +1754,7 @@ pub(crate) fn wrap_step(at: usize, len: usize, lazy: bool) {
 /// mac (`crate::pager`): whether the wrap that starts at `at` is one, and
 /// its buffer still not resident (nothing has handed it to GPU work).
 pub(crate) fn step_waits(at: usize) -> bool {
-    WRAPS.read().unwrap_or_else(|e| e.into_inner()).get(&at).is_some_and(|w| w.lazy.load(Ordering::Acquire))
+    WRAPS.read().get(&at).is_some_and(|w| w.lazy.load(Ordering::Acquire))
 }
 
 /// [`wrap`]'s one range; `lazy`: its buffer is not resident until used.
@@ -1761,8 +1762,8 @@ fn wrap_range(m: &super::Metal, at: usize, len: usize, who: usize, lazy: bool) {
     let mut fast = wrap_fast();
     loop {
         // mac: without the slot builders' lock while the range overlaps no wrap ([`wrap_fast`]).
-        let _building = (!fast).then(|| BUILDING.write().unwrap_or_else(|e| e.into_inner()));
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = (!fast).then(|| BUILDING.write());
+        let mut map = WRAPS.write();
         if map.get(&at).is_some_and(|w| w.len == len) {
             return;
         }
@@ -1855,7 +1856,10 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize, lazy: bool) -> Option<
 /// that a release cannot fall between those steps. One did: it left a slot
 /// with a texture buffer whose buffer had left the residency set, and the
 /// GPU faulted on it (deterministic per run, never alone in a test).
-pub(crate) static BUILDING: RwLock<()> = RwLock::new(());
+///
+/// mac: a dozen threads share it some thousand times a frame, each by a part of its own ([`Shared`]): as one lock,
+/// taking and leaving it was an eighth of a recording thread's time.
+pub(crate) static BUILDING: Shared<()> = Shared::new(());
 
 /// Metal objects over title memory that went (wraps, spans, their texture
 /// buffers), with the frame they went in: lists the title recorded before
@@ -1880,8 +1884,7 @@ const GRAVE_FRAMES: u64 = 4;
 pub(crate) fn bury(handle: super::Handle) {
     // Named by a recorded segment or in-flight submission: released once none does.
     {
-        let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let state = state.get_or_insert_with(PinState::default);
+        let mut state = pin_state(handle);
         if state.counts.contains_key(&handle) {
             state.buried.insert(handle);
             return;
@@ -1915,19 +1918,29 @@ fn bury_pair(id: u32, va: u64, len: u64) {
 /// Objects lists or in-flight submissions still name, under one lock so
 /// `bury`, `Pins::drop` and `reap` cannot race between pin counts and the
 /// buried set.
-#[derive(Default)]
 struct PinState {
-    counts: std::collections::HashMap<super::Handle, u32>,
-    buried: std::collections::HashSet<super::Handle>,
+    counts: super::quick::QuickMap<super::Handle, u32>,
+    buried: super::quick::QuickSet<super::Handle>,
 }
 
-static PIN_STATE: Mutex<Option<PinState>> = Mutex::new(None);
+/// mac: what is known of a handle is in the one of these parts it goes to, each behind a lock of its own: threads that
+/// record take it for every wrap their segment comes to name, and with one lock for all handles slept on each other.
+static PIN_STATE: [Line<Mutex<PinState>>; 64] = [const {
+    use super::quick::{QUICK, QuickMap, QuickSet};
+    Line(Mutex::new(PinState { counts: QuickMap::with_hasher(QUICK), buried: QuickSet::with_hasher(QUICK) }))
+}; 64];
+
+/// The part of [`PIN_STATE`] that `handle` goes to.
+fn pin_state(handle: super::Handle) -> MutexGuard<'static, PinState> {
+    let part = (handle.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as usize % PIN_STATE.len();
+    PIN_STATE[part].lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// The objects one recorded segment or in-flight submission names (wraps
 /// and spans), each pinned once until dropped.
 #[derive(Default)]
 pub(crate) struct Pins {
-    handles: std::collections::HashSet<super::Handle>,
+    handles: super::quick::QuickSet<super::Handle>,
     /// True if any `translate` / `translate_root_view` missed or crossed a gap
     /// during this `collecting` scope.
     pub(crate) had_miss: bool,
@@ -1955,17 +1968,14 @@ impl Pins {
 
 fn unpin_handles(handles: impl IntoIterator<Item = super::Handle>) {
     let mut to_grave = Vec::new();
-    {
-        let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let state = state.get_or_insert_with(PinState::default);
-        for h in handles {
-            if let Some(n) = state.counts.get_mut(&h) {
-                *n -= 1;
-                if *n == 0 {
-                    state.counts.remove(&h);
-                    if state.buried.remove(&h) {
-                        to_grave.push(h);
-                    }
+    for h in handles {
+        let mut state = pin_state(h);
+        if let Some(n) = state.counts.get_mut(&h) {
+            *n -= 1;
+            if *n == 0 {
+                state.counts.remove(&h);
+                if state.buried.remove(&h) {
+                    to_grave.push(h);
                 }
             }
         }
@@ -2002,7 +2012,7 @@ pub(crate) fn collecting<R>(f: impl FnOnce() -> R) -> (R, Pins) {
 }
 
 /// Runs `f`, pinning wraps and spans `translate` finds directly into `pins`
-/// so handles already pinned by the current segment skip `PIN_STATE` entirely.
+/// so handles already pinned by the current segment skip [`PinState`] entirely.
 pub(crate) fn collecting_into<R>(pins: &mut Pins, f: impl FnOnce() -> R) -> R {
     struct Guard<'a> {
         dst: &'a mut Pins,
@@ -2040,9 +2050,7 @@ fn collect(handle: super::Handle) {
         if let Some(pins) = s.borrow_mut().as_mut()
             && pins.handles.insert(handle)
         {
-            let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-            let state = state.get_or_insert_with(PinState::default);
-            *state.counts.entry(handle).or_default() += 1;
+            *pin_state(handle).counts.entry(handle).or_default() += 1;
         }
     });
 }
@@ -2288,18 +2296,14 @@ fn reap_batch(
     }
     // Never release a handle that is still pinned; move it to `buried` so
     // it returns to the grave once its last pin drops.
-    if !objects.is_empty() {
-        let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let state = state.get_or_insert_with(PinState::default);
-        objects.retain(|&h| {
-            if state.counts.contains_key(&h) {
-                state.buried.insert(h);
-                false
-            } else {
-                true
-            }
-        });
-    }
+    objects.retain(|&h| {
+        let mut state = pin_state(h);
+        let pinned = state.counts.contains_key(&h);
+        if pinned {
+            state.buried.insert(h);
+        }
+        !pinned
+    });
     for handle in objects {
         m.release(handle);
     }
@@ -2551,7 +2555,7 @@ fn evict_cold_unexposed_wraps(frame: u64) {
     const MIN_AGE: u64 = 300;
     const MAX_EVICT_WRAPS: usize = 32;
     let cands: Vec<ColdWrapCandidate> = {
-        let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+        let map = WRAPS.read();
         let mut out = Vec::new();
         for (&start, w) in map.iter() {
             if !w.owned || w.lazy.load(Ordering::Acquire) || w.touched.load(Ordering::Acquire) {
@@ -2589,8 +2593,8 @@ fn evict_cold_unexposed_wraps(frame: u64) {
     let mut live_ids: Vec<u32> = Vec::new();
     let mut deferred_unmaps: Vec<(u32, u64, u64)> = Vec::new();
     {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
+        let mut map = WRAPS.write();
         let mut still_ok = Vec::with_capacity(chosen.len());
         let mut recheck_pids = Vec::with_capacity(chosen.len());
         let mut recheck_wids = Vec::with_capacity(chosen.len());
@@ -2743,8 +2747,8 @@ pub(crate) fn unwrap(at: usize, len: usize) {
         return;
     }
     let removed = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
+        let mut map = WRAPS.write();
         let len = if len == 0 { whole(&map, at) } else { len };
         remove_in(&mut map, at, len)
     };
@@ -2764,8 +2768,8 @@ pub(crate) fn unwrap(at: usize, len: usize) {
 pub(crate) fn unwrap_deferred(at: usize, len: usize) -> Option<u64> {
     super::metal()?;
     let removed = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
+        let mut map = WRAPS.write();
         let len = if len == 0 { whole(&map, at) } else { len };
         remove_in(&mut map, at, len)
     };
@@ -2830,8 +2834,8 @@ pub(crate) fn unwrap_deferred_batch(ranges: &[(usize, usize)]) -> Option<u64> {
     super::metal()?;
     let runs = coalesce_ranges(ranges);
     let removed = {
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
-        let mut map = WRAPS.write().unwrap_or_else(|e| e.into_inner());
+        let _building = BUILDING.write();
+        let mut map = WRAPS.write();
         remove_ranges_in(&mut map, &runs)
     };
     finish_deferred(removed)
@@ -3038,11 +3042,10 @@ fn most_of(map: &BTreeMap<usize, Wrap>, lo: usize, hi: usize) -> Option<(u32, u3
 /// list or submission, gone but still pinned, in the grave). Buried or grave
 /// counts that only grow mean objects are never released.
 pub(crate) fn held() -> (usize, usize, usize) {
-    let (pinned, buried) = PIN_STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .map_or((0, 0), |s| (s.counts.len(), s.buried.len()));
+    let (pinned, buried) = PIN_STATE.iter().fold((0, 0), |(pinned, buried), part| {
+        let state = part.lock().unwrap_or_else(|e| e.into_inner());
+        (pinned + state.counts.len(), buried + state.buried.len())
+    });
     (pinned, buried, GRAVE.lock().unwrap_or_else(|e| e.into_inner()).len())
 }
 
@@ -3052,7 +3055,7 @@ pub(crate) fn held() -> (usize, usize, usize) {
 /// time). For the line `WINMAC_METAL_HITCH_MS` adds to the frame summary.
 pub(crate) fn wrapped_by_kind() -> [(usize, usize); 4] {
     let mut kinds = [(0, 0); 4];
-    for w in WRAPS.read().unwrap_or_else(|e| e.into_inner()).values() {
+    for w in WRAPS.read().values() {
         let kind = usize::from(!w.owned);
         kinds[kind] = (kinds[kind].0 + 1, kinds[kind].1 + w.len);
     }
@@ -3065,7 +3068,7 @@ pub(crate) fn wrapped_by_kind() -> [(usize, usize); 4] {
 
 /// mac: the title memory wrapped as buffers of their own, (address, bytes).
 pub(crate) fn own_ranges() -> Vec<(usize, usize)> {
-    WRAPS.read().unwrap_or_else(|e| e.into_inner()).iter().filter(|(_, w)| w.owned).map(|(&at, w)| (at, w.len)).collect()
+    WRAPS.read().iter().filter(|(_, w)| w.owned).map(|(&at, w)| (at, w.len)).collect()
 }
 
 /// mac, diagnostics (`WINMAC_METAL_ZERO_SCAN=1`, off unless set): once, late
@@ -3147,7 +3150,7 @@ pub(crate) fn zero_scan(frame: u64) {
 }
 
 pub(crate) fn counts() -> (u64, usize, u64, u64, u64) {
-    let wraps = WRAPS.read().unwrap_or_else(|e| e.into_inner()).len();
+    let wraps = WRAPS.read().len();
     (
         WRAPPED.load(Ordering::Relaxed),
         wraps,
@@ -3809,5 +3812,47 @@ mod tests {
         assert!(q.take_batch().is_none());
         let recorded = seen.lock().unwrap_or_else(|e| e.into_inner());
         assert!(recorded.is_empty() || *recorded == vec![(13, 130)]);
+    }
+
+    /// An object is held once by all that names it in one scope, however often, and by none once its pins went; one
+    /// buried meanwhile goes to the grave with its last pin.
+    #[test]
+    fn an_object_is_pinned_once_until_its_pins_go() {
+        let (h1, h2) = (0xfeed_0001u64, 0xfeed_0002u64);
+        let pinned = || [h1, h2].map(|h| pin_state(h).counts.get(&h).copied());
+        let both = || {
+            for _ in 0..8 {
+                collect(h1);
+            }
+            collect(h2);
+            collect(h1);
+        };
+        let (((), pins), other) = (collecting(both), collecting(|| collect(h2)).1);
+        assert_eq!(pins.handles.len(), 2);
+        assert_eq!(pinned(), [Some(1), Some(2)]);
+        bury(h2);
+        assert!(pin_state(h2).buried.contains(&h2), "it waits for its pins");
+        drop(pins);
+        assert_eq!(pinned(), [None, Some(1)]);
+        assert!(pin_state(h2).buried.contains(&h2), "for all of them");
+        // (No object: it must not come to be released.)
+        pin_state(h2).buried.remove(&h2);
+        drop(other);
+        assert_eq!(pinned(), [None, None]);
+    }
+
+    /// Handles as far apart as the bridge's objects are (malloc's sizes, and addresses of one region) go to all the parts.
+    #[test]
+    fn pinned_handles_spread_over_the_parts() {
+        for step in [16u64, 0x90, 0x200, 0x1_0000] {
+            let mut parts = [0u32; PIN_STATE.len()];
+            for k in 0..64 * 64 {
+                let part = std::ptr::from_ref(&*pin_state(0x6000_0000_0000 + k * step)) as usize;
+                let part = (part - PIN_STATE.as_ptr() as usize) / size_of_val(&PIN_STATE[0]);
+                parts[part] += 1;
+            }
+            // 64 to each, were they even.
+            assert!(parts.iter().all(|&n| (16..192).contains(&n)), "handles {step:#x} apart: {parts:?}");
+        }
     }
 }

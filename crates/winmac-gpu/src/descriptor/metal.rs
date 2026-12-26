@@ -1198,7 +1198,7 @@ impl MetalHeap {
             let mut cache_insert = None;
             let mut forgot_before = 0;
             {
-                let _building = crate::metal::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+                let _building = crate::metal::memory::BUILDING.read();
                 let _wrap_cache = crate::metal::memory::WrapCacheGuard::enter();
                 let sid = (idx as usize >> 8) & (SLOT_LOCKS - 1);
                 let mut stripe = self.slot_locks[sid].lock().unwrap_or_else(|e| e.into_inner());
@@ -1238,7 +1238,7 @@ impl MetalHeap {
         let BatchScratch { drops, noted, live: stripe_live, keys: batch_keys, pins, inserts: cache_inserts } = &mut batch;
         {
             let t = SyncTimer::start(5);
-            let _building = crate::metal::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+            let _building = crate::metal::memory::BUILDING.read();
             let _wrap_cache = crate::metal::memory::WrapCacheGuard::enter();
             drop(t);
             let mut pos = 0usize;
@@ -1951,7 +1951,7 @@ impl MetalHeap {
         let cache = view_cache_on();
         let frame = if cache { crate::frame::current() } else { 0 };
         let drop_item = {
-            let _building = crate::metal::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+            let _building = crate::metal::memory::BUILDING.read();
             let mut stripe = self.slot_locks[(index as usize >> 8) & (SLOT_LOCKS - 1)].lock().unwrap_or_else(|e| e.into_inner());
             // Re-read under the stripe lock so a slower thread cannot overwrite a newer record.
             // SAFETY: the caller passes a descriptor slot in title memory.
@@ -2411,7 +2411,7 @@ pub(crate) fn remake_mip_batch(
     let mut displaced = Vec::with_capacity(slots.len());
     let mut cache = Vec::new();
     if !grouped.is_empty() {
-        let _building = crate::metal::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+        let _building = crate::metal::memory::BUILDING.read();
         for ((heap_key, stripe_idx), items) in grouped {
             if let Some(Some(heap)) = heaps.get(&heap_key) {
                 remade += heap.remake_stripe_batch(

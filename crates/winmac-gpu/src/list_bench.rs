@@ -23,6 +23,9 @@
 //! (`LIST_BENCH_THREADS`, `LIST_BENCH_DRAWS`, `LIST_BENCH_FRAMES` change the
 //! shape). Run it alone: other tests switch the device to the newer layouts,
 //! which move list slots.
+//!
+//! `title_views` (mac) times the view calls alone: records of views and copies
+//! of them, on several threads at once.
 
 use std::time::{Duration, Instant};
 
@@ -1013,4 +1016,101 @@ fn list_calls() {
         u64::from(threads * frames * draws),
         "every draw ran on the host"
     );
+}
+
+/// mac: what the title's view calls cost: records of constant buffer views and of views of memory it placed, written to a
+/// heap no shader sees, and copies of them by the device's method, there and to the shader visible heap, on
+/// `LIST_BENCH_THREADS` (8) threads at once. Each thread writes and copies at places of its own.
+#[test]
+#[ignore = "a benchmark: run alone, in release"]
+fn title_views() {
+    if !crate::metal::on() || crate::metal::metal().is_none() {
+        println!("SKIPPED title_views: no Metal bridge");
+        return;
+    }
+    const EACH: u32 = 4096;
+    const SHAPES: u32 = 300;
+    let threads = env("LIST_BENCH_THREADS", 8);
+    let frames = env("LIST_BENCH_FRAMES", 60);
+    let device = crate::device::device();
+    let (visible, visible_cpu, _) = heap(0, EACH * 16 * (threads + 1), true);
+    let (_hidden, hidden_cpu, _) = heap(0, EACH * 8 * threads, false);
+    let memory = {
+        let at = address(resource(2, buffer(1 << 24, 0), GENERIC_READ, None));
+        crate::metal::memory::wrap(at as usize, 1 << 24);
+        at
+    };
+    assert!(crate::descriptor::heap(visible).metal().is_some(), "the heap has its twin");
+    let step = VIEW;
+    const KINDS: [&str; 5] = ["constant view", "placed view", "copy of 1, hidden", "copy of 1, visible", "copy of 4, visible"];
+    let start = std::sync::Barrier::new(threads as usize);
+    let mut took: Vec<[Duration; 5]> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|n| {
+                let start = &start;
+                // (A raw address of an object that lives for the whole run.)
+                let device = device as usize;
+                scope.spawn(move || {
+                    let device = device as This;
+                    let mut took = Vec::new();
+                    let hidden = hidden_cpu + u64::from(n * EACH * 8) * step;
+                    // (Each at another place of its part: the slots' locks go by place.)
+                    let shown = visible_cpu + u64::from(n * EACH * 18) * step;
+                    let mut turn = [Duration::ZERO; 5];
+                    for frame in 0..frames {
+                        let mut time = |kind: usize, f: &mut dyn FnMut()| {
+                            start.wait();
+                            let began = Instant::now();
+                            f();
+                            turn[kind] = began.elapsed();
+                        };
+                        let at = |k: u32| memory + u64::from((k * 7 + frame * 13 + n * 1000) % 60_000) * 256;
+                        time(0, &mut || {
+                            for k in 0..EACH {
+                                call!(device, 0x88, fn(*const [u64; 2], u64), &[at(k), CONSTANTS], hidden + u64::from(k) * step);
+                            }
+                        });
+                        time(1, &mut || {
+                            for k in 0..EACH {
+                                let shape = (k * 31 + n * 17) % SHAPES;
+                                let mut words = [0u32; 14];
+                                // (What lies between the fields is whatever was on the title's stack.)
+                                (words[0], words[1], words[4], words[13]) = (1, k, 0x1000 + shape * 64, frame);
+                                let mut desc = [k; 16];
+                                desc[..10].copy_from_slice(&[0, 1, 0x1688, k, 0, 0, 0x40 + shape % 7, 16 << (shape % 3), 0, k]);
+                                (desc[10], desc[11]) = (at(k) as u32, (at(k) >> 32) as u32);
+                                call!(device, 0x230, fn(*const [u32; 14], *const [u32; 16], u64), &words, &desc, hidden + u64::from(EACH + k) * step);
+                            }
+                        });
+                        let from = |k: u32| hidden + u64::from((k * 5 + frame) % (EACH * 2 - 4)) * step;
+                        time(2, &mut || {
+                            for k in 0..EACH {
+                                call!(device, 0xc0, fn(u32, u64, u64, u32), 1, hidden + u64::from(EACH * 2 + k) * step, from(k), 0);
+                            }
+                        });
+                        time(3, &mut || {
+                            for k in 0..EACH {
+                                call!(device, 0xc0, fn(u32, u64, u64, u32), 1, shown + u64::from(k) * step, from(k), 0);
+                            }
+                        });
+                        time(4, &mut || {
+                            for k in 0..EACH {
+                                call!(device, 0xc0, fn(u32, u64, u64, u32), 4, shown + u64::from(EACH + k * 4) * step, from(k), 0);
+                            }
+                        });
+                        if frame >= 5 {
+                            took.push(turn);
+                        }
+                    }
+                    took
+                })
+            })
+            .collect();
+        handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let line = std::array::from_fn::<String, 5, _>(|kind| {
+        took.sort_unstable_by_key(|t| t[kind]);
+        format!("{} {:.0} ns", KINDS[kind], took[took.len() / 2][kind].as_secs_f64() * 1e9 / f64::from(EACH))
+    });
+    println!("title views: {threads} threads: {}", line.join(", "));
 }
