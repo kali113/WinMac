@@ -943,7 +943,7 @@ impl Hub {
             // input the title got; a poll that panics is logged and the next one runs.
             let mut panics = 0u32;
             loop {
-                std::thread::sleep(POLL);
+                winmac_gpu::pause::sleep(POLL);
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.poll())).is_err() {
                     panics += 1;
                     if panics <= 5 {
@@ -2126,7 +2126,7 @@ impl AsyncXInput {
                     generation = current;
                 }
                 if !poll_shared.may_ask() {
-                    std::thread::sleep(poll_interval);
+                    winmac_gpu::pause::sleep(poll_interval);
                     continue;
                 }
                 let now = Instant::now();
@@ -2158,7 +2158,7 @@ impl AsyncXInput {
                 if updated.iter().any(|&u| u) {
                     poll_shared.update_slots(generation, &snap, &updated);
                 }
-                std::thread::sleep(poll_interval);
+                winmac_gpu::pause::sleep(poll_interval);
             }
         })) {
             Ok(_handle) => {

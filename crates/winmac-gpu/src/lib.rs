@@ -154,6 +154,7 @@ pub mod frame;
 mod hair_rows;
 // mac: the lamps with new shadows follow the GPU's time (`WINMAC_LAMP_SHADOWS`); plain std, so its tests run everywhere.
 pub mod lamps;
+pub mod pause;
 mod hold;
 #[cfg(windows)]
 mod host;
