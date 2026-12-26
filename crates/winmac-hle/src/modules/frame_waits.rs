@@ -143,7 +143,12 @@ extern "system" fn Sleep(ms: u32) {
 
 extern "system" fn sleep_from(ms: u32, caller: usize) {
     // The title's call, passed on (through `WINMAC_SLEEP_DIRECT` where that is on).
-    counted(0, caller, ms, || super::sleep_direct::sleep(ms));
+    // A yield `WINMAC_TASK_YIELDS` leaves out is counted with next to no time.
+    counted(0, caller, ms, || {
+        if ms != 0 || !super::task_yields::leave_out(caller) {
+            super::sleep_direct::sleep(ms);
+        }
+    });
 }
 
 #[cfg(target_arch = "x86_64")]
