@@ -399,6 +399,111 @@ fn without_the_lds_part_the_lds_stays_as_it_was() {
     assert_eq!(with_lds(&words, true, true, no_lds).expect("raced").dxil, raced);
 }
 
+/// A UAV store followed by a load of it with no barrier between: triggers
+/// `halves_order_sites` on wave64 programs.
+fn store_then_load() -> Vec<u32> {
+    let mut w = start();
+    w.extend([0xE030_1000, 0x800A_0410]); // buffer_load_dword v4, v16, s[40:43], 0 offen
+    w.push(0xBF8C_3F70); // s_waitcnt vmcnt(0)
+    w.extend(store(4, 4));
+    w.push(S_ENDPGM);
+    w
+}
+
+fn emitted_wave64(words: &[u32], threads: u32, options: super::Options) -> Result<super::HostShader, crate::ShaderError> {
+    let n = native(words, threads, 0);
+    let bytes = crate::dxbc::build(&[]);
+    let c = crate::dxbc::Container::parse(&bytes).expect("an empty container");
+    let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &n.layout, n.stage, Some(&st)).expect("track");
+    let io = io::raise(&p, &n).expect("io::raise");
+    super::emit_with(&c, &n, &p, &st, &io, &res, options)
+}
+
+fn cache_opts() -> super::Options {
+    super::Options {
+        host_wave32: true,
+        halves_local: true,
+        halves_shared_lds: true,
+        halves_exchange: true,
+        halves_walk: true,
+        halves_whole_wave: true,
+        ..super::Options::default()
+    }
+}
+
+#[test]
+fn a_lowering_used_again_restores_halves_order_and_half_reads() {
+    let n = native(&store_then_load(), 64, 0);
+    let bytes = crate::dxbc::build(&[]);
+    let c = crate::dxbc::Container::parse(&bytes).expect("an empty container");
+    let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &n.layout, n.stage, Some(&st)).expect("track");
+    let io = io::raise(&p, &n).expect("io::raise");
+    let input = super::EmitInput { c: &c, native: &n, p: &p, st: &st, io: &io, res: &res };
+    let mut tried = super::Tried::default();
+    super::FORMS.set(0);
+    let first = tried.lower(&input, cache_opts()).expect("translates");
+    let found = super::halves_order_sites();
+    let first_reads = super::HALF_READS.with(|r| r.borrow().clone());
+    assert_eq!(found, Some([1, 0]));
+    super::HALF_READS.with(|r| r.borrow_mut().push("sentinel"));
+    let again = tried.lower(&input, cache_opts()).expect("translates");
+    assert_eq!(super::halves_order_sites(), found);
+    assert_eq!(super::HALF_READS.with(|r| r.borrow().clone()), first_reads);
+    assert_eq!(again.dxil, first.dxil, "cached DXIL must match");
+    assert_eq!(super::FORMS.get(), 1, "must not lower twice for same options");
+}
+
+#[test]
+fn a_program_is_lowered_once_per_option_set_with_identical_reports() {
+    let mut plain = start();
+    plain.extend(store(0, 0));
+    plain.push(S_ENDPGM);
+    let programs = [
+        ("plain", plain),
+        ("store_then_load", store_then_load()),
+        ("in_an_if", in_an_if()),
+        ("in_a_loop", in_a_loop()),
+        ("read_after", whole_wave_value_read_after()),
+    ];
+    let base = cache_opts();
+    let settings = [
+        ("base", base),
+        ("no_local", super::Options { halves_local: false, ..base }),
+        ("no_shared_lds", super::Options { halves_shared_lds: false, ..base }),
+        ("no_whole_wave", super::Options { halves_whole_wave: false, ..base }),
+        ("no_walk", super::Options { halves_walk: false, ..base }),
+        ("wave64", super::Options { host_wave32: false, ..base }),
+        ("default", super::Options::default()),
+    ];
+    for (what, words) in &programs {
+        for threads in [32, 64, 128] {
+            for (setting, options) in settings {
+                let run = |forget| {
+                    let _ = super::halves_order_sites();
+                    super::FORGET.set(forget);
+                    super::FORMS.set(0);
+                    let made = emitted_wave64(words, threads, options).map(|s| s.dxil);
+                    super::FORGET.set(false);
+                    let order = super::halves_order_sites();
+                    let report = super::HALVES_REPORT.with(|r| r.borrow().clone());
+                    (made, order, report, super::FORMS.get())
+                };
+                let (want, want_order, want_report, before) = run(true);
+                let (got, got_order, got_report, after) = run(false);
+                let case = format!("{what}, {threads}t, {setting}");
+                assert_eq!(got, want, "{case}: DXIL mismatch");
+                assert_eq!(got_order, want_order, "{case}: halves_order mismatch");
+                assert_eq!(got_report, want_report, "{case}: halves_report mismatch");
+                assert!(after <= before, "{case}: {before} -> {after}");
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(super) mod gpu {
     use super::super::host::{Dispatch, Host, Root, Stride, View};

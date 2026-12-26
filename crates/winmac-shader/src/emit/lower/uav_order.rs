@@ -89,6 +89,11 @@ pub(super) fn note(order: Option<&Order>) {
     }));
 }
 
+/// Puts back what [`take_halves_order`] gave, for a translation used again.
+pub(crate) fn set_halves_order(found: Option<[u32; 2]>) {
+    FOUND.set(found);
+}
+
 /// Whether `x` is a program this is about: a wave64 compute program of
 /// more than 32 threads on a host of 32-lane waves.
 pub(super) fn applies(x: &Parts) -> bool {
