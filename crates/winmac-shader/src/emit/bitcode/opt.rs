@@ -37,6 +37,8 @@
 //! - [`RANGE`]: a check that a place lies in the program's group-shared
 //!   memory goes where the thread's id, masks and loop limits already say it
 //!   does ([`range`]).
+//! - [`SETTLED`]: a way to a join brings the value its own branch chose,
+//!   not the choice between two ([`settle`]).
 //!
 //! Which passes run is `emit::Options::shader_clean`
 //! (`WINMAC_SHADER_CLEAN=1`, `WINMAC_SHADER_CLEAN_PASSES`), part of the
@@ -68,6 +70,7 @@ mod range;
 #[cfg(test)]
 mod range_tests;
 mod same;
+mod settle;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -95,12 +98,14 @@ pub const MEET: u32 = 128;
 /// Checks of group-shared memory's bounds that always hold, in programs that have such memory ([`range`]). (256 and
 /// 512: kept free, open work uses them.)
 pub const RANGE: u32 = 1024;
+/// The chosen value, not the choice, on the way to a join ([`settle`]).
+pub const SETTLED: u32 = 2048;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | RANGE;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | RANGE | SETTLED;
 /// The passes a program gets when none are named: every pass but [`TABLES`], which measured no gain (Apple
-/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`), and [`RANGE`], which is not
-/// measured yet (`WINMAC_SHADER_CLEAN_PASSES=1247`: with the rest).
-pub const ALL: u32 = MODULE & !(TABLES | RANGE);
+/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`), and [`RANGE`] and [`SETTLED`],
+/// which nobody has measured or compared yet (`WINMAC_SHADER_CLEAN_PASSES=3295`: with the rest).
+pub const ALL: u32 = MODULE & !(TABLES | RANGE | SETTLED);
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -277,6 +282,10 @@ impl Module {
         }
         if passes & NEED != 0 && passes & DEAD != 0 {
             self.drop_dead();
+        }
+        // Last: the passes above make choices alike, and none of them brings one back.
+        if passes & SETTLED != 0 {
+            self.settle_joins(passes);
         }
     }
 

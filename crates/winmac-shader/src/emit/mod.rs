@@ -326,6 +326,8 @@ mod clean_tests;
 #[cfg(test)]
 mod first_active_tests;
 #[cfg(test)]
+mod loop_exit_tests;
+#[cfg(test)]
 mod mac_tests;
 #[cfg(test)]
 mod mark_tests;
@@ -1254,7 +1256,9 @@ pub mod clean {
     /// Checks of group-shared memory's bounds go where the thread's id, masks and loop limits already say that they
     /// hold. Not in [`ALL`]: only by name.
     pub const RANGE: u32 = super::bitcode::opt::RANGE;
-    /// Every pass that runs without being named.
+    /// A way to a join brings the value its own branch chose. Not in [`ALL`].
+    pub const SETTLED: u32 = super::bitcode::opt::SETTLED;
+    /// Every pass that runs unless some are named.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 
