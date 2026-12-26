@@ -123,16 +123,16 @@ func click(_ p: CGPoint) {
     CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap); rest(0.3)
 }
 func mid(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
+// Each key event names its modifiers itself: one made without them takes over the Command of the key before it.
+let keys = CGEventSource(stateID: .privateState)
 func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
-    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down); e?.flags = flags; e?.post(tap: .cghidEventTap); rest(0.04) }
+    for down in [true, false] { let e = CGEvent(keyboardEventSource: keys, virtualKey: code, keyDown: down); e?.flags = flags; e?.post(tap: .cghidEventTap); rest(0.04) }
+    if !flags.isEmpty { let e = CGEvent(keyboardEventSource: keys, virtualKey: 55, keyDown: false); e?.flags = []; e?.post(tap: .cghidEventTap); rest(0.1) }
 }
-func type(_ s: String) {
-    for u in s.utf16 { for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down); var c = u
-        e?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c); e?.post(tap: .cghidEventTap); rest(0.02)
-    } }
-    rest(0.4)
-}
+let codes: [Character: CGKeyCode] = ["0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, " ": 49,
+    "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4, "i": 34, "j": 38, "k": 40, "l": 37, "m": 46, "n": 45, "o": 31, "p": 35,
+    "q": 12, "r": 15, "s": 1, "t": 17, "u": 32, "v": 9, "w": 13, "x": 7, "y": 16, "z": 6]
+func type(_ s: String) { for c in s.lowercased() { if let k = codes[c] { key(k) } }; rest(0.4) }
 /// The app's saved settings as text, to see what arrived.
 func saved() -> String {
     let plist = try? PropertyListSerialization.propertyList(from: run("/usr/bin/defaults", ["export", bundle, "-"]), format: nil) as? [String: Any]
@@ -149,16 +149,31 @@ func sidebar(_ title: String) -> Bool {
     guard let r = known("AXStaticText", title, where: place) ?? find(title, where: place) ?? known(nil, title, where: place) else { say("no \(title) in the sidebar"); return false }
     click(mid(r)); rest(1.2); return true
 }
-/// The search is a field, or a magnifier button that opens into one. Command-F reaches it if neither is found.
-func search(_ text: String) {
-    let top: (CGRect) -> Bool = { $0.minY < frame.minY + 60 && $0.minX > frame.minX + 300 }
-    if known("AXSearchField", "", where: top) == nil, known("AXTextField", "", where: top) == nil {
-        if let b = known("AXButton", "Search", where: top) { say("search button x \(Int(b.minX - frame.minX))..\(Int(b.maxX - frame.minX))"); click(mid(b)); rest(0.8) }
-        else { say("no search button"); key(3, .maskCommand); rest(0.8) }
+/// The text field in the toolbar, and what stands in it.
+func toolbarField() -> (AXUIElement, String, CGRect)? {
+    var hit: (AXUIElement, String, CGRect)?
+    guard let w = axWindow() else { return nil }
+    tree(w) { e, r, _, b in
+        if hit == nil, r == "AXSearchField" || r == "AXTextField", !b.isNull, b.width > 1, b.minY < frame.minY + 60, b.minX > frame.minX + 300 { hit = (e, attr(e, kAXValueAttribute) as? String ?? "", b) }
     }
-    if let f = known("AXSearchField", "", where: top) ?? known("AXTextField", "", where: top) { say("search field x \(Int(f.minX - frame.minX))..\(Int(f.maxX - frame.minX))"); click(CGPoint(x: f.minX + min(60, f.width / 2), y: f.midY)) }
-    else { say("no search field through accessibility") }
-    key(0, .maskCommand); type(text); rest(1.0)
+    return hit
+}
+func search(_ text: String) {
+    if toolbarField() == nil {
+        if let b = known("AXButton", "Search", where: { $0.minY < frame.minY + 60 && $0.minX > frame.minX + 300 }) { click(mid(b)) } else { key(3, .maskCommand) }
+        rest(0.8)
+    }
+    guard let f = toolbarField() else { say("no search field"); return }
+    click(CGPoint(x: f.2.minX + 60, y: f.2.midY)); key(0, .maskCommand); type(text); rest(0.8)
+    say("search holds: \(toolbarField()?.1 ?? "nothing")")
+    if toolbarField()?.1.lowercased() != text.lowercased() {
+        _ = run("/usr/bin/osascript", ["-e", "tell application \"System Events\" to keystroke \"\(text)\""]); rest(0.8)
+        say("after a keystroke by System Events: \(toolbarField()?.1 ?? "nothing")")
+    }
+    if toolbarField()?.1.lowercased() != text.lowercased(), let e = toolbarField()?.0 {
+        say("set through accessibility: \(AXUIElementSetAttributeValue(e, kAXValueAttribute as CFString, text as CFString) == .success)"); key(36); rest(1)
+        say("search holds: \(toolbarField()?.1 ?? "nothing")")
+    }
 }
 /// The panel on the right starts at about three quarters of the window.
 let panel: (CGRect) -> Bool = { $0.minX > frame.minX + frame.width * 0.68 }
@@ -199,7 +214,7 @@ if sidebar("All switches") {
     // From below up, so that a button further up that leads to another page ends the sweep and nothing more.
     let from = ((drawn ?? told)?.midY ?? frame.minY + 240) + 110
     var was = isOn(), heights: [Int] = []
-    for y in stride(from: from, to: frame.minY + 56, by: -5) {
+    for y in stride(from: from, to: max(frame.minY + 56, from - 230), by: -5) {
         click(CGPoint(x: x, y: y)); let now = isOn()
         if now != was { heights.append(inWindow(y)); was = now }
         if known("AXCheckBox", "own value", where: panel) == nil, known("AXCheckBox", "", where: panel) == nil { say("the click at y \(inWindow(y)) left the page"); break }
@@ -210,4 +225,4 @@ if sidebar("All switches") {
 if let b = known("AXButton", "Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("7-reset-all"); key(53) } else { say("no Reset all") }
 try? FileManager.default.removeItem(atPath: "\(out)/ocr.png")
 say("done")
-// Third version: opens the search first, reads the panel enlarged.
+// Fourth version: keys carry no Command over from the key before.

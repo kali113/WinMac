@@ -21,7 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { ref: main, name: main }
           - { ref: fix/launcher-controls, name: fix }
           - { ref: feat/launcher-polish, name: polish }
     name: build ${{ matrix.name }}
@@ -57,7 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: [main, fix, polish]
+        name: [fix, polish]
     name: open ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v5
@@ -67,6 +66,47 @@ jobs:
         with:
           name: app-${{ matrix.name }}
           path: zip
+      - name: Machine
+        run: |
+          sw_vers; xcodebuild -version
+          system_profiler SPDisplaysDataType | head -40
+          defaults write -g AppleInterfaceStyle Dark
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
+      - name: Open the app and try it
+        run: |
+          mkdir -p shots
+          ditto -x -k zip/*.zip app
+          app=app/WinMac/WinMac.app
+          xcrun vtool -show-build "$app/Contents/MacOS/WinMac"
+          swiftc -O launcher/drive.swift -o drive
+          open "$app"
+          sleep 6
+          ./drive ${{ matrix.name }} shots 2>&1 | tee shots/result.txt
+      # The pictures go into the log as text, so that this check needs no right to write anywhere.
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        run: |
+          for f in shots/*.png; do echo "PICTURE $(basename "$f")"; base64 -b 4000 -i "$f"; echo "END"; done
+
+  show_main:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [main]
+    name: open ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      # The app as everybody has it. Its launcher is main's, but for one entry in the list of switches.
+      - name: The released 0.1.18
+        run: |
+          mkdir zip && cd zip
+          f=WinMac-v0.1.18-macOS-arm64.zip
+          for n in "$f" "$f.sha256"; do curl -fsSLO "https://github.com/sahib453/WinMac/releases/download/v0.1.18/$n"; done
+          shasum -a 256 -c "$f.sha256"
       - name: Machine
         run: |
           sw_vers; xcodebuild -version
