@@ -3,6 +3,7 @@ name: Texture test
 on:
   push:
     branches: [ci/mac-direct-textures]
+    paths: ['probe/**']
 permissions:
   contents: read
 concurrency:
