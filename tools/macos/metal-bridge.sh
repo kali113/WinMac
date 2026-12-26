@@ -8762,6 +8762,8 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
     return u;
 }
 
+#include "plain-textures.h"
+
 struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
@@ -8796,6 +8798,7 @@ static NTSTATUS placed(void *p)
         d.mipmapLevelCount = a->levels ? a->levels : 1;
         d.sampleCount = a->samples ? a->samples : 1;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = MTLStorageModePrivate;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
@@ -8834,6 +8837,7 @@ static NTSTATUS make_texture(void *p)
         d.sampleCount = a->samples ? a->samples : 1;
         const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = (MTLStorageMode)a->storage;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
