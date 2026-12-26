@@ -32,6 +32,8 @@ pub mod media;
 pub mod net;
 #[cfg(windows)]
 pub mod frame_waits;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod math_direct;
 pub mod sleep_direct;
 pub mod read_stats;
 pub mod rpcrt4;
@@ -103,6 +105,11 @@ pub(crate) fn all() -> Vec<HleModule> {
     } else if sleep_direct::on() {
         // macOS port: the title's Sleep without Wine's yield (the counting module passes its own on).
         all.push(sleep_direct::module());
+    }
+    // macOS port: some of the title's maths without Wine.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if math_direct::on() {
+        all.push(math_direct::module());
     }
     all
 }
