@@ -4,6 +4,7 @@
  {"title": "720p, Quality, no rays", "switches": {"RAYS": "0", "WINMAC_OUTPUT": "1280x720", "WINMAC_UPSCALER_MODE": "quality"}},
  {"title": "1728 × 1080, 50%, no rays", "switches": {"WINMAC_OUTPUT": "1728x1080", "WINMAC_UPSCALER_MODE": "50%"}},
  {"title": "2304 × 1440, Quality, hardware rays, Series X", "switches": {"WINMAC_OUTPUT": "2304x1440", "WINMAC_CONSOLE": "series-x", "RAYS": "1", "WINMAC_UPSCALER_MODE": "quality"}},
+ {"title": "2304 × 1440, Quality, hardware rays, PS5 Pro look", "switches": {"WINMAC_OUTPUT": "2304x1440", "WINMAC_CONSOLE": "series-x", "WINMAC_PRO_LOOK": "1", "RAYS": "1", "WINMAC_UPSCALER_MODE": "quality"}},
  {"title": "4K, Balanced, compute rays", "switches": {"WINMAC_OUTPUT": "3840x2160", "WINMAC_UPSCALER_MODE": "58%", "RAYS": "compute"}},
  {"title": "1440p, Balanced, hybrid rays", "switches": {"WINMAC_OUTPUT": "2560x1440", "RAYS": "hybrid", "WINMAC_CONSOLE": "series-s"}},
  {"title": "1080p, Balanced, no rays", "switches": {"WINMAC_OUTPUT": "", "WINMAC_UPSCALER_MODE": "", "RAYS": ""}}

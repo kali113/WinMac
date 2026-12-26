@@ -70,6 +70,20 @@ struct CommunityTests {
         let full = ConfigMapping.apply(["WINMAC_FSR4": "1", "WINMAC_FSR4_MODE": "full"], to: Settings())
         precondition(full.values[upscaler.id] == "fsr4-full")
 
+        // The PS5 Pro look is shared as Series X and its switch, and comes back as one choice, or as Series X on a Mac too small for it.
+        let look = Settings.proLook
+        Settings.proLook = true
+        var pro = Settings()
+        pro.values["WINMAC_CONSOLE"] = "ps5-pro"
+        let sent = ConfigMapping.switches(from: pro)
+        precondition(sent["WINMAC_CONSOLE"] == "series-x" && sent["WINMAC_PRO_LOOK"] == "1")
+        for big in [true, false] {
+            Settings.proLook = big
+            let back = ConfigMapping.apply(sent, to: Settings())
+            precondition(back.values["WINMAC_CONSOLE"] == (big ? "ps5-pro" : "series-x") && back.extra["WINMAC_PRO_LOOK"] == nil)
+        }
+        Settings.proLook = look
+
         // Sharing the current options leaves out the game folder, the controls and what the launcher adds itself.
         var current = applied
         current.profile = "x"

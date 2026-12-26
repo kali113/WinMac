@@ -34,7 +34,9 @@ struct Option: Identifiable {
 }
 
 let quick = [
-    Option("CONSOLE", "Console profile", "series-x:Series X", "Series X needs more memory and GPU power."),
+    // "ps5-pro" is the launcher's own value: the game gets Series X with WINMAC_PRO_LOOK (`environment`). It is the only
+    // thing saved, so another choice here puts everything back as it was.
+    Option("CONSOLE", "Console profile", "series-x:Series X|ps5-pro:PS5 Pro look (Series X, more detail)", "Series X needs more memory and GPU power."),
     Option("OUTPUT", "Output size", "1280x720:1280 × 720|1664x936:1664 × 936|1728x1080:1728 × 1080 (16:10)|1920x1080:1920 × 1080|2304x1440:2304 × 1440 (16:10)|2560x1440:2560 × 1440|3840x2160:3840 × 2160", "Series S normally outputs 1920 × 1080. The 16:10 sizes fill a MacBook screen with no black bars; At 2304 × 1440 on Series S, set Render quality to 44% to keep most of the frame rate. 2560 × 1440 and 3840 × 2160 need the Series X profile."),
     Option("RAYS", "Lighting", "0:No rays (fill)|1:Hardware rays|compute:Compute rays|hybrid:Hybrid (experimental)")
 ]
@@ -388,7 +390,7 @@ struct Settings: Codable {
     }
 
     func supportsOutput(_ size: String) -> Bool {
-        values["WINMAC_CONSOLE"] == "series-x" || !["2560x1440", "3840x2160"].contains(size)
+        ["series-x", "ps5-pro"].contains(values["WINMAC_CONSOLE"] ?? "") || !["2560x1440", "3840x2160"].contains(size)
     }
 
     var hardwareRays: Bool { values["RAYS"] == "1" }
@@ -471,6 +473,21 @@ struct Settings: Codable {
         MTLGPUFamily(rawValue: 1010).map(device.supportsFamily) ?? false
     } ?? false
 
+    /// Whether the PS5 Pro look is offered: Macs with 24 GB of memory or more. A variable so that the launcher test covers
+    /// both cases on any Mac.
+    static var proLook = ProcessInfo.processInfo.physicalMemory >> 30 >= 24
+
+    /// The Console profile choices listed.
+    var consoleChoices: [(String, String)] {
+        quick[0].choices.filter { $0.0 != "ps5-pro" || Self.proLook }
+    }
+
+    /// Under the Console profile's picker.
+    var consoleHint: String {
+        guard Self.proLook else { return quick[0].hint }
+        return quick[0].hint + " PS5 Pro look is Series X with the game's own picture settings turned up: more distant objects, sharper shadows and, with ray tracing on, full detail reflections. It makes the game prettier, not faster, and needs the most memory. Any other choice puts it all back."
+    }
+
     /// The Upscaler choices listed: the default is FSR 4 Lite already.
     var upscalerChoices: [(String, String)] {
         upscaler.choices.filter { $0.0 != "fsr4-lite" }
@@ -547,6 +564,11 @@ struct Settings: Codable {
             result[upscaler.id] = "temporal"
             result["WINMAC_FSR4"] = "412"
             result["WINMAC_FSR4_MODE"] = mode
+        }
+        // A look saved on a bigger Mac runs as plain Series X where it isn't offered.
+        if result["WINMAC_CONSOLE"] == "ps5-pro" {
+            result["WINMAC_CONSOLE"] = "series-x"
+            if Self.proLook && result["WINMAC_PRO_LOOK"] == nil { result["WINMAC_PRO_LOOK"] = "1" }
         }
         if xboxLayout {
             result["WINMAC_PROMPTS"] = "xbox"
