@@ -22,6 +22,7 @@ Adapted code
 - crates/winmac-hle/src/modules/math_direct.rs
 - crates/winmac-hle/src/modules/clock_direct.rs
 - crates/winmac-gpu/src/copy_direct.rs
+- crates/winmac-gpu/src/heap_keep.rs
   adapted from HybridMac (GPL-3.0-or-later), Copyright (C) 2026 bobaknabe, and
   written anew for WinMac in December 2026. Under that project's additional term
   (GPL version 3, section 7 b):
