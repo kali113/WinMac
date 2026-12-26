@@ -1,0 +1,23 @@
+# Which Metal 4 pipelines end the process on macOS 26. On a branch of its own, never part of a pull request.
+name: Start crash
+
+on:
+  push:
+    branches: [ci/start-crash]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: start-crash
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: probe/run.sh
