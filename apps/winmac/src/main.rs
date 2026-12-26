@@ -32,6 +32,7 @@ mod pager;
 mod subrender;
 // Where each patch of the title's code takes its table from: the profile, else built in.
 mod tables;
+mod tune;
 #[cfg(any(windows, target_os = "macos"))]
 mod translate;
 mod handle_table;
@@ -158,6 +159,9 @@ enum Command {
     /// Run a captured frame's GPU work again without the title, with what
     /// it costs and experiments on it (docs/replay.md).
     Replay(replay::Replay),
+    /// Mac: from the logs of tuning runs to the fastest form of each compute
+    /// program on this GPU (docs/shader-tuning.md).
+    TuneShaders(tune::Tune),
     /// Show the resolved configuration and check it.
     Config,
     /// Check the host D3D12 device for mesh shaders and shader model 6.6.
@@ -293,6 +297,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Replay(options) => replay::run(options),
+        Command::TuneShaders(options) => tune::run(options),
         Command::Config => show_config(),
         Command::GpuCheck => gpu_check(),
     }

@@ -453,6 +453,10 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     let mut key = blake3::Hasher::new();
     key.update(winmac_gpu::shader_warmup_key());
+    if let Some(forms) = winmac_gpu::shader_forms_key() {
+        key.update(b"shader forms");
+        key.update(&forms);
+    }
     let pack_key = winmac_gpu::pipeline::canonical_path_for_hash(&pack.to_string_lossy());
     key.update(pack_key.as_bytes());
     key.update(&meta.len().to_le_bytes());

@@ -828,6 +828,7 @@ mod tests {
                 translated: OnceLock::new(),
                 spilled: OnceLock::new(),
                 options: None,
+                arms: OnceLock::new(),
             })
         };
         let mut state = GraphicsState::default();
@@ -856,6 +857,7 @@ mod tests {
                 translated: OnceLock::new(),
                 spilled: OnceLock::new(),
                 options: None,
+                arms: OnceLock::new(),
             })
         };
         let shaders = [shader("vertex", "0123456789abcdef"), shader("pixel", "c0a7fe77b1862e10")];
@@ -903,6 +905,7 @@ mod tests {
             translated: OnceLock::new(),
             spilled: OnceLock::new(),
             options: None,
+            arms: OnceLock::new(),
         });
         let cold = Arc::new(Pending::new(vec![shader.clone()], None, &hashes));
         let warm = Arc::new(Pending::new(vec![shader.clone()], None, &hashes));

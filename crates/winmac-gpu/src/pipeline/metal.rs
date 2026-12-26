@@ -107,6 +107,8 @@ pub(crate) struct MetalPipeline {
     pub(crate) heap_ray_queries: bool,
     /// `heap_ray_queries` with no table-bound structure slots (`t248..t251`).
     pub(crate) heap_only_rtas: bool,
+    /// The same program in other forms, a tuning run's (`WINMAC_SHADER_TRIAL`): [`MetalPipeline::compute_handle`].
+    arms: Vec<Handle>,
 }
 
 /// A wire pipeline's first program (a container with its root signature), made again with the bridge's
@@ -276,6 +278,7 @@ impl Drop for MetalPipeline {
         made.extend(self.overlay.get().copied().flatten());
         made.extend(self.grid_plain);
         made.extend(self.rect_direct.as_mut().map(RectDirect::handles).into_iter().flatten());
+        made.append(&mut self.arms);
         for h in [self.handle, self.depth].into_iter().chain(made) {
             if h != 0 {
                 #[cfg(windows)]
@@ -481,6 +484,20 @@ fn wire_overlay_on() -> bool {
 }
 
 impl MetalPipeline {
+    /// The pipeline a dispatch recorded now runs with: the program's own, or in a tuning run (`WINMAC_SHADER_TRIAL`)
+    /// that of the form whose turn the frame is.
+    #[cfg(windows)]
+    pub(crate) fn compute_handle(&self) -> Handle {
+        if self.arms.is_empty() {
+            return self.handle;
+        }
+        let seed = self.stages.first().map_or(0, |(s, _)| crate::shader_trial::seed(&s.hash));
+        match crate::shader_trial::turn(crate::queue::presented(), seed, self.arms.len() + 1) {
+            0 => self.handle,
+            n => self.arms[n - 1],
+        }
+    }
+
     /// `WINMAC_WIRE_OVERLAY`: this wire pipeline's first program with the bridge's coverage fragment program,
     /// drawing into the coverage and wire depth targets; made at its first use.
     #[cfg(windows)]
@@ -755,6 +772,10 @@ impl MetalPipeline {
                         ..winmac_shader::emit::queries::SLOT_STRUCTURE + winmac_shader::emit::queries::STRUCTURES;
                     let heap_only_rtas =
                         heap_ray_queries && !host[0].0.root_srvs.iter().any(|s| structure_slots.contains(s));
+                    let Some(arms) = super::forms::pipelines(m, &stages[0].0, &p, prebuild, |host| container(host, Visibility::All)) else {
+                        m.release(p.handle);
+                        return None;
+                    };
                     Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,
@@ -779,6 +800,7 @@ impl MetalPipeline {
                     drops: Default::default(),
                     heap_ray_queries,
                     heap_only_rtas,
+                    arms,
                 }))
                 }
                 Err(_) if crate::metal::not_cached() => None,
@@ -979,6 +1001,7 @@ impl MetalPipeline {
             drops: Default::default(),
             heap_ray_queries: false,
             heap_only_rtas: false,
+            arms: Vec::new(),
         });
         // `WINMAC_RAIN_LAYER`: the drops' pipeline into the layer with the title's own, not at the first rain.
         #[cfg(windows)]

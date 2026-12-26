@@ -80,6 +80,9 @@ pub(crate) struct Shader {
     /// builder's own forms under `WINMAC_BVH_BUILDER=1` ([`builder`]).
     #[cfg(any(windows, target_os = "macos"))]
     options: Option<winmac_shader::emit::Options>,
+    /// Its other forms, in a tuning run (`WINMAC_SHADER_TRIAL`, [`forms`]).
+    #[cfg(any(windows, target_os = "macos"))]
+    arms: OnceLock<Box<forms::Arms>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -242,6 +245,8 @@ impl Shader {
             translated: OnceLock::new(),
             #[cfg(any(windows, target_os = "macos"))]
             options: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            arms: OnceLock::new(),
         }
     }
 
@@ -292,7 +297,7 @@ impl Shader {
                     let _ = winmac_shader::emit::code_table_loads();
                     let _ = winmac_shader::emit::halves_order_sites();
                     let options = self.options.or_else(|| lighting_options(self.stage, &self.hash));
-                    let done = translate(self.stage, &container, options);
+                    let done = forms::translate(self, &container, options);
                     note_code_table_loads(&self.hash, &done);
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
@@ -734,6 +739,7 @@ impl Shader {
             spilled: OnceLock::new(),
             translated: cell,
             options: self.options,
+            arms: OnceLock::new(),
         })
     }
 }
@@ -1531,6 +1537,8 @@ pub(crate) mod rect_direct;
 pub(crate) mod library;
 #[cfg(windows)]
 mod make;
+#[cfg(any(windows, target_os = "macos"))]
+mod forms;
 
 /// What identifies a title pipeline across runs: its shader containers
 /// and graphics state.
