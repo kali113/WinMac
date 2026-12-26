@@ -23,7 +23,7 @@ use crate::native::{HwStage, NativeProgram, ResourceType, RootType, StageIo, Usa
 use crate::resource::{Address, CODE, MEMORY, Resources, Role, Site, Source, USER_DATA};
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
-mod barriers;
+pub(crate) mod barriers;
 mod atomics;
 mod buffer;
 mod bvh;
@@ -40,6 +40,7 @@ mod native16;
 mod known;
 pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
+pub(crate) mod lds_waits;
 mod mac;
 mod mesh;
 mod quad_swap;
@@ -974,7 +975,7 @@ impl<'a> Lower<'a> {
                 // wrote gets no barrier (none could be placed there); the
                 // program then runs as before.
                 if let Some(b) = split_wave_barriers_with(p, x.st, lockstep) {
-                    split_barriers = b;
+                    split_barriers = lds_waits::fewer(x, lockstep, b);
                     synced = true;
                 }
             }
