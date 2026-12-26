@@ -493,6 +493,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_TGSM_SPILL`; off, nothing.
+    let key = if options.tgsm_spill != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"tgsm spill v1");
+        h.update(&[options.tgsm_spill]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -896,6 +906,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
         remat_ro: crate::mac_switches::remat_ro(),
         remat_cheap: crate::mac_switches::remat_cheap(),
+        tgsm_spill: crate::mac_switches::tgsm_spill(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1695,6 +1706,16 @@ mod tests {
         let off = winmac_shader::emit::Options::default();
         let on = winmac_shader::emit::Options { remat_cheap: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_each_tgsm_spill_level() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { tgsm_spill: 1, ..off };
+        let two = winmac_shader::emit::Options { tgsm_spill: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
     }
 
     #[test]

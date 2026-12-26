@@ -113,6 +113,27 @@ impl Drop for RematCheapScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::tgsm_spill` for the programs this thread makes (mac).
+    static TGSM_SPILL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::tgsm_spill` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct TgsmSpillScope(u8);
+
+impl TgsmSpillScope {
+    pub(crate) fn new(level: u8) -> Self {
+        TgsmSpillScope(TGSM_SPILL.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for TgsmSpillScope {
+    fn drop(&mut self) {
+        TGSM_SPILL.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -379,6 +400,8 @@ pub(crate) struct Shader {
     pub remat_ro: bool,
     /// `emit::Options::remat_cheap`, from the thread's [`RematCheapScope`] (mac).
     pub remat_cheap: bool,
+    /// `emit::Options::tgsm_spill`, from the thread's [`TgsmSpillScope`] (mac).
+    pub tgsm_spill: u8,
 }
 
 impl Shader {
@@ -450,6 +473,7 @@ impl Shader {
             lazy_mat_sink: LAZY_MAT_SINK.with(|c| c.get()),
             remat_ro: REMAT_RO.with(|c| c.get()),
             remat_cheap: REMAT_CHEAP.with(|c| c.get()),
+            tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
         }
     }
 
@@ -893,6 +917,15 @@ impl Shader {
         // Mac (`Options::remat_cheap`): after the clean-up, which would undo it.
         if self.remat_cheap {
             self.m.remat_cheap();
+        }
+        // Mac (`Options::tgsm_spill`): after the clean-up, which would read the
+        // places back into registers.
+        if self.tgsm_spill != 0
+            && self.mesh.is_none()
+            && self.gs.is_none()
+            && let Some(t) = self.threads
+        {
+            self.m.tgsm_spill(self.tgsm_spill, t.iter().product());
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

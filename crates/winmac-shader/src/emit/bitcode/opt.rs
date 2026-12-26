@@ -63,6 +63,7 @@ mod need;
 mod remat_ro;
 mod remat_cheap;
 mod same;
+mod tgsm_spill;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -2337,6 +2338,23 @@ mod tests {
             m.write();
         }
         assert!(moved > 0, "no program had a value to move");
+    }
+
+    #[test]
+    fn spilled_values_leave_what_random_programs_store() {
+        let mut spilled = 0;
+        for seed in 1..=400u64 {
+            for (level, threads) in [(1, 32), (2, 32), (2, 64)] {
+                let mut m = random_program(seed);
+                let before: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+                spilled += usize::from(m.tgsm_spill_from(level, threads, true));
+                check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}, level {level}: {e}"));
+                let after: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+                assert!(before == after, "seed {seed}, level {level}");
+                m.write();
+            }
+        }
+        assert!(spilled > 0, "no program had a value to spill");
     }
 
     #[test]

@@ -388,6 +388,27 @@ pub(crate) fn remat_cheap() -> bool {
     })
 }
 
+/// `winmac_shader::emit::Options::tgsm_spill`: `WINMAC_TGSM_SPILL=1` or `2`;
+/// anything else is off.
+pub(crate) fn tgsm_spill() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = tgsm_spill_from(std::env::var("WINMAC_TGSM_SPILL").ok().as_deref());
+        if level != 0 {
+            tracing::info!(level, "WINMAC_TGSM_SPILL: long-lived values of large compute programs wait in thread-group shared memory");
+        }
+        level
+    })
+}
+
+fn tgsm_spill_from(value: Option<&str>) -> u8 {
+    match value.map(str::trim) {
+        Some("1") => 1,
+        Some("2") => 2,
+        _ => 0,
+    }
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

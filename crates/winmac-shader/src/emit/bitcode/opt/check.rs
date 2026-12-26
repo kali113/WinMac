@@ -563,6 +563,13 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
     }
 }
 
+/// Whether `ptr` points into the spill memory of `WINMAC_TGSM_SPILL`.
+fn private(m: &Module, ptr: V) -> bool {
+    let V::Inst(i) = ptr else { return false };
+    let Op::Gep(_, V::Global(g), _) = m.insts[i as usize].op else { return false };
+    m.globals[g as usize].name == super::tgsm_spill::SPILL
+}
+
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
@@ -663,6 +670,11 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                         .copied()
                         .unwrap_or_else(|| hash(seed, &[7, p]));
                     fit(ty, x)
+                }
+                // A thread's own place (`super::tgsm_spill`): nothing else sees it.
+                Op::Store(p, _) if private(m, *p) => {
+                    memory.insert(args[0], args[1]);
+                    0
                 }
                 Op::Store(..) => {
                     memory.insert(args[0], args[1]);

@@ -926,6 +926,11 @@ pub struct Options {
     /// `WINMAC_REMAT_CHEAP=1`): the same results. The shader cache keys on it.
     /// Mac.
     pub remat_cheap: bool,
+    /// Long-lived values of large compute programs wait in thread-group shared
+    /// memory (`bitcode::opt::tgsm_spill`; `WINMAC_TGSM_SPILL`): 0 off, 1 one
+    /// place for each value, 2 shared places and more programs. The same
+    /// results. The shader cache keys on it. Mac.
+    pub tgsm_spill: u8,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1642,6 +1647,7 @@ fn emit_pruned(
     let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
     let _remat_ro = shader::RematRoScope::new(options.remat_ro);
     let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
+    let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
