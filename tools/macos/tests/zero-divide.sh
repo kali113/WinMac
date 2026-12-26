@@ -150,5 +150,5 @@ int main(void)
     return 0;
 }
 OBJC
-clang -arch x86_64 -fobjc-arc -O1 -Wall -I. -framework Foundation -framework Metal "$dir/metal.m" -o "$dir/metal"
+clang -arch x86_64 -fobjc-arc -O1 -Wall -Wno-unused-function -I. -framework Foundation -framework Metal "$dir/metal.m" -o "$dir/metal"
 "$dir/metal"

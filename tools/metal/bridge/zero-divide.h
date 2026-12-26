@@ -4,7 +4,7 @@
 // A Metal 4 render pipeline has no depth format, so Metal puts in a format of its own, "any depth" (651), whose size
 // is 0, and macOS 26 divides by it. An arm64 divide by zero gives 0 with no fault, so native apps never notice. The
 // same code built for x86_64 faults, and the bridge is x86_64 there. This gives the x86_64 process the arm64 answer:
-// quotient 0, remainder the dividend.
+// quotient 0, remainder the dividend. Metal's next instructions make a 1 of that 0.
 //
 // Only an unsigned 32 or 64-bit `div` in Metal's own code is stepped over, and only when its divisor is 0 and the
 // upper half of its dividend is too. Every other fault goes to the handler that was there before, Wine's.
