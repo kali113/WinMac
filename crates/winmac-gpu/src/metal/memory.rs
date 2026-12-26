@@ -2172,6 +2172,20 @@ fn async_reap_on() -> bool {
     })
 }
 
+/// `WINMAC_METAL_RELEASE_BATCH=1`: opt-in single-call batched Metal handle
+/// release during `reap()` (`Call::ReleaseBatch`), avoiding per-handle Wine
+/// unix-call transitions and per-handle texture heap cache invalidations.
+fn release_batch_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_RELEASE_BATCH");
+        if on {
+            tracing::info!("WINMAC_METAL_RELEASE_BATCH=1: releasing reaped Metal handles in one bridge batch");
+        }
+        on
+    })
+}
+
 #[derive(Default)]
 struct ReapPending {
     presents: Vec<(u64, u64)>,
@@ -2356,8 +2370,12 @@ fn reap_batch(
         }
         !pinned
     });
-    for handle in objects {
-        m.release(handle);
+    if release_batch_on() && objects.len() >= 2 {
+        m.release_batch(&objects);
+    } else {
+        for handle in objects {
+            m.release(handle);
+        }
     }
     for at in memories {
         // SAFETY: memory of ours, no longer read.
