@@ -6,7 +6,8 @@ cd "$(dirname "$0")/../../.."
 REPO="$PWD"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/winmac-archive-m3.XXXXXXXX")
 tmp2=$(mktemp -d "${TMPDIR:-/tmp}/winmac-archive-m4.XXXXXXXX")
-trap 'rm -rf "$tmp" "$tmp2"' EXIT
+tmp3=$(mktemp -d "${TMPDIR:-/tmp}/winmac-archive-play.XXXXXXXX")
+trap 'rm -rf "$tmp" "$tmp2" "$tmp3"' EXIT
 
 cat > "$tmp/check.m" <<'OBJC'
 #import <Foundation/Foundation.h>
@@ -182,12 +183,42 @@ int main(int argc, char **argv)
                 return 0;
             }
 
+            // Play, killed after the timer's save: two pipelines are enough for a file, only so many times.
+            if (strcmp(mode, "m4_play_killed") == 0) {
+                init_cache(cache_dir, YES);
+                assert(mtl4_compiler_active == 1);
+                int kind = ARCHIVE_KIND_COMPUTE;
+                for (MTL4ComputePipelineDescriptor *d in @[d4, d4b]) {
+                    int slot = mtl4_acquire_slot_rdlock(kind);
+                    assert([mtl4_compilers[kind][slot] newComputePipelineStateWithDescriptor:d compilerTaskOptions:nil error:&err] != nil);
+                    u64 dirty = atomic_fetch_add(&mtl4_slot_dirty[kind][slot], 1) + 1;
+                    pthread_rwlock_unlock(&mtl4_slot_rwlock[kind][slot]);
+                    schedule_mtl4_archive_flush(kind, slot, dirty);
+                    assert(atomic_load(&archive_save_scheduled) == 1);
+                }
+                dispatch_sync(archive_save_queue, ^{ save_archive_on_queue_ex(0); });
+                assert(atomic_load(&archive_shards_written) == 1);
+                assert(atomic_load(&mtl4_timer_saves[kind]) == 1);
+                atomic_store(&mtl4_timer_saves[kind], MTL4_EARLY_SAVES);
+                assert(mtl4_timer_min_pipelines(kind) == 64);
+                atomic_store(&mtl4_timer_saves[kind], 0);
+                atomic_store(&mtl4_next_shard_idx[kind], MTL4_EARLY_SAVE_MAX_SHARDS);
+                assert(mtl4_timer_min_pipelines(kind) == 64);
+                // What a kill in the middle of a write leaves, and a file cut short.
+                NSData *part = [[NSData dataWithContentsOfFile:archive_shard_path(kind, 0)] subdataWithRange:NSMakeRange(0, 100)];
+                assert([part writeToFile:[archive_root stringByAppendingPathComponent:@".mtl4-tmp-1-0-1-1.metallib"] atomically:NO]);
+                assert([part writeToFile:archive_shard_path(kind, 7) atomically:NO]);
+                _exit(0);
+            }
+
             if (strcmp(mode, "m4_read") == 0) {
                 init_cache(cache_dir, NO);
                 assert(mtl4_compiler_active == 1);
                 assert(atomic_load(&archive_shards_loaded) == 1);
                 assert(mtl4_lookup_compute_archive(d4) != nil);
                 assert(mtl4_lookup_compute_archive(d4b) != nil);
+                for (NSString *name in [fm contentsOfDirectoryAtPath:archive_root error:nil]) assert(![name hasPrefix:@".mtl4-tmp-"]);
+                assert(file_size_bytes(archive_shard_path(ARCHIVE_KIND_COMPUTE, 7)) == 0);
                 return 0;
             }
         }
@@ -207,3 +238,5 @@ WINMAC_METAL_MTL4_COMPILER=0 WINMAC_PREBUILD=1 WINMAC_PREWARM=auto "$tmp/check" 
 WINMAC_PREBUILD=1 WINMAC_PREWARM=pipelines "$tmp/check" m4_write "$tmp" "$REPO"
 WINMAC_PREBUILD=1 "$tmp/check" m4_write "$tmp2" "$REPO"
 "$tmp/check" m4_read "$tmp2" "$REPO"
+"$tmp/check" m4_play_killed "$tmp3" "$REPO"
+"$tmp/check" m4_read "$tmp3" "$REPO"

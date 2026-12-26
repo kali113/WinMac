@@ -47,6 +47,7 @@ static pthread_rwlock_t mtl4_slot_rwlock[ARCHIVE_KINDS][MTL4_SLOTS];
 static _Atomic int mtl4_active_slot[ARCHIVE_KINDS];
 static _Atomic uint32_t mtl4_rr[ARCHIVE_KINDS];
 static _Atomic int mtl4_next_shard_idx[ARCHIVE_KINDS];
+static _Atomic int mtl4_timer_saves[ARCHIVE_KINDS];
 static _Atomic u64 mtl4_slot_dirty[ARCHIVE_KINDS][MTL4_SLOTS];
 static _Atomic int mtl4_slot_flush_queued[ARCHIVE_KINDS][MTL4_SLOTS];
 static int mtl4_double_buffered = 0;
@@ -74,6 +75,11 @@ static int gpu_family;
 static const u64 ARCHIVE_SAVE_BATCH = 128;
 static const long long ARCHIVE_SAVE_DELAY_S = 30;
 static const long long MTL4_ARCHIVE_SAVE_DELAY_S = 120;
+// The first saves of a session take even one new pipeline, soon: a warm session makes only a few, and one that is
+// killed never reaches the save at exit. Bounded, as every save is a new file that each later miss searches.
+static const long long MTL4_EARLY_SAVE_DELAY_S = 20;
+static const int MTL4_EARLY_SAVES = 8;
+static const int MTL4_EARLY_SAVE_MAX_SHARDS = 200;
 static const int ARCHIVE_MAX_SHARDS = 999;
 
 static u64 host_physical_mem_bytes(void)
@@ -262,8 +268,10 @@ static u64 mtl4_flush_batch(void)
     return batch;
 }
 
-static u64 mtl4_timer_min_pipelines(void)
+static u64 mtl4_timer_min_pipelines(int kind)
 {
+    if (atomic_load(&mtl4_timer_saves[kind]) < MTL4_EARLY_SAVES
+        && atomic_load(&mtl4_next_shard_idx[kind]) < MTL4_EARLY_SAVE_MAX_SHARDS) return 1;
     u64 b = mtl4_flush_batch();
     u64 m = b / 4;
     if (m < 1) m = 1;
@@ -1124,14 +1132,16 @@ static void save_archive_kind_on_queue_ex(int kind, int force)
     if (mtl4_compiler_active) {
         int n = mtl4_slot_count > 0 ? mtl4_slot_count : 1;
         int cur = mtl4_double_buffered ? (atomic_load_explicit(&mtl4_active_slot[kind], memory_order_acquire) % n) : 0;
-        u64 min_dirty = force ? 1 : mtl4_timer_min_pipelines();
+        u64 min_dirty = force ? 1 : mtl4_timer_min_pipelines(kind);
         for (int s = 0; s < n; s++) {
             if (s != cur && atomic_load_explicit(&mtl4_slot_dirty[kind][s], memory_order_acquire) >= min_dirty) {
                 save_mtl4_slot_on_queue(kind, s);
+                if (!force) atomic_fetch_add(&mtl4_timer_saves[kind], 1);
             }
         }
         if (atomic_load_explicit(&mtl4_slot_dirty[kind][cur], memory_order_acquire) >= min_dirty) {
             save_mtl4_slot_on_queue(kind, cur);
+            if (!force) atomic_fetch_add(&mtl4_timer_saves[kind], 1);
         }
         return;
     }
@@ -1215,13 +1225,16 @@ static void schedule_mtl4_archive_flush(int kind, int slot, u64 dirty_after)
         }
         return;
     }
-    if (!prebuild_mode() && dirty_after >= mtl4_timer_min_pipelines()
+    u64 min_dirty = mtl4_timer_min_pipelines(kind);
+    if (!prebuild_mode() && dirty_after >= min_dirty
         && atomic_exchange(&archive_save_scheduled, 1) == 0) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, MTL4_ARCHIVE_SAVE_DELAY_S * NSEC_PER_SEC), archive_save_queue, ^{
+        long long delay_s = min_dirty == 1 ? MTL4_EARLY_SAVE_DELAY_S : MTL4_ARCHIVE_SAVE_DELAY_S;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay_s * NSEC_PER_SEC), archive_save_queue, ^{
+            // Cleared first: a pipeline made while this save runs must get a timer of its own.
+            atomic_store(&archive_save_scheduled, 0);
             @autoreleasepool {
                 save_archive_on_queue_ex(0);
             }
-            atomic_store(&archive_save_scheduled, 0);
         });
     }
 }
