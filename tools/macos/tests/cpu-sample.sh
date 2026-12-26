@@ -109,6 +109,22 @@ Call graph:
     800 Thread_15
     + 440 ???  (in <unknown binary>)  [0x20000001]
     + 360 ???  (in <unknown binary>)  [0x20000009]
+    800 Thread_16: rosetta wait
+    + 800 _pthread_cond_wait  (in libsystem_pthread.dylib) + 994  [0x7ff814ab6237]
+    +   800 ???  (in <unknown binary>)  [0x7ff8a067eac8]
+    +     800 ???  (in <unknown binary>)  [0x7ff89ff3ab80]
+    800 Thread_17: rosetta yield
+    + 800 cthread_yield  (in libsystem_pthread.dylib) + 20  [0x7ff814ab3514]
+    +   800 ???  (in <unknown binary>)  [0x7ff8a0679724]
+    +     800 ???  (in <unknown binary>)  [0x7ff89ff3ab80]
+    800 Thread_18: rosetta copies
+    + 600 _platform_memmove  (in libsystem_platform.dylib) + 20  [0x7ff814ab3000]
+    + ! 600 ???  (in <unknown binary>)  [0x7ff8a0000001]
+    + 200 usleep  (in libsystem_c.dylib) + 53  [0x7ff81494e0bf]
+    +   200 ???  (in <unknown binary>)  [0x7ff8a067e7dc]
+    +     200 ???  (in <unknown binary>)  [0x7ff89ff3ab80]
+    800 Thread_19: com.apple.rosetta.exceptionserver
+    + 800 ???  (in Rosetta Runtime Routines)  [0x7ff7ffe61ed0]
 
 Total number in stack (recursive counted multiple, when >=5):
 
@@ -134,16 +150,21 @@ has "    10.0 %  Wine winedevice.exe"
 has "    20.0 %  all other programs together"
 has "    20.0 %  Metal shader compiler (MTLCompilerService)"
 has "3 threads; 1 started and 1 ended in between. All together 110 % of a core: own code 99 %, system calls 11 %."
-has "    90.0 %  own code  80.0 %  system  10.0 %"
+has "    90.0 %  own code  80.0 %  system  10.0 %  main thread"
 has "4000 context switches, 10 wakeups of an idle core, 500 Unix and 900 Mach system calls a second; threads 151/8"
 has "8000 context switches"
 has "code: X86-64 (translated)"
-has "800 looks, 5 threads. Found running or yielding: 212 % of a core (yielding 50 %). By the clock above: 110 %."
+has "800 looks, 9 threads. Found running or yielding: 388 % of a core (yielding 150 %). By the clock above: 110 %."
 has "    62.5 % run    0.0 % yield  winmac metal submit"
 has "     0.0 % run   50.0 % yield  winmac-heap-sync (2 threads)"
 has "    62.5 %  Metal and the graphics driver"
 has "   100.0 %  game and WinMac code (names not visible)"
 has "1 threads were at one nameless address"
+# Under Rosetta 2: a system call is told by the address where they all end, and a system function keeps its name.
+has "     0.0 % run  100.0 % yield  rosetta yield"
+has "rosetta copies: run 75.0 %, yield 0.0 %, wait 25.0 %"
+has "    75.0 %  _platform_memmove  (libsystem_platform.dylib)"
+hasnt "rosetta wait: run"; hasnt "exceptionserver"
 has "winmac metal submit: run 62.5 %, yield 0.0 %, wait 37.5 %"
 has "    37.5 %  objc_msgSend  (libobjc.A.dylib)"
 has "== 4. Inside wineserver"
