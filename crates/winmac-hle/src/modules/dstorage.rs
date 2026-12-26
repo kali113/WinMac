@@ -839,16 +839,25 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
             current = priority;
         }
         let started = std::time::Instant::now();
+        // mac (`WINMAC_DSTORAGE_MIP_NOWATCH`): claim the buffer's hold before executing so a read into a mip
+        // handle's private transient buffer can skip the page-watch guard while it writes. Off: as before,
+        // the hold is taken after the read has run, below.
+        let mip_hold = dstorage_mip_nowatch_on().then(|| take_hold(&job.request)).flatten();
+        let skip_watch = mip_hold.is_some();
         // `WINMAC_MIPS_ON_CARD`: a mip handle is no memory to
         // write; a request that names one fails.
-        let result = if names_handle(&job.request) { Err(E_INVALIDARG) } else { execute(&job.request, &mut input) };
+        let result = if names_handle(&job.request) {
+            Err(E_INVALIDARG)
+        } else {
+            execute_with_watch(&job.request, &mut input, skip_watch)
+        };
         // A read into a mip handle's transient buffer: its bytes are in (or
         // failed), and the buffer it completes is detiled and its upload
         // queued here, before the status entry after it is written
         // (`Lanes::finish`): a view the title writes after the status never
         // names a level whose upload is not queued. Its hold on the buffer's
         // memory goes with it.
-        if let Some(into) = take_hold(&job.request) {
+        if let Some(into) = mip_hold.or_else(|| take_hold(&job.request)) {
             winmac_gpu::mips::landed(into, result.is_ok());
         }
         // `WINMAC_PAGER_ARENA`: a read into the
@@ -1766,8 +1775,46 @@ extern "system" fn close(this: QueueRef) {
     close_lane(q.id);
 }
 
+/// `WINMAC_DSTORAGE_MIP_NOWATCH=1` (or `WINMAC_DSTORAGE_WATCH_OPT=1`, or the umbrella
+/// `WINMAC_PHASE10_MEM_OPT=1` where neither names it; a `0` on either specific name wins):
+/// skips `winmac_gpu::kernel_will_write` (the page-watch guards) when DirectStorage writes
+/// into a private, unwatched mip transient buffer (`crate::mips`), whose hold the worker
+/// claimed before the read ran. Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
+fn dstorage_mip_nowatch_from(specific: Option<&std::ffi::OsStr>, alias: Option<&std::ffi::OsStr>, umbrella: Option<&std::ffi::OsStr>) -> bool {
+    let is_on = |v: &std::ffi::OsStr| v != "0";
+    if let Some(v) = specific {
+        return is_on(v);
+    }
+    if let Some(v) = alias {
+        return is_on(v);
+    }
+    umbrella.is_some_and(is_on)
+}
+
+fn dstorage_mip_nowatch_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = dstorage_mip_nowatch_from(
+            std::env::var_os("WINMAC_DSTORAGE_MIP_NOWATCH").as_deref(),
+            std::env::var_os("WINMAC_DSTORAGE_WATCH_OPT").as_deref(),
+            std::env::var_os("WINMAC_PHASE10_MEM_OPT").as_deref(),
+        );
+        if on {
+            tracing::info!("WINMAC_DSTORAGE_MIP_NOWATCH=1: DirectStorage skips page-watch GUARDS on private mips transient buffers");
+        }
+        on
+    })
+}
+
 /// Reads, inflates and/or unpacks, and writes one request.
+#[cfg(test)]
 fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
+    execute_with_watch(request, input, false)
+}
+
+/// [`execute`] with the page-watch guard skipped for a private mip transient buffer
+/// (`WINMAC_DSTORAGE_MIP_NOWATCH`, see `work`).
+fn execute_with_watch(request: &Request, input: &mut Vec<u8>, skip_watch: bool) -> Result<(), HRESULT> {
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| {
         tracing::warn!(
@@ -1796,7 +1843,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
             return Err(fail(E_INVALIDARG, "source larger than destination"));
         }
         let size = request.source_size as usize;
-        return into_destination(request, size, |out| read_into(request, out).map(|()| size))
+        return into_destination(request, size, skip_watch, |out| read_into(request, out).map(|()| size))
             .map_err(|hr| fail(hr, "copying"));
     }
     let cache_target = if options & MEMORY_SOURCE == 0 {
@@ -1835,7 +1882,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
             && !super::dscache::check_on()
         {
             if bytes.len() <= size {
-                into_destination(request, bytes.len(), |out| {
+                into_destination(request, bytes.len(), skip_watch, |out| {
                     out[..bytes.len()].copy_from_slice(bytes);
                     Ok(bytes.len())
                 })?;
@@ -1882,7 +1929,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
         && store.contains(key)
     {
         let mut hit_len = None;
-        into_destination(request, size, |out| {
+        into_destination(request, size, skip_watch, |out| {
             if let Some(n) = store.read_into(key, out) {
                 hit_len = Some(n);
                 Ok(n)
@@ -1910,7 +1957,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
     } else {
         source
     };
-    into_destination(request, size, |out| {
+    into_destination(request, size, skip_watch, |out| {
         let written = match tables {
             Some(tables) => bcpack::decode(bc, &source, out, tables)
                 .map(|()| out.len())
@@ -2072,11 +2119,12 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 fn into_destination(
     request: &Request,
     len: usize,
+    skip_watch: bool,
     fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     let started = std::time::Instant::now();
     let filling = std::cell::Cell::new(std::time::Duration::ZERO);
-    let result = into_destination_inner(request, len, |out| {
+    let result = into_destination_inner(request, len, skip_watch, |out| {
         let t = std::time::Instant::now();
         let r = fill(out);
         filling.set(filling.get() + t.elapsed());
@@ -2208,12 +2256,14 @@ fn close_after_write(restore: Vec<(usize, usize, u32)>) {
 fn into_destination_inner(
     request: &Request,
     len: usize,
+    skip_watch: bool,
     fill: impl FnOnce(&mut [u8]) -> Result<usize, HRESULT>,
 ) -> Result<(), HRESULT> {
     if request.options & PAGE_DESTINATION == 0 {
         // Raw reads land through the kernel, which does not fault into the
-        // GPU side's guard on title buffers; open them first.
-        let _writing = winmac_gpu::kernel_will_write(request.destination as usize, len);
+        // GPU side's guard on title buffers; open them first. A private mip transient
+        // buffer is no title buffer (`WINMAC_DSTORAGE_MIP_NOWATCH`): it is not watched.
+        let _writing = if skip_watch { None } else { Some(winmac_gpu::kernel_will_write(request.destination as usize, len)) };
         let at = request.destination as usize;
         match destination_state(at, len) {
             Destination::Writable => {}
@@ -3782,5 +3832,28 @@ mod tests {
         assert_eq!(wait(array, 0), S_OK);
         assert_eq!(out, pattern(256));
         BATCH.with(|b| b.set(false));
+    }
+
+    /// The specific name wins over the alias, which wins over the umbrella; `0` is off at each.
+    #[test]
+    fn the_mip_nowatch_names() {
+        let none: Option<&std::ffi::OsStr> = None;
+        let on = Some(std::ffi::OsStr::new("1"));
+        let off = Some(std::ffi::OsStr::new("0"));
+        assert!(!dstorage_mip_nowatch_from(none, none, none));
+        assert!(dstorage_mip_nowatch_from(none, none, on));
+        assert!(!dstorage_mip_nowatch_from(none, none, off));
+        assert!(dstorage_mip_nowatch_from(none, on, off));
+        assert!(!dstorage_mip_nowatch_from(none, off, on));
+        assert!(!dstorage_mip_nowatch_from(off, on, on));
+        assert!(dstorage_mip_nowatch_from(on, off, off));
+        assert_eq!(
+            dstorage_mip_nowatch_on(),
+            dstorage_mip_nowatch_from(
+                std::env::var_os("WINMAC_DSTORAGE_MIP_NOWATCH").as_deref(),
+                std::env::var_os("WINMAC_DSTORAGE_WATCH_OPT").as_deref(),
+                std::env::var_os("WINMAC_PHASE10_MEM_OPT").as_deref(),
+            )
+        );
     }
 }
