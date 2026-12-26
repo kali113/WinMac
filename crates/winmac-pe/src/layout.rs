@@ -11,11 +11,19 @@ pub const NT_SIGNATURE_SIZE: usize = 4;
 /// Size of `IMAGE_FILE_HEADER`.
 pub const FILE_HEADER_SIZE: usize = 20;
 
+/// `IMAGE_FILE_HEADER::SizeOfOptionalHeader` (u16).
+pub const FILE_HEADER_SIZE_OF_OPTIONAL_HEADER: usize = 16;
 /// `IMAGE_FILE_HEADER::Characteristics` (u16).
 pub const FILE_HEADER_CHARACTERISTICS: usize = 18;
 
 /// `IMAGE_OPTIONAL_HEADER64::AddressOfEntryPoint` (u32).
 pub const OPT_ADDRESS_OF_ENTRY_POINT: usize = 16;
+/// `IMAGE_OPTIONAL_HEADER64::SectionAlignment` (u32).
+pub const OPT_SECTION_ALIGNMENT: usize = 32;
+/// `IMAGE_OPTIONAL_HEADER64::FileAlignment` (u32).
+pub const OPT_FILE_ALIGNMENT: usize = 36;
+/// `IMAGE_OPTIONAL_HEADER64::SizeOfHeaders` (u32).
+pub const OPT_SIZE_OF_HEADERS: usize = 60;
 /// `IMAGE_OPTIONAL_HEADER64::CheckSum` (u32).
 pub const OPT_CHECKSUM: usize = 64;
 /// `IMAGE_OPTIONAL_HEADER64::DllCharacteristics` (u16).
@@ -26,6 +34,13 @@ pub const OPT_NUMBER_OF_RVA_AND_SIZES: usize = 108;
 pub const OPT_DATA_DIRECTORY: usize = 112;
 /// Size of one `IMAGE_DATA_DIRECTORY`.
 pub const DATA_DIRECTORY_SIZE: usize = 8;
+
+/// Size of `IMAGE_SECTION_HEADER`.
+pub const SECTION_HEADER_SIZE: usize = 40;
+/// `IMAGE_SECTION_HEADER::SizeOfRawData` (u32).
+pub const SECTION_SIZE_OF_RAW_DATA: usize = 16;
+/// `IMAGE_SECTION_HEADER::PointerToRawData` (u32).
+pub const SECTION_POINTER_TO_RAW_DATA: usize = 20;
 
 /// `IMAGE_TLS_DIRECTORY64::AddressOfCallBacks` (u64 VA).
 pub const TLS64_ADDRESS_OF_CALLBACKS: usize = 24;
@@ -84,6 +99,13 @@ pub fn optional_header_offset(data: &[u8]) -> Option<usize> {
 pub fn file_header_offset(data: &[u8]) -> Option<usize> {
     let lfanew = read_u32(data, DOS_E_LFANEW)? as usize;
     lfanew.checked_add(NT_SIGNATURE_SIZE)
+}
+
+/// Offset of the first section header from the start of the file.
+pub fn section_headers_offset(data: &[u8]) -> Option<usize> {
+    let at = file_header_offset(data)?.checked_add(FILE_HEADER_SIZE_OF_OPTIONAL_HEADER)?;
+    let size = u16::from_le_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?);
+    optional_header_offset(data)?.checked_add(size.into())
 }
 
 /// Offset of data directory `index` from the start of the file.
@@ -263,7 +285,14 @@ mod tests {
         assert_eq!(FILE_HEADER_SIZE, 20);
         assert_eq!(FILE_HEADER_CHARACTERISTICS, FILE_HEADER_SIZE - 2);
         assert_eq!(OPT_ADDRESS_OF_ENTRY_POINT, 16);
+        assert_eq!(FILE_HEADER_SIZE_OF_OPTIONAL_HEADER, FILE_HEADER_SIZE - 4);
+        assert_eq!(OPT_SECTION_ALIGNMENT, 32);
+        assert_eq!(OPT_FILE_ALIGNMENT, 36);
+        assert_eq!(OPT_SIZE_OF_HEADERS, 60);
         assert_eq!(OPT_CHECKSUM, 64);
+        assert_eq!(SECTION_HEADER_SIZE, 40);
+        assert_eq!(SECTION_SIZE_OF_RAW_DATA, 16);
+        assert_eq!(SECTION_POINTER_TO_RAW_DATA, 20);
         assert_eq!(OPT_DLL_CHARACTERISTICS, 70);
         assert_eq!(OPT_NUMBER_OF_RVA_AND_SIZES, 108);
         assert_eq!(OPT_DATA_DIRECTORY, OPT_NUMBER_OF_RVA_AND_SIZES + 4);
