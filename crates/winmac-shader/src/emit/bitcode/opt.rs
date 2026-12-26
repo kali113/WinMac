@@ -57,6 +57,7 @@ mod join_reads;
 mod lazy_mat_sink;
 mod logic;
 mod light_descalar;
+mod loop_stop;
 mod meet;
 #[cfg(test)]
 mod meet_tests;

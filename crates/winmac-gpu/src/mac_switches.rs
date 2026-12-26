@@ -362,6 +362,19 @@ pub(crate) fn lazy_mat_sink() -> u8 {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::no_loop_discard` applies: only with
+/// `WINMAC_NO_LOOP_DISCARD=1`.
+pub(crate) fn no_loop_discard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_NO_LOOP_DISCARD").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_NO_LOOP_DISCARD=1: loops add no discard to translated pixel shaders");
+        }
+        on
+    })
+}
+
 /// Whether `winmac_shader::emit::Options::meet_together` applies: only with
 /// `WINMAC_MEET_TOGETHER=1`.
 pub(crate) fn meet_together() -> bool {
