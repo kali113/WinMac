@@ -42,3 +42,12 @@ WINMAC_SPILL_SHADERS=1
 # away. At 320 MiB 53-71 % were found, at the same frame rate (interleaved runs: 14.1 / 15.1 against 14.8 / 13.7
 # fps) and the same peak device memory (11.5 GiB).
 WINMAC_KEPT_MIPS_MB=320
+# Past the first 300 frames, a use waits up to 250 ms for a pipeline that is still being made, in place of the
+# launchers' WINMAC_LIVE_BUDGET (12-20 ms in a burst of new pipelines, 80-100 ms otherwise), past which the use is
+# left out of the frame. On a 16 GB M5 Air (Rosetta, slower pipeline workers) a burst of new pipelines while
+# driving left out thousands of draws per 5 s frame line for several seconds: torn, coloured garbage on screen.
+# Three play sessions with live budget: `skipped` per frame line median 0-1,341, 90th percentile 769-11,625.
+# Five sessions with 250 ms: median 0, 90th percentile 0-67, at most 154. The cost is a short hitch where a
+# burst lands; no frame-rate loss was seen (sessions not route-matched).
+WINMAC_GRAPHICS_BUDGET_MS=250
+WINMAC_COMPUTE_BUDGET_MS=250
