@@ -459,6 +459,63 @@ pub(crate) fn uniform_first() -> bool {
     })
 }
 
+/// Whether a loop that only reads the width of each lane's own 1D texture is one pass
+/// (`winmac_shader::emit::Options::texture_width_waterfall`): only with
+/// `WINMAC_TEXTURE_WIDTH_WATERFALL=1`. The same results; it changes translations. Not measured alone on any Apple
+/// family yet.
+pub(crate) fn texture_width_waterfall() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_TEXTURE_WIDTH_WATERFALL").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_TEXTURE_WIDTH_WATERFALL=1: loops that only read a texture's width are one pass");
+        }
+        on
+    })
+}
+
+/// Whether each lane of a loop over textures inside one over samplers samples its own texture in one pass
+/// (`winmac_shader::emit::Options::guarded_texture_waterfall`): only with `WINMAC_GUARDED_TEXTURE_WATERFALL=1`. The
+/// same results; it changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn guarded_texture_waterfall() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_GUARDED_TEXTURE_WATERFALL").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_GUARDED_TEXTURE_WATERFALL=1: loops over textures inside loops over samplers are one pass");
+        }
+        on
+    })
+}
+
+/// Whether bounds checks of group-shared memory that hold for every thread of a group are left out
+/// (`winmac_shader::emit::Options::lds_bounds_elision`): only with `WINMAC_LDS_BOUNDS_ELISION=1`. The same results; it
+/// changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn lds_bounds_elision() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_LDS_BOUNDS_ELISION").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_LDS_BOUNDS_ELISION=1: group-shared memory without the bounds checks that always hold");
+        }
+        on
+    })
+}
+
+/// Whether a wave64 program in halves hands the ballot of a condition across them once for all its reads in a block
+/// (`winmac_shader::emit::Options::wave64_ballot_reuse`): only with `WINMAC_WAVE64_BALLOT_REUSE=1`. The same results; it
+/// changes translations. Not measured alone on any Apple family yet.
+pub(crate) fn wave64_ballot_reuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_WAVE64_BALLOT_REUSE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_WAVE64_BALLOT_REUSE=1: one ballot for every read of a condition in a block");
+        }
+        on
+    })
+}
+
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`winmac_shader::emit::Options::halves_whole_wave`):

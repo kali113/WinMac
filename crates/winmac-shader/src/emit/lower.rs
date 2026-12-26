@@ -42,6 +42,7 @@ pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
 mod mac;
 mod mesh;
+mod nested_image;
 mod quad_swap;
 mod thread_counts;
 mod together;
@@ -2023,6 +2024,9 @@ impl<'a> Lower<'a> {
             let masks = m.int_call_args(name, 4).into_iter().map(|x| x.map(|x| x as u32));
             offsets.into_iter().zip(masks).collect()
         };
+        if let Some(threads) = self.s.threads.filter(|_| self.x.mac.lds_bounds) {
+            self.s.m.prove_bounds(threads);
+        }
         Ok(Lowered {
             cmp_samplers,
             root_cbvs,
@@ -2638,6 +2642,7 @@ impl<'a> Lower<'a> {
                 let bit = bit?;
                 let xy = match across {
                     Some(_) => self.ballot_across_halves(bit, at)?,
+                    None if exact => self.exact_ballot(at, bit),
                     None => {
                         let i32t = self.s.t.i32;
                         let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
@@ -2646,9 +2651,7 @@ impl<'a> Lower<'a> {
                             .op(at, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
                         self.s.flags |= flags::WAVE_OPS;
                         let low_word = self.s.m.extract(at, r, 0);
-                        if exact {
-                            self.exchanged_ballot(at, low_word)
-                        } else if single_half && !self.x.halves_local.reads {
+                        if single_half && !self.x.halves_local.reads {
                             (low_word, self.s.m.i32(0))
                         } else {
                             let high_word = self.s.m.extract(at, r, 1);
@@ -4219,6 +4222,7 @@ impl<'a> Lower<'a> {
             let index = l.s.m.bin(c, Bin::LShr, at, two);
             let n = l.s.m.i32(l.s.lds_dwords);
             let inside = l.s.m.cmp(c, pred::IULT, index, n);
+            l.s.m.shared_bounds.push(inside);
             let zero = l.s.m.i32(0);
             let index = l.s.m.select(c, inside, index, zero);
             let lds = l.s.lds();
@@ -9686,8 +9690,11 @@ impl<'a> Lower<'a> {
     /// An image instruction, its reads of texture views marked (module
     /// notes, "Read marks") after it.
     fn image(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+        if let Some(done) = self.nested_image(inst, b, i) {
+            return done;
+        }
         self.s.texture_reads.clear();
-        let lowered = self.image_op(inst, b, i);
+        let lowered = self.image_op(inst, b, i, false);
         for index in std::mem::take(&mut self.s.texture_reads) {
             if lowered.is_ok() {
                 self.mark_view_read(index);
@@ -9792,7 +9799,7 @@ impl<'a> Lower<'a> {
         }
     }
 
-    fn image_op(&mut self, inst: &Inst, b: usize, i: usize) -> Result<(), Why> {
+    fn image_op(&mut self, inst: &Inst, b: usize, i: usize, guarded: bool) -> Result<(), Why> {
         let Fields::Image {
             data,
             addr,
@@ -9819,7 +9826,7 @@ impl<'a> Lower<'a> {
         // A load or sample with no channel enabled returns the first.
         let dmask = if *dmask == 0 { &1 } else { dmask };
         let site = (b, i);
-        let guard = self.guard(b, i)?;
+        let guard = if guarded { None } else { self.guard(b, i)? };
         let c = self.cur;
         let (kind, coords) = match dim {
             0 => (1, 1),

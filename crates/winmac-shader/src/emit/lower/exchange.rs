@@ -184,6 +184,8 @@ pub(super) struct Kept {
 /// The exchanges of one program.
 #[derive(Default)]
 pub(super) struct State {
+    /// The ballots of [`Lower::exact_ballot`], by block and condition.
+    ballots: HashMap<(usize, V), (V, V)>,
     /// Blocks every lane runs exactly once, when first asked.
     once: Option<Vec<bool>>,
     /// Blocks a thread group runs together ([`together`]), when first
@@ -353,12 +355,7 @@ impl Lower<'_> {
         }
         let c = self.cur;
         let bit = self.boolean(m, c).ok()?;
-        let i32t = self.s.t.i32;
-        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
-        let r = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
-        self.s.flags |= flags::WAVE_OPS;
-        let low = self.s.m.extract(c, r, 0);
-        let (lo, hi) = self.exchanged_ballot(c, low);
+        let (lo, hi) = self.exact_ballot(c, bit);
         // The lowest set bit of the 64; lane 0 for none.
         let c = self.cur;
         let (zero, k32) = (self.s.m.i32(0), self.s.m.i32(32));
@@ -624,6 +621,24 @@ impl Lower<'_> {
         }
         self.s.m.met(from_here, None);
         out
+    }
+
+    /// The console wave's ballot of `bit`, made in block `at`, where its lanes can hand their halves' over: the mask's
+    /// low and high dword. With [`Mac::ballot_reuse`] one ballot of a condition serves every read of it in that block:
+    /// the block runs both or neither, on a cycle again each round, and the lanes in it and what they hold are the
+    /// same. (The barriers of a hand-over are for its own slots and nothing else, as `opt::meet` has it, so a read
+    /// that stores nothing needs none.)
+    pub(super) fn exact_ballot(&mut self, at: usize, bit: V) -> (V, V) {
+        if let Some(&made) = self.exchange.ballots.get(&(at, bit)).filter(|_| self.x.mac.ballot_reuse) {
+            return made;
+        }
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![self.s.t.i32; 4]);
+        let r = self.s.op(at, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
+        self.s.flags |= flags::WAVE_OPS;
+        let low = self.s.m.extract(at, r, 0);
+        let made = self.exchanged_ballot(at, low);
+        self.exchange.ballots.insert((at, bit), made);
+        made
     }
 
     /// The console wave's ballot from a half's 32 bits `lo`
