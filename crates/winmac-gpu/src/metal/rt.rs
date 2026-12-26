@@ -49,6 +49,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+mod rt_top;
+
 use super::bridge::RtDesc;
 use super::stream::{RT_BOTTOM_HEAD, RT_GEOMETRY, RT_POSITIONS_HEAD, RT_REFIT, RtGeometry, RtPass};
 use super::{Handle, Metal, Stream};
@@ -2126,15 +2128,59 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
     let mut stats = InstanceStats::default();
     let mut positions = crate::mac_switches::metal_rt_view().then(|| Vec::with_capacity(n));
     let (mut unbuilt, mut null) = (0u64, 0u64);
+    // mac (`WINMAC_METAL_RT_TOP_ONCE`): each bottom level looked up once a build (see `rt_top`).
+    let top_once = rt_top::on();
+    let call = top_once.then(rt_top::begin);
     {
         let map = map_read();
         for (i, d) in job.instances.iter().enumerate() {
             let bottom = u64::from(d[14]) | u64::from(d[15]) << 32;
             let mut copy = NONE;
-            let named = match bottom {
+            let named: Option<u64> = match bottom {
                 0 => {
                     null += 1;
                     None
+                }
+                at if top_once => {
+                    let call = call.expect("a call of the kept rows");
+                    let what = match rt_top::get(call, at) {
+                        Some(what) => what,
+                        None => {
+                            let what = match map.get(&at) {
+                                Some(b) if !b.top && !b.empty => {
+                                    if held.insert(b.object.handle) {
+                                        holds.push(b.object.clone());
+                                        if let Some(r) = &b.positions {
+                                            ranges.push(r.clone());
+                                        }
+                                    }
+                                    match &b.positions {
+                                        Some(r) => rt_top::What::Built { id: b.object.id, copy: r.at as u32, missing: 255 },
+                                        None => rt_top::What::Built { id: b.object.id, copy: NONE, missing: u8::from(!b.shared) },
+                                    }
+                                }
+                                Some(b) if !b.top => rt_top::What::Empty,
+                                _ => rt_top::What::Unbuilt,
+                            };
+                            rt_top::put(call, at, what);
+                            what
+                        }
+                    };
+                    match what {
+                        rt_top::What::Built { id, copy: written, missing } => {
+                            stats.named += 1;
+                            if missing != 255 {
+                                stats.missing[missing as usize] += 1;
+                            }
+                            copy = written;
+                            Some(id)
+                        }
+                        rt_top::What::Empty => None,
+                        rt_top::What::Unbuilt => {
+                            unbuilt += 1;
+                            None
+                        }
+                    }
                 }
                 at => match map.get(&at) {
                     Some(b) if !b.top && !b.empty => {
@@ -2150,7 +2196,7 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                                 ranges.push(r.clone());
                             }
                         }
-                        Some(&b.object)
+                        Some(b.object.id)
                     }
                     Some(b) if !b.top => None,
                     _ => {
@@ -2161,7 +2207,7 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
             };
             let mut raw_tf = [0u32; 12];
             raw_tf.copy_from_slice(&d[..12]);
-            let tf_ok = transform_finite_and_bounded(&raw_tf);
+            let tf_ok = if top_once { rt_top::in_range(&raw_tf) } else { transform_finite_and_bounded(&raw_tf) };
             if named.is_some() && !tf_ok {
                 let k = BAD_TRANSFORMS.fetch_add(1, Ordering::Relaxed);
                 if k < 20 {
@@ -2169,13 +2215,13 @@ fn instances(m: &Metal, job: &Job, room: usize, top: &Object, stand: &StandIn, l
                 }
             }
             let (id, mask, transform) = match named {
-                Some(object) if tf_ok && (d[12] >> 24) != 0 => {
+                Some(id) if tf_ok && (d[12] >> 24) != 0 => {
                     let p = [f32::from_bits(d[3]), f32::from_bits(d[7]), f32::from_bits(d[11])];
                     stats.include(p);
                     if let Some(v) = &mut positions {
                         v.push(p);
                     }
-                    (object.id, d[12] >> 24, raw_tf)
+                    (id, d[12] >> 24, raw_tf)
                 }
                 _ => (stand.object.id, 0, laid.map_or([0u32; 12], |l| idle(&l.list[i].1))),
             };
