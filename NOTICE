@@ -20,6 +20,7 @@ release carries no change to their licence.
 Adapted code
 ------------
 - In crates/winmac-shader/src/emit/bitcode/opt/:
+    first_lane.rs
     lazy_mat_sink.rs
     light_descalar.rs
     remat_cheap.rs

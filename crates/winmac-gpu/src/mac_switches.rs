@@ -409,6 +409,19 @@ fn tgsm_spill_from(value: Option<&str>) -> u8 {
     }
 }
 
+/// Whether `winmac_shader::emit::Options::first_lane` applies: only with
+/// `WINMAC_FIRST_LANE=1`.
+pub(crate) fn first_lane() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_FIRST_LANE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_FIRST_LANE=1: needless reads of the wave's first lane are left out of translated shaders");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

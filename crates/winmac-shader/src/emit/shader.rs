@@ -134,6 +134,27 @@ impl Drop for TgsmSpillScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::first_lane` for the programs this thread makes (mac).
+    static FIRST_LANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::first_lane` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct FirstLaneScope(bool);
+
+impl FirstLaneScope {
+    pub(crate) fn new(on: bool) -> Self {
+        FirstLaneScope(FIRST_LANE.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for FirstLaneScope {
+    fn drop(&mut self) {
+        FIRST_LANE.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -402,6 +423,8 @@ pub(crate) struct Shader {
     pub remat_cheap: bool,
     /// `emit::Options::tgsm_spill`, from the thread's [`TgsmSpillScope`] (mac).
     pub tgsm_spill: u8,
+    /// `emit::Options::first_lane`, from the thread's [`FirstLaneScope`] (mac).
+    pub first_lane: bool,
 }
 
 impl Shader {
@@ -474,6 +497,7 @@ impl Shader {
             remat_ro: REMAT_RO.with(|c| c.get()),
             remat_cheap: REMAT_CHEAP.with(|c| c.get()),
             tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
+            first_lane: FIRST_LANE.with(|c| c.get()),
         }
     }
 
@@ -926,6 +950,11 @@ impl Shader {
             && let Some(t) = self.threads
         {
             self.m.tgsm_spill(self.tgsm_spill, t.iter().product());
+        }
+        // Mac (`Options::first_lane`): after the clean-up, which leaves fewer reads.
+        if self.first_lane {
+            let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
+            self.m.first_lane(group);
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

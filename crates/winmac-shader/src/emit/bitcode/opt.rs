@@ -62,6 +62,7 @@ mod meet_tests;
 mod need;
 mod remat_ro;
 mod remat_cheap;
+mod first_lane;
 mod same;
 mod tgsm_spill;
 

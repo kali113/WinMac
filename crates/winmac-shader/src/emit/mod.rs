@@ -931,6 +931,10 @@ pub struct Options {
     /// place for each value, 2 shared places and more programs. The same
     /// results. The shader cache keys on it. Mac.
     pub tgsm_spill: u8,
+    /// Needless reads of the wave's first lane are left out
+    /// (`bitcode::opt::first_lane`; `WINMAC_FIRST_LANE=1`): the same results.
+    /// The shader cache keys on it. Mac.
+    pub first_lane: bool,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1648,6 +1652,7 @@ fn emit_pruned(
     let _remat_ro = shader::RematRoScope::new(options.remat_ro);
     let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
     let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);
+    let _first_lane = shader::FirstLaneScope::new(options.first_lane);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
