@@ -14,8 +14,8 @@ concurrency:
 
 jobs:
   app:
-    # The Mac that WinMac's own releases are built on.
-    runs-on: macos-15
+    # WinMac's own releases are built on macos-15, which GitHub has none free of tonight.
+    runs-on: xcode-27
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
