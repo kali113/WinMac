@@ -13,7 +13,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  characters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Made-up characters
+        run: |
+          rustup toolchain install
+          cargo test --locked -p winmac-gpu --lib character_graph
+          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph::tests::write_fixtures -- --ignored
+          ls fixtures
+      - uses: actions/upload-artifact@v4
+        with:
+          name: characters
+          path: fixtures
+          retention-days: 1
   kernels:
+    needs: characters
     strategy:
       fail-fast: false
       matrix:
@@ -25,13 +44,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - name: Made-up characters
-        run: |
-          mkdir -p fixtures
-          rustup toolchain install
-          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph
-          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph::tests::write_fixtures -- --ignored
-          ls fixtures
+      - uses: actions/download-artifact@v5
+        with:
+          name: characters
+          path: fixtures
       - name: The test script
         if: ${{ !cancelled() }}
         run: CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" sh tools/macos/tests/character-graph.sh
