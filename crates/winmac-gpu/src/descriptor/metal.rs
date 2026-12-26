@@ -3509,6 +3509,12 @@ fn typed_shard(wrap_id: u64) -> &'static RwLock<Option<TypedMap>> {
     &TYPED[(wrap_id as usize) & (TYPED_SHARDS - 1)]
 }
 
+mod shadow_watch;
+
+/// What a shadow typed view copies: the title's bytes (address and length), where they go, and the fourth word of a
+/// widened RGB32 element ([`ShadowTyped::source`]).
+type ShadowSource = (u64, usize, usize, Option<u32>);
+
 /// Shadow typed SRV buffers for formats Metal lacks natively (`RGB32` `dxgi=6/7/8`,
 /// widened 12->16 B/element to `RGBA32`) and for unaligned (`offset % 16 != 0`)
 /// typed SRVs. Keyed by `wrap_id` so [`wrap_gone`] releases them in O(1).
@@ -3521,7 +3527,7 @@ struct ShadowTyped {
     data_bytes: usize,
     /// What it copies, for `WINMAC_METAL_SHADOW_REFRESH`: the title's bytes (address and length), where they go
     /// (the CPU address of its piece of the buffer) and the fourth word of a widened RGB32 element.
-    source: (u64, usize, usize, Option<u32>),
+    source: ShadowSource,
     /// The heap slots that show it ([`ShadowHold`]); nothing counts in it unless [`shadow_uses_on`].
     uses: Arc<ShadowUse>,
 }
@@ -3730,6 +3736,7 @@ pub(crate) fn shadow_log(frames: f64) {
     if live == 0 || shadow_refresh_mode() == ShadowRefresh::Off && !shadow_uses_on() {
         return;
     }
+    shadow_watch::log(frames);
     let r: [f64; 5] = std::array::from_fn(|i| SHADOW_REFRESHES[i].swap(0, Ordering::Relaxed) as f64);
     let each = |i: usize| if r[0] > 0.0 { r[i] / r[0] } else { 0.0 };
     if !shadow_uses_on() {
@@ -4094,6 +4101,8 @@ fn shadow_typed_view(
 /// filled again the moment a slot is given it ([`shadow_hold`]), and is let go after [`SHADOW_IDLE_FRAMES`] frames
 /// of that ([`sweep_idle_shadows`]). A shader can reach a shadow only through a slot's entry, so none that a
 /// submission can read is left out.
+///
+/// mac: with `WINMAC_METAL_SHADOW_WATCH=1` a big one nothing was seen to write is read once a frame ([`shadow_watch`]).
 pub(crate) fn refresh_shadow_typed() {
     let mode = shadow_refresh_mode();
     if mode == ShadowRefresh::Shown {
@@ -4135,6 +4144,9 @@ fn refresh_shadows(mode: ShadowRefresh) {
         for shadows in map.values() {
             plan.items.extend(shadows.values().filter(|s| !shown || s.uses.slots.load(Ordering::Acquire) != 0).map(|s| s.source));
         }
+        if shadow_watch::on() {
+            shadow_watch::sort_out(&mut plan.items, &mut plan.watched);
+        }
         plan.spans = plan_spans(&mut plan.items);
         plan.generation = Some(generation);
     }
@@ -4164,10 +4176,28 @@ fn refresh_shadows(mode: ShadowRefresh) {
             changed += copy_if_changed(src, dst, widen) as u64;
         }
     }
-    for (sum, n) in SHADOW_REFRESHES.iter().zip([1, plan.items.len() as u64, calls, bytes, changed]) {
+    let frame = crate::frame::current();
+    for w in &mut plan.watched {
+        let Some(quiet) = w.before(frame) else { continue };
+        let (address, n, cpu, widen) = w.item;
+        calls += 1;
+        bytes += n as u64;
+        plan.one.resize(n, 0);
+        if !crate::host::read_into(address as *const u8, &mut plan.one[..n]) {
+            w.failed(frame);
+            continue;
+        }
+        // SAFETY: as above.
+        let dst = unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, widen.map_or(n, |_| n / 12 * 16)) };
+        let differs = copy_if_changed(&plan.one[..n], dst, widen);
+        changed += differs as u64;
+        w.after(quiet, differs, frame);
+    }
+    let shadows = plan.items.len() + plan.watched.len();
+    for (sum, n) in SHADOW_REFRESHES.iter().zip([1, shadows as u64, calls, bytes, changed]) {
         sum.fetch_add(n, Ordering::Relaxed);
     }
-    let note = (plan.items.len(), plan.spans.len(), calls, bytes, changed);
+    let note = (shadows, plan.spans.len(), calls, bytes, changed);
     drop(guard);
     shadow_refresh_note(note);
 }
@@ -4183,13 +4213,15 @@ static SHADOW_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The shadows sorted by address and their runs, made again when the generation moves.
 struct ShadowPlan {
     generation: Option<(u64, u64, bool)>,
-    items: Vec<(u64, usize, usize, Option<u32>)>,
+    items: Vec<ShadowSource>,
+    /// Those with a write watch, which `items` then lacks (`WINMAC_METAL_SHADOW_WATCH`).
+    watched: Vec<shadow_watch::Watched>,
     spans: Vec<(u64, usize, std::ops::Range<usize>)>,
     tmp: Vec<u8>,
     one: Vec<u8>,
 }
 static SHADOW_PLAN: Mutex<ShadowPlan> =
-    Mutex::new(ShadowPlan { generation: None, items: Vec::new(), spans: Vec::new(), tmp: Vec::new(), one: Vec::new() });
+    Mutex::new(ShadowPlan { generation: None, items: Vec::new(), watched: Vec::new(), spans: Vec::new(), tmp: Vec::new(), one: Vec::new() });
 
 /// Sorts `items` (title address, bytes, ...) by address and cuts them into runs read with one call: (start, bytes,
 /// the items in it). A shadow joins the run before it when it starts within [`SPAN_GAP`] of its end and the run stays
