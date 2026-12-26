@@ -49,6 +49,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+mod rt_copy;
+
 use super::bridge::RtDesc;
 use super::stream::{RT_BOTTOM_HEAD, RT_GEOMETRY, RT_POSITIONS_HEAD, RT_REFIT, RtGeometry, RtPass};
 use super::{Handle, Metal, Stream};
@@ -1100,6 +1102,14 @@ pub(crate) struct SizeSlot(u64);
 impl SizeSlot {
     fn take() -> Option<Arc<SizeSlot>> {
         let s = sizes()?;
+        // mac (`WINMAC_RT_COPY_SAFE`): slots whose frames have run go back to the free ones first.
+        if rt_copy::on() {
+            let ready = rt_copy::take_ready(super::memory::finished_frame());
+            let mut free = s.free.lock().unwrap_or_else(|e| e.into_inner());
+            for at in ready {
+                free.give(at, 4);
+            }
+        }
         let at = s.free.lock().unwrap_or_else(|e| e.into_inner()).take(4)?;
         // SAFETY: the slot's own dword; no build writes it until this one's is recorded.
         unsafe { s.buffer.at.add(at as usize).cast::<u32>().write_volatile(0) };
@@ -1115,7 +1125,10 @@ impl SizeSlot {
 
 impl Drop for SizeSlot {
     fn drop(&mut self) {
-        if let Some(s) = sizes() {
+        // mac (`WINMAC_RT_COPY_SAFE`): rest the slot, as the positions' ranges rest; off: give it back at once.
+        if rt_copy::on() && rests() && !cfg!(test) {
+            rt_copy::rest(crate::frame::current(), self.0);
+        } else if let Some(s) = sizes() {
             s.free.lock().unwrap_or_else(|e| e.into_inner()).give(self.0, 4);
         }
     }
@@ -1132,7 +1145,14 @@ pub(crate) fn copy_into(m: &Metal, stream: &mut Stream, dest: u64, source: u64, 
         return Vec::new();
     }
     let size = from.compacted.as_ref().map_or(0, |s| s.read());
-    let compacting = compact && compact_on() && size > 0 && size < from.object.size;
+    // mac (`WINMAC_RT_COPY_SAFE`): a refitted source's written size is stale; copy it at its full size.
+    let compacting = compact && compact_on() && rt_copy::compacts(size, from.object.size, from.updates, rt_copy::on());
+    if !compacting && compact && compact_on() && rt_copy::compacts(size, from.object.size, 0, true) {
+        let n = rt_copy::note_refitted();
+        if n.is_power_of_two() {
+            tracing::info!(copies = n, "metal rt: compacting copies made at full size, their source was refitted after its build (WINMAC_RT_COPY_SAFE)");
+        }
+    }
     if compact && compact_on() && !compacting {
         STAGE3[4].fetch_add(1, Ordering::Relaxed);
     }
