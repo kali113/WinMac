@@ -26,6 +26,8 @@ mod crash;
 pub mod descriptor_sites;
 #[cfg(windows)]
 mod after;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod bone_matrices;
 #[cfg(windows)]
 pub mod callhook;
 #[cfg(windows)]
@@ -69,10 +71,14 @@ pub use clzero::translate_clear_loops;
 pub mod kept_pipelines;
 #[cfg(windows)]
 mod insertq;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod hidden_check;
 #[cfg(windows)]
 pub mod hot_code;
 #[cfg(windows)]
 pub mod queue_turn;
+#[cfg(windows)]
+pub mod wakes;
 #[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]

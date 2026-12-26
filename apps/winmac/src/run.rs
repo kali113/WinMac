@@ -853,6 +853,17 @@ pub fn run(
         crate::path_table::install(image.base(), size);
         crate::mixer_filter::install(image.base(), size);
     }
+    // The title's bone matrices with less work (`WINMAC_BONE_MATRICES=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    unsafe { winmac_loader::bone_matrices::install(image.base(), image.info().size_of_image as usize) };
+    // The title's search for hidden objects with less work (`WINMAC_HIDDEN_CHECK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    unsafe { winmac_loader::hidden_check::install(image.base(), image.info().size_of_image as usize) };
+    // The title's job workers are woken only while a job waits (`WINMAC_WAKE_FOR_WORK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::wakes::install(image.base(), image.info().size_of_image as usize) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::handle_table::install(image.base()) };
