@@ -34,6 +34,8 @@
 //! - [`MEET`]: the group does not meet at a barrier to hand over what
 //!   nothing reads, or to go round code together that each thread can go
 //!   round by itself ([`meet`]).
+//! - [`SETTLED`]: a way to a join brings the value its own branch chose,
+//!   not the choice between two ([`settle`]).
 //!
 //! Which passes run is `emit::Options::shader_clean`
 //! (`WINMAC_SHADER_CLEAN=1`, `WINMAC_SHADER_CLEAN_PASSES`), part of the
@@ -59,6 +61,7 @@ mod meet;
 mod meet_tests;
 mod need;
 mod same;
+mod settle;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Module, Op, Term, Ty, TypeDef, V, for_each_operand, pred,
@@ -83,11 +86,14 @@ pub const TABLES: u32 = 32;
 pub const NEED: u32 = 64;
 /// Meetings of the thread group at a barrier that nothing needs ([`meet`]).
 pub const MEET: u32 = 128;
+/// The chosen value, not the choice, on the way to a join ([`settle`]). (256, 512 and 1024 are not used here.)
+pub const SETTLED: u32 = 2048;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | SETTLED;
 /// The passes a program gets when none are named: every pass but [`TABLES`], which measured no gain (Apple
-/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`).
-pub const ALL: u32 = MODULE & !TABLES;
+/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`), and [`SETTLED`], which nobody has
+/// compared in play yet.
+pub const ALL: u32 = MODULE & !(TABLES | SETTLED);
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -259,6 +265,10 @@ impl Module {
         }
         if passes & NEED != 0 && passes & DEAD != 0 {
             self.drop_dead();
+        }
+        // Last: the passes above make choices alike, and none of them brings one back.
+        if passes & SETTLED != 0 {
+            self.settle_joins(passes);
         }
     }
 
