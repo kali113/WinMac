@@ -110,6 +110,8 @@ pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
+// mac: `WINMAC_MAP_FOLD=1`, maps that do not hash with SipHash.
+mod map_fold;
 // mac: `WINMAC_MASK_COUNT=1`, log only.
 mod mask_count;
 // mac: `WINMAC_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run

@@ -247,11 +247,11 @@ struct File {
 }
 
 /// The usable files of the folder, or why the folder was not read.
-static FOLDER: OnceLock<Result<HashMap<(ReplacementHash, &'static str), File>, String>> = OnceLock::new();
+static FOLDER: OnceLock<Result<crate::map_fold::FoldMap<(ReplacementHash, &'static str), File>, String>> = OnceLock::new();
 
 /// The console layout's user-data dwords of each named program
 /// ([`note_layout`]), by the program's hash.
-static LAYOUTS: Mutex<Option<HashMap<ReplacementHash, u32>>> = Mutex::new(None);
+static LAYOUTS: Mutex<Option<crate::map_fold::FoldMap<ReplacementHash, u32>>> = Mutex::new(None);
 
 /// What `<hash>.<stage>.interface` declares, one per line (`#` begins a comment):
 /// - `user <index> group-base`: user-data dword `index` is the number of the first thread
@@ -372,7 +372,7 @@ fn named_folder(value: &std::ffi::OsStr) -> Option<PathBuf> {
 
 /// The usable files, read at the first use; `None` when the folder was not
 /// found or read, which is said once.
-fn files() -> Option<&'static HashMap<(ReplacementHash, &'static str), File>> {
+fn files() -> Option<&'static crate::map_fold::FoldMap<(ReplacementHash, &'static str), File>> {
     FOLDER
         .get_or_init(|| {
             let read = folder().and_then(|dir| read(&dir).map(compact));
@@ -518,7 +518,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     Ok(files)
 }
 
-fn compact(files: HashMap<(String, &'static str), File>) -> HashMap<(ReplacementHash, &'static str), File> {
+fn compact(files: HashMap<(String, &'static str), File>) -> crate::map_fold::FoldMap<(ReplacementHash, &'static str), File> {
     files
         .into_iter()
         .map(|((hash, stage), file)| {
@@ -887,7 +887,7 @@ pub(crate) fn note_layout(hash: &str, words: u32) {
         return;
     }
     if let Some(hash) = ReplacementHash::parse(hash) {
-        LAYOUTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(hash, words);
+        LAYOUTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(crate::map_fold::FoldMap::default).insert(hash, words);
     }
 }
 

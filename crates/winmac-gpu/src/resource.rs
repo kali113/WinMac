@@ -1471,7 +1471,7 @@ pub(crate) fn castable_metal(format: u32) -> Vec<u32> {
 /// and placed views) of one memory share one.
 #[cfg(windows)]
 static MEMORY: std::sync::Mutex<
-    Option<std::collections::HashMap<MemoryKey, std::sync::Weak<HostTexture>>>,
+    Option<crate::map_fold::FoldMap<MemoryKey, std::sync::Weak<HostTexture>>>,
 > = std::sync::Mutex::new(None);
 
 /// The host texture of the memory at `address` that `desc` describes: the
