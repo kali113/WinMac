@@ -508,10 +508,11 @@ fn pump(s: &mut State) -> u32 {
         let _building = super::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
         // `WINMAC_METAL_PUMP_WRAP_CACHE`; dropped before `_building`.
         let _wrap_cache = super::memory::pump_wrap_cache().then(super::memory::WrapCacheGuard::enter);
+        let each = crate::list::metal::barrier_chains() == 2;
         for (segment, need_barrier) in items {
             o.writes.extend_from_slice(&segment.after);
             let has_commands = !segment.stream.is_empty();
-            if step_barrier(any_commands, &mut pending_barrier, need_barrier, has_commands) {
+            if step_barrier(any_commands, &mut pending_barrier, need_barrier || each, has_commands) {
                 batch_words.barrier();
             }
             if has_commands {
