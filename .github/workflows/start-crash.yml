@@ -1,13 +1,13 @@
 # The start crash on macOS 26: what faults, and whether the fix builds and holds. On a branch of its own, never part
 # of a pull request.
-name: Start crash 2
+name: Start crash 3
 on:
   push:
-    branches: [ci/start-crash-2]
+    branches: [ci/start-crash-3]
 permissions:
   contents: read
 concurrency:
-  group: start-crash-2
+  group: start-crash-3
   cancel-in-progress: true
 jobs:
   mac:
@@ -29,7 +29,7 @@ jobs:
         working-directory: fix
         run: |
           r=0
-          for t in zero-divide mtl4-compiler-default lookup-archives archive-batch; do
+          for t in zero-divide one-compiler mtl4-compiler-default lookup-archives archive-batch; do
             echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }
           done
           exit $r
