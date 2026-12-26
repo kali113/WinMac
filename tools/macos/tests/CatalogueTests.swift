@@ -149,6 +149,8 @@ struct CatalogueTests {
                         switch option.id {
                         case upscaler.id where value.hasPrefix("fsr4-"):
                             precondition(env["WINMAC_FSR4_MODE"] == String(value.dropFirst(5)) && env[upscaler.id] == "temporal")
+                        case "WINMAC_CONSOLE" where value == "ps5-pro":
+                            precondition(env["WINMAC_CONSOLE"] == "series-x" && env["WINMAC_PRO_LOOK"] == (Settings.proLook ? "1" : nil))
                         case wineRuntime.id:
                             precondition(env["WINMAC_ARM64_TRANSLATOR"] == String(value.dropFirst(6)) && env["WINMAC_WINE_ARM64"] == "1")
                         case _ where Settings.onWhenSet.contains(option.id) && value == "0":

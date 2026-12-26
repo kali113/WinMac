@@ -26,6 +26,8 @@ mod crash;
 pub mod descriptor_sites;
 #[cfg(windows)]
 mod after;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod bone_matrices;
 #[cfg(windows)]
 pub mod callhook;
 #[cfg(windows)]
@@ -51,6 +53,8 @@ pub mod wide;
 mod patch;
 pub mod prepare;
 pub(crate) mod publish;
+#[cfg(any(windows, test))]
+mod whole_pages;
 pub mod resolve;
 #[cfg(windows)]
 mod stacks;
@@ -64,15 +68,37 @@ mod tls;
 mod clzero;
 #[cfg(windows)]
 pub use clzero::translate_clear_loops;
+// Pipeline objects kept by thread (`WINMAC_KEPT_PIPELINES`).
+#[cfg(windows)]
+pub mod kept_pipelines;
 #[cfg(windows)]
 mod insertq;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod hidden_check;
 #[cfg(windows)]
 pub mod hot_code;
+#[cfg(windows)]
+pub mod queue_turn;
+#[cfg(windows)]
+pub mod wakes;
 #[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
+// Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+#[cfg(windows)]
+pub mod title_loops;
 pub mod scene;
+#[cfg(windows)]
+pub mod wait_events;
+#[cfg(windows)]
+pub mod texture_records;
+#[cfg(windows)]
+pub mod stale_jobs;
+#[cfg(windows)]
+pub mod empty_reads;
+#[cfg(windows)]
+pub mod first_level;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]

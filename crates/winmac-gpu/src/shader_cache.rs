@@ -225,6 +225,13 @@ pub fn code_table_loads() -> bool {
     crate::mac_switches::code_table_loads()
 }
 
+/// Whether table constants are read as constant buffers
+/// (`winmac_shader::emit::Options::fast_constants`,
+/// `WINMAC_FAST_CONSTANTS=1`; the rule is in `mac_switches`).
+pub fn fast_constants() -> bool {
+    crate::mac_switches::fast_constants()
+}
+
 /// Whether the dwords of one console load are read four a call
 /// (`winmac_shader::emit::Options::wide_loads`, `WINMAC_SHADER_OPT=64`;
 /// the rule is in `mac_switches`).
@@ -466,6 +473,71 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_LIGHT_DESCALAR=1`; off, nothing.
+    let key = if options.light_descalar {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"light descalar v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_LAZY_MAT_SINK=1`; off, nothing.
+    let key = if options.lazy_mat_sink != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lazy mat sink v1");
+        h.update(&[options.lazy_mat_sink]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_REMAT_RO=1`; off, nothing.
+    let key = if options.remat_ro {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"remat ro v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_REMAT_CHEAP=1`; off, nothing.
+    let key = if options.remat_cheap {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"remat cheap v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_TGSM_SPILL`; off, nothing.
+    let key = if options.tgsm_spill != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"tgsm spill v1");
+        h.update(&[options.tgsm_spill]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_FIRST_LANE=1`; off, nothing.
+    let key = if options.first_lane {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first lane v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And `WINMAC_TYPED_FUSE=1`; off, nothing.
+    let key = if options.typed_fuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"typed fuse v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -581,6 +653,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And fewer barriers around LDS (`WINMAC_LDS_WAITS=1`); off, nothing.
+    let key = if options.lds_waits {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lds waits 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And descriptor dwords read as data (`WINMAC_DESCRIPTOR_AS_DATA=1`):
     // a program it translates is refused without it. Off, nothing.
     let key = if options.descriptor_as_data {
@@ -627,6 +708,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
         let mut h = blake3::Hasher::new();
         h.update(&key);
         h.update(b"code table loads");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And table constants read as constant buffers
+    // (`WINMAC_FAST_CONSTANTS=1`); off, nothing.
+    let key = if options.fast_constants {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"fast constants v1");
         *h.finalize().as_bytes()
     } else {
         key
@@ -976,6 +1067,13 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         native_f16: crate::mac_switches::native_f16(),
         f16_lean: crate::mac_switches::f16_lean(),
         f16_const: crate::mac_switches::f16_const(),
+        light_descalar: crate::mac_switches::light_descalar(),
+        lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
+        remat_ro: crate::mac_switches::remat_ro(),
+        remat_cheap: crate::mac_switches::remat_cheap(),
+        tgsm_spill: crate::mac_switches::tgsm_spill(),
+        first_lane: crate::mac_switches::first_lane(),
+        typed_fuse: crate::mac_switches::typed_fuse(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -983,12 +1081,14 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         ray_own_lanes: crate::mac_switches::ray_own_lanes(),
         bvh_branch: crate::mac_switches::bvh_branch(),
         lds_rounds: crate::mac_switches::lds_rounds(),
+        lds_waits: crate::mac_switches::lds_waits(),
         descriptor_as_data: descriptor_as_data(),
         halves_whole_wave: crate::mac_switches::whole_wave(),
         // Per program (`host_shader_with`, `WINMAC_HALVES_WHOLE_WAVE_LDS`).
         halves_whole_wave_no_lds: false,
         halves_group_skip: crate::mac_switches::group_skip(),
         code_table_loads: crate::mac_switches::code_table_loads(),
+        fast_constants: crate::metal::on() && crate::mac_switches::fast_constants(),
         cross_page_reads: crate::mac_switches::cross_page_reads(),
         // Per program (`host_shader_with`, `WINMAC_EXPOSURE_REALTIME`).
         frame_seconds_at: None,
@@ -1072,7 +1172,8 @@ fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
     let hash = blake3::hash(container).to_hex();
     let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
     let edit = |old: &[u32], new: &[u32], places| CodeEdit { old: bytes(old), new: bytes(new), places };
-    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE)) {
+    // Not beside reflections at the full size: every pixel owns a ray then, and that program gets its corrections instead.
+    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE) && !crate::full_reflections::on()) {
         return Some(falloff_words(times).iter().map(|(old, new, places)| edit(old, new, *places)).collect());
     }
     let of_program = RAIN_LAYER.iter().filter(|(h, ..)| rain && hash.starts_with(h));
@@ -1155,6 +1256,8 @@ pub(crate) fn host_shader_with(
     options = crate::legacy_mul::options_for(options, || [Some(*blake3::hash(container).as_bytes())]);
     // The programs of the kept indirect light, with the console's number limits (`WINMAC_LIGHT_LIMITS`).
     options = crate::light_limits::options_for(options, container);
+    // The programs whose lanes go round what they do not need (`WINMAC_LANE_BRANCHES`).
+    options = crate::lane_branches::options_for(options, || *blake3::hash(container).as_bytes());
     // The screen effects left out at the switches' request (`crate::postfx`): only a program
     // they change is translated without them, under a key of its own (below).
     let strips = crate::postfx::strips(container);
@@ -1166,15 +1269,30 @@ pub(crate) fn host_shader_with(
     let fog = fog_fix_on() && winmac_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
     // The makeup blur's reads stop at their view's end (`winmac_shader::emit::with_view_ends`), likewise.
     let bounded = makeup_fix_on() && winmac_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
+    // The reflections' programs made for the full render size as well, under a key of their own (below).
+    let full = crate::full_reflections::on()
+        && winmac_shader::emit::full_reflections_for(&blake3::hash(container).to_hex()[..16]);
     let translate = |c: &[u8]| {
         // The water's and the fog classifier's fixes wrap every translation of this program (below).
         let translate = |opts: winmac_shader::emit::Options| {
             winmac_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
-            let made = winmac_shader::emit::with_postfx_strips(strips, || {
-                winmac_shader::emit::with_water_fixes(water || fog, || {
-                    winmac_shader::emit::with_view_ends(bounded, || winmac_shader::emit::translate_with(c, opts))
+            let make = |full| {
+                winmac_shader::emit::with_postfx_strips(strips, || {
+                    winmac_shader::emit::with_water_fixes(water || fog, || {
+                        winmac_shader::emit::with_view_ends(bounded, || {
+                            winmac_shader::emit::with_full_reflections(full, || winmac_shader::emit::translate_with(c, opts))
+                        })
+                    })
                 })
-            });
+            };
+            let made = match make(full) {
+                // Better the program as it is, with its faults at the full size, than none.
+                Err(why) if full => {
+                    tracing::warn!(hash = %&blake3::hash(c).to_hex()[..16], %why, "WINMAC_FULL_REFLECTIONS: this program is translated as it is");
+                    make(false)
+                }
+                made => made,
+            };
             winmac_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
                 tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "a program changed for WINMAC_RAIN_LAYER or WINMAC_GLASS_SMOOTH translated");
@@ -1284,6 +1402,15 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = ended.as_ref().unwrap_or(build);
+    // A program made for reflections at the full render size: its own key over that one.
+    let filled = full.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "full size reflections in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"full reflections 1");
+        *h.finalize().as_bytes()
+    });
+    let build = filled.as_ref().unwrap_or(build);
     match CACHE.get() {
         Some(cache) => cached(cache, build, container, translate),
         None => (translate(container), false),
@@ -1872,6 +1999,61 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_keys_on_light_descalar() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { light_descalar: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_lazy_mat_sink() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { lazy_mat_sink: 1, ..off };
+        let two = winmac_shader::emit::Options { lazy_mat_sink: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_remat_ro() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { remat_ro: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_remat_cheap() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { remat_cheap: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_each_tgsm_spill_level() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { tgsm_spill: 1, ..off };
+        let two = winmac_shader::emit::Options { tgsm_spill: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_first_lane() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { first_lane: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_typed_fuse() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { typed_fuse: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
     fn the_cache_keys_on_f16_lean_native_f16_and_fast_minmax() {
         let off = winmac_shader::emit::Options::default();
         assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { f16_lean: true, ..off }));
@@ -1926,6 +2108,16 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(two));
         assert_ne!(translation_build(one), translation_build(two));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { bvh_branch: 0, ..off }));
+    }
+
+    /// `WINMAC_LDS_WAITS` changes the translation, so the cache keys on it;
+    /// off, the key is the one without it.
+    #[test]
+    fn the_cache_keys_on_lds_waits() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { lds_waits: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { lds_waits: false, ..off }));
     }
 
     /// `WINMAC_DESCRIPTOR_AS_DATA` changes the translation, so the cache
@@ -2047,6 +2239,17 @@ mod tests {
         let lean = winmac_shader::emit::Options { f16_lean: true, ..off };
         assert_ne!(translation_build(lean), translation_build(winmac_shader::emit::Options { f16_const: true, ..lean }));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { f16_const: false, ..off }));
+    }
+
+    /// Table constants read as constant buffers (`Options::fast_constants`)
+    /// change translations, so the cache keys on them; off, the key is the
+    /// one without.
+    #[test]
+    fn the_cache_keys_on_fast_constants() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { fast_constants: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { fast_constants: false, ..off }));
     }
 
     /// f16 results through the host's conversion (`Options::f16_host`)

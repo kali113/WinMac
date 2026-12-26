@@ -55,6 +55,9 @@ pub mod bvh;
 mod capture;
 #[cfg(any(windows, test))]
 mod caption;
+// mac: `WINMAC_CHARACTER_GRAPH`, off by default. Plain std, so its tests run everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod character_graph;
 
 /// The game window's base caption: the version, and the Git revision that `tools/macos/winmac.sh` passes in
 /// `WINMAC_REVISION`. Read at run time, not built in: a built-in revision made every commit rebuild and relink
@@ -95,6 +98,8 @@ mod composite;
 #[cfg(windows)]
 mod compute;
 pub mod console;
+// mac: `WINMAC_COPY_DIRECT=1`, the title's short copies without Wine.
+mod copy_direct;
 // mac: `WINMAC_COPY_BACK_RACE_COUNT=1`, a count only; plain std, so its
 // tests run everywhere.
 #[cfg(any(windows, test))]
@@ -137,6 +142,8 @@ pub mod title_defaults;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
+// The sleep of a thread that waits for a fence's value in memory (`WINMAC_FENCE_SLEEP`).
+pub mod fence_sleep;
 // mac: plain std, so its tests run everywhere.
 #[cfg(windows)]
 mod heap_worker;
@@ -199,6 +206,7 @@ pub mod mips;
 // mac: the settings menu's panel and what it changes while the title runs; plain std, so their tests run everywhere.
 pub mod live;
 pub mod advisor;
+pub mod stall;
 pub mod overlay;
 
 /// mac, diagnostics (`WINMAC_METAL_HITCH_STACKS`): has `dump` called while
@@ -262,6 +270,7 @@ pub mod shader_cache;
 mod legacy_mul;
 #[cfg(any(windows, target_os = "macos"))]
 mod light_limits;
+mod lane_branches;
 
 /// Translation settings shared by a launch and its offline shader pass.
 #[cfg(any(windows, target_os = "macos"))]
@@ -293,6 +302,10 @@ mod shader_replace;
 /// Screen effects left out at the switches' request (the screen-effect rows).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod postfx;
+// `WINMAC_FULL_REFLECTIONS`; plain std, so its test runs everywhere.
+pub mod full_reflections;
+// `WINMAC_PRO_LOOK`; plain std, so its tests run everywhere.
+pub mod pro_look;
 pub mod photo;
 // mac: native HDR10 output (`WINMAC_HDR=1`); its policy is plain std, so its tests run everywhere.
 pub mod hdr;

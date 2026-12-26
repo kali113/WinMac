@@ -153,7 +153,8 @@ pub(crate) struct MetalTexture {
     /// Heap slots that show it now, by their view's first level (0, 1, 2, 3
     /// or coarser): for [`refit`] and the census.
     slot_levels: [AtomicU32; 4],
-    views: RwLock<HashMap<ViewKey, Object>>,
+    /// Its views by what they show, and whether only their resource id may be used ([`MetalTexture::view_id`]).
+    views: RwLock<HashMap<(ViewKey, bool), Object>>,
     /// Finest mip levels the title has that this texture leaves out
     /// (`WINMAC_METAL_TEX_MIP_DROP`, memory on small Macs): level `n` of the
     /// title is level `n - drop` here. `width`, `height` and `mips` stay the
@@ -1415,6 +1416,95 @@ static NEXT_CHECK: AtomicU64 = AtomicU64::new(0);
 /// written, and of the rest (untracked memory) the next [`CHECKS_PER_FRAME`]
 /// in turn whose checksum changed; the staging memory to keep until the GPU
 /// has run it.
+/// `WINMAC_UPLOAD_ASSIST_UNTRIED=1`: opt-in routing of mid-frame
+/// [`refresh_untried`] dirty texture detiling through LPT bin-packing and the
+/// dedicated `WINMAC_UPLOAD_ASSIST` helper pool instead of the global rayon
+/// pool.
+fn upload_assist_untried_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_UPLOAD_ASSIST_UNTRIED");
+        if on {
+            tracing::info!("WINMAC_UPLOAD_ASSIST_UNTRIED=1: routing mid-frame untried uploads through LPT packing and upload assist helpers");
+        }
+        on
+    })
+}
+
+/// LPT greedy bin-packing of `weights` across `workers` buckets so large
+/// streamed textures balance evenly instead of stacking on one core.
+fn pack_lpt_buckets(weights: &[u64], workers: usize) -> Vec<Vec<usize>> {
+    let mut order: Vec<(usize, u64)> = weights.iter().copied().enumerate().collect();
+    order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+    let mut buckets: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
+    let mut loads = vec![0u64; workers];
+    for (idx, weight) in order {
+        let best = loads
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &l)| l)
+            .map_or(0, |(b, _)| b);
+        buckets[best].push(idx);
+        loads[best] = loads[best].saturating_add(weight);
+    }
+    buckets
+}
+
+fn detile_work_lpt(work: Vec<DirtyWork>, stream: &mut Stream) -> Vec<Staging> {
+    if work.is_empty() {
+        return Vec::new();
+    }
+    if !here::stays(&work) {
+        let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
+        let weights: Vec<u64> = work
+            .iter()
+            .map(|dw| {
+                u64::from(dw.tex.width.max(1))
+                    * u64::from(dw.tex.height.max(1))
+                    * u64::from(dw.tex.depth_or_layers.max(1))
+            })
+            .collect();
+        let buckets = pack_lpt_buckets(&weights, workers);
+        let encode = |jobs: &[DirtyWork], bucket: &[usize]| {
+            let mut cmds = Vec::new();
+            let mut batch = StagingBatch::default();
+            for &position in bucket {
+                let job = &jobs[position];
+                job.tex.detile_dirty(job, &mut cmds, &mut batch);
+            }
+            (cmds, batch.finish())
+        };
+        let retained;
+        let results = if let Some(pool) = assist::pool() {
+            retained = Arc::new(work);
+            let jobs = retained.clone();
+            pool.run(workers, move |index| encode(&jobs, &buckets[index]))
+        } else {
+            buckets.into_par_iter().map(|bucket| encode(&work, &bucket)).collect()
+        };
+        let mut stagings = Vec::new();
+        for (cmds, staging) in results {
+            for c in cmds {
+                stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
+            }
+            if let Some(s) = staging {
+                stagings.push(s);
+            }
+        }
+        stagings
+    } else {
+        let mut cmds = Vec::new();
+        let mut batch = StagingBatch::default();
+        for dw in &work {
+            dw.tex.detile_dirty(dw, &mut cmds, &mut batch);
+        }
+        for c in cmds {
+            stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
+        }
+        batch.finish().into_iter().collect()
+    }
+}
+
 /// Uploads any newly bound CPU-fed textures queued by mid-frame `sync_heaps`
 /// that have not been tried yet in `frame`.
 pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
@@ -1458,6 +1548,9 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     }
     if work.is_empty() {
         return Vec::new();
+    }
+    if upload_assist_untried_on() {
+        return detile_work_lpt(work, stream);
     }
     if !here::stays(&work) {
         let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
@@ -1663,73 +1756,7 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     }
     // Phase 2 (parallel): read memory, hash/detile dirty subresources/rows with
     // zero `watch` locks held.
-    let stagings: Vec<Staging> = if work.is_empty() {
-        Vec::new()
-    } else if !here::stays(&work) {
-        let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
-        // LPT greedy bin-packing by estimated pixel count so large streamed
-        // textures balance across workers instead of stacking on one core.
-        let mut order: Vec<(usize, u64)> = work
-            .iter()
-            .enumerate()
-            .map(|(i, dw)| {
-                let w = u64::from(dw.tex.width.max(1))
-                    * u64::from(dw.tex.height.max(1))
-                    * u64::from(dw.tex.depth_or_layers.max(1));
-                (i, w)
-            })
-            .collect();
-        order.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-        let mut buckets: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
-        let mut loads = vec![0u64; workers];
-        for (idx, weight) in order {
-            let best = loads
-                .iter()
-                .enumerate()
-                .min_by_key(|&(_, &l)| l)
-                .map_or(0, |(b, _)| b);
-            buckets[best].push(idx);
-            loads[best] = loads[best].saturating_add(weight);
-        }
-        let encode = |jobs: &[DirtyWork], bucket: &[usize]| {
-            let mut cmds = Vec::new();
-            let mut batch = StagingBatch::default();
-            for &position in bucket {
-                let job = &jobs[position];
-                job.tex.detile_dirty(job, &mut cmds, &mut batch);
-            }
-            (cmds, batch.finish())
-        };
-        let retained;
-        let results = if let Some(pool) = assist::pool() {
-            retained = Arc::new(work);
-            let jobs = retained.clone();
-            pool.run(workers, move |index| encode(&jobs, &buckets[index]))
-        } else {
-            buckets.into_par_iter().map(|bucket| encode(&work, &bucket)).collect()
-        };
-        let mut stagings = Vec::new();
-        for (cmds, staging) in results {
-            for c in cmds {
-                stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
-            }
-            if let Some(s) = staging {
-                stagings.push(s);
-            }
-        }
-        stagings
-    } else {
-        let mut cmds = Vec::new();
-        let mut batch = StagingBatch::default();
-        for dw in &work {
-            dw.tex.detile_dirty(dw, &mut cmds, &mut batch);
-        }
-        for c in cmds {
-            stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
-        }
-        batch.finish().into_iter().collect()
-    };
-    stagings
+    detile_work_lpt(work, stream)
 }
 
 /// [`MetalTexture::take_dirty`] of every texture of
@@ -2948,6 +2975,12 @@ pub(crate) fn keep_all_mips(t: &MetalTexture) {
 }
 
 impl MetalTexture {
+    /// How many heap slots show it, and how many show each of its first levels (the fourth: that or a later one).
+    #[cfg(test)]
+    pub(crate) fn slots_showing(&self) -> (usize, [u32; 4]) {
+        (self.live_slots.load(Ordering::Relaxed), self.slot_levels.each_ref().map(|n| n.load(Ordering::Relaxed)))
+    }
+
     /// Out of `TEXTURES`: a kept entry of a view of it is not used again.
     pub(crate) fn is_evicted(&self) -> bool {
         self.evicted.load(Ordering::Acquire)
@@ -3577,6 +3610,16 @@ impl MetalTexture {
     /// with optional channel `swizzle` (0: identity); the texture itself when
     /// that is all of it in its own format with identity swizzle.
     pub(crate) fn view(&self, key: ViewKey) -> Option<Object> {
+        self.view_as(key, false)
+    }
+
+    /// The resource id of [`Self::view`]'s view, for a heap entry. With `WINMAC_METAL_VIEW_POOL=1` no object need
+    /// stand behind it: such a view is kept apart from those lists draw into and copy from.
+    pub(crate) fn view_id(&self, key: ViewKey) -> Option<u64> {
+        self.view_as(key, super::view_pool_on()).map(|v| v.resource_id)
+    }
+
+    fn view_as(&self, key: ViewKey, id_only: bool) -> Option<Object> {
         let (format, kind, level, levels, slice, slices, swizzle) = key;
         // mac (`WINMAC_METAL_SMALL_ATOMICS`): the format the views of one kept wide have.
         let format = match self.small_format() {
@@ -3602,7 +3645,7 @@ impl MetalTexture {
             let (first, end) = (level.max(self.drop) - self.drop, (level + levels).max(self.drop + 1) - self.drop);
             (first, end - first)
         };
-        let key = (format, kind, level, levels, slice, slices, swizzle);
+        let key = ((format, kind, level, levels, slice, slices, swizzle), id_only);
         if format == self.format
             && kind == self.kind
             && level == 0
@@ -3629,6 +3672,7 @@ impl MetalTexture {
             slice: u64::from(slice),
             slices: u64::from(slices),
             swizzle,
+            ok: if id_only { super::bridge::VIEW_ID_ONLY } else { 0 },
             ..Default::default()
         })?;
         views.insert(key, v);
@@ -5260,5 +5304,22 @@ mod tests {
         }
         drain_depth_twin_pool();
         assert!(DEPTH_TWIN_POOL.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
+    }
+
+    #[test]
+    fn lpt_buckets_balance_large_textures_across_workers() {
+        let weights = [100, 100, 100, 10, 10, 10, 400, 350, 300];
+        let buckets = pack_lpt_buckets(&weights, 3);
+        assert_eq!(buckets.len(), 3);
+        let mut seen: Vec<usize> = buckets.iter().flatten().copied().collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..weights.len()).collect::<Vec<_>>());
+        let loads: Vec<u64> = buckets
+            .iter()
+            .map(|b| b.iter().map(|&i| weights[i]).sum())
+            .collect();
+        let max_load = *loads.iter().max().unwrap();
+        let min_load = *loads.iter().min().unwrap();
+        assert!(max_load - min_load <= 100, "unbalanced LPT loads: {loads:?}");
     }
 }

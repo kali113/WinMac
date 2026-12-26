@@ -690,6 +690,13 @@ pub fn run(
         Console::SeriesS => winmac_hle::console::Console::SeriesS,
     });
     println!("console        {}", winmac_hle::console::current().name());
+    if winmac_gpu::pro_look::on() {
+        println!(
+            "pro look       on: the title's picture settings turned up (WINMAC_PRO_LOOK=1), {}{}",
+            if winmac_gpu::pro_look::rays() { "those of its rays too" } else { "but for those of its rays, which this run doesn't trace" },
+            if matches!(console, Console::SeriesS) { "; it is meant for Series X (WINMAC_CONSOLE=series-x)" } else { "" },
+        );
+    }
     let dlls = winmac_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());
@@ -829,9 +836,19 @@ pub fn run(
     // (`WINMAC_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
+    // The small network of the main characters in two GPU jobs (`WINMAC_CHARACTER_GRAPH=1`, native Metal).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::character_graph::install(image.base(), image.info().size_of_image as usize) };
+    // The title's wait for the GPU sleeps until the fence moves (`WINMAC_FENCE_SLEEP=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(windows)]
+    unsafe { crate::fence_sleep::install(image.base(), image.info().size_of_image as usize) };
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };
+    // A thread that waits for its turn in a queue of the title's gives up its core (`WINMAC_QUEUE_TURN=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::queue_turn::install(image.base(), image.info().size_of_image as usize) };
     // The title's sound output stays open over a short stall (`WINMAC_AUDIO_PATIENCE_MS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_hle::modules::audio::patience::install(image.base(), image.info().size_of_image as usize) };
@@ -843,9 +860,47 @@ pub fn run(
         crate::path_table::install(image.base(), size);
         crate::mixer_filter::install(image.base(), size);
     }
+    // The title's bone matrices with less work (`WINMAC_BONE_MATRICES=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    unsafe { winmac_loader::bone_matrices::install(image.base(), image.info().size_of_image as usize) };
+    // The title's search for hidden objects with less work (`WINMAC_HIDDEN_CHECK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(target_arch = "x86_64")]
+    unsafe { winmac_loader::hidden_check::install(image.base(), image.info().size_of_image as usize) };
+    // The title's job workers are woken only while a job waits (`WINMAC_WAKE_FOR_WORK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::wakes::install(image.base(), image.info().size_of_image as usize) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::handle_table::install(image.base()) };
+    // `WINMAC_JOB_BATCHES=<n>`: room for n times as many batches of jobs at once.
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::job_batches::install(image.base()) };
+    // Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::title_loops::install(image.base(), image.info().size_of_image as usize) };
+    // Each thread keeps the pipeline objects the title's lookup gave it (`WINMAC_KEPT_PIPELINES`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::kept_pipelines::install(image.base(), image.info().size_of_image as usize) };
+    // The title's wait events and table locks do not run out (`WINMAC_WAIT_EVENTS=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::wait_events::install(image.base()) };
+    // The texture streaming's pool of records made larger (`WINMAC_TEXTURE_ROOM=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::texture_records::install(image.base()) };
+    // A job whose object is gone is left out (`WINMAC_STALE_JOB_GUARD=1`).
+    let constants = winmac_loader::stale_jobs::constant_data(
+        image.info().sections.iter().map(|s| (s.name.as_str(), s.rva, s.virtual_size)),
+    );
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::stale_jobs::install(image.base(), constants) };
+    // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
+    // Two stops in the texture streaming (`WINMAC_MIP_GUARDS=1`; the other half is in `crate::mips`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::first_level::install(image.base()) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
@@ -877,9 +932,16 @@ pub fn run(
             false,
         );
     }
+    // `WINMAC_FULL_CAMERA_TURN=1`: motion vectors have the camera's whole turn.
+    crate::camera_turn::install(image.base(), image.info().size_of_image as usize);
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
+    // `WINMAC_EFFECTS_AT_SOURCE=1`: effects the player leaves out are left out by the title itself.
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::effects_at_source::install(image.base()) };
     crate::hooks::title_settings(image.base());
+    // `WINMAC_PROBE_SPACING_FIX=1`: the light probes' finest spacing ends with the finest quality.
+    crate::probe_spacing::install(image.base(), image.info().size_of_image as usize);
     crate::gi_ultra::install(image.base(), image.info().size_of_image as usize);
     // `WINMAC_CULL_AREA_FIX=1`: the far corners of the title's full-detail area in double precision.
     // SAFETY: mapped title image, no title thread runs yet.

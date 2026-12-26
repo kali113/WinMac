@@ -643,3 +643,31 @@ fn random_groups_do_what_they_did() {
     assert!(barriers[1] * 3 < barriers[0] * 2, "{barriers:?}");
     assert!(met[1] * 3 < met[0] * 2, "{met:?}");
 }
+
+/// [`super::lanes`] on the same groups: no lane does anything else, no wave comes to a barrier alone, and lanes run less.
+#[test]
+fn random_groups_do_what_they_did_with_own_branches() {
+    let (mut skips, mut reads) = (0, [0; 2]);
+    for seed in 1..=240 {
+        for clean in [0, ALL] {
+            let what = format!("program {seed}, own branches after {clean}");
+            let Kit { mut m, b, size, .. } = random_group(seed);
+            m.terminate(b, Term::Ret);
+            m.optimise(clean);
+            let run = |m: &Module| [(3, false), (5 | 1 << 63, true), (7 | 1 << 63, false), (17 | 1 << 63, true)].map(|(seed, back)| Group::run(m, seed, size, back));
+            let before = run(&m);
+            skips += m.skip_unneeded_from(1);
+            super::check::ssa(&m).unwrap_or_else(|e| panic!("{what}: {e}"));
+            for (a, b) in before.iter().zip(&run(&m)) {
+                assert_eq!(differs(a, b), None, "{what}");
+                if !a.cut && a.fault.is_none() {
+                    reads[0] += a.reads;
+                    reads[1] += b.reads;
+                }
+            }
+            m.write();
+        }
+    }
+    assert!(skips > 400, "{skips} own branches");
+    assert!(reads[1] <= reads[0], "{reads:?}");
+}

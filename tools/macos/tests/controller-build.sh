@@ -18,7 +18,7 @@ prepare() {
   local prefix="$fixture/target/wine-cx" obj="$fixture/target/crossover/build"
   local src="$fixture/target/crossover/sources/wine"
   mkdir -p "$src/dlls/win32u" "$obj/include" "$prefix/bin" \
-    "$prefix/lib/wine/x86_64-unix" "$prefix/lib/external/D3DMetal.framework" \
+    "$prefix/lib/wine/x86_64-unix" "$prefix/lib/wine/x86_64-windows" "$prefix/lib/external/D3DMetal.framework" \
     "$fixture/target/deps/lib"
   print '/* winmac-macos fallback */' > "$src/dlls/win32u/vulkan.c"
   print 'old configuration' > "$obj/Makefile"
@@ -45,7 +45,9 @@ set -eu
 for target in "$@"; do
   case "$target" in
     -j*) ;;
-    server/wineserver|dlls/ntdll/ntdll.so|dlls/winebus.sys/winebus.so|dlls/winecoreaudio.drv/winecoreaudio.so)
+    server/wineserver|dlls/ntdll/ntdll.so|dlls/ntdll/x86_64-windows/ntdll.dll|dlls/winebus.sys/winebus.so| \
+    dlls/winecoreaudio.drv/winecoreaudio.so|dlls/winemac.drv/winemac.so|dlls/mmdevapi/x86_64-windows/mmdevapi.dll| \
+    dlls/setupapi/x86_64-windows/setupapi.dll)
       mkdir -p "$(dirname "$target")"
       printf 'rebuilt %s\n' "$target" > "$target" ;;
     *) echo "unexpected full build/install: $target" >&2; exit 1 ;;

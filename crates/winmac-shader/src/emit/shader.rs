@@ -111,6 +111,153 @@ pub fn mesh_memory_why() -> Option<&'static str> {
     MESHES_WHY.take()
 }
 
+thread_local! {
+    /// `emit::Options::light_descalar` for the programs this thread makes (mac).
+    static LIGHT_DESCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::light_descalar` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct LightDescalarScope(bool);
+
+impl LightDescalarScope {
+    pub(crate) fn new(on: bool) -> Self {
+        LightDescalarScope(LIGHT_DESCALAR.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for LightDescalarScope {
+    fn drop(&mut self) {
+        LIGHT_DESCALAR.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::lazy_mat_sink` for the programs this thread makes (mac).
+    static LAZY_MAT_SINK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::lazy_mat_sink` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct LazyMatScope(u8);
+
+impl LazyMatScope {
+    pub(crate) fn new(level: u8) -> Self {
+        LazyMatScope(LAZY_MAT_SINK.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for LazyMatScope {
+    fn drop(&mut self) {
+        LAZY_MAT_SINK.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::remat_ro` for the programs this thread makes (mac).
+    static REMAT_RO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::remat_ro` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct RematRoScope(bool);
+
+impl RematRoScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RematRoScope(REMAT_RO.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for RematRoScope {
+    fn drop(&mut self) {
+        REMAT_RO.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::remat_cheap` for the programs this thread makes (mac).
+    static REMAT_CHEAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::remat_cheap` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct RematCheapScope(bool);
+
+impl RematCheapScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RematCheapScope(REMAT_CHEAP.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for RematCheapScope {
+    fn drop(&mut self) {
+        REMAT_CHEAP.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::tgsm_spill` for the programs this thread makes (mac).
+    static TGSM_SPILL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::tgsm_spill` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct TgsmSpillScope(u8);
+
+impl TgsmSpillScope {
+    pub(crate) fn new(level: u8) -> Self {
+        TgsmSpillScope(TGSM_SPILL.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for TgsmSpillScope {
+    fn drop(&mut self) {
+        TGSM_SPILL.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::first_lane` for the programs this thread makes (mac).
+    static FIRST_LANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::first_lane` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct FirstLaneScope(bool);
+
+impl FirstLaneScope {
+    pub(crate) fn new(on: bool) -> Self {
+        FirstLaneScope(FIRST_LANE.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for FirstLaneScope {
+    fn drop(&mut self) {
+        FIRST_LANE.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
+    /// `emit::Options::typed_fuse` for the programs this thread makes (mac).
+    static TYPED_FUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::typed_fuse` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct TypedFuseScope(bool);
+
+impl TypedFuseScope {
+    pub(crate) fn new(on: bool) -> Self {
+        TypedFuseScope(TYPED_FUSE.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for TypedFuseScope {
+    fn drop(&mut self) {
+        TYPED_FUSE.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -189,6 +336,10 @@ pub const NULL_STRUCTURE_VIEW: u32 = HEAP_VIEWS - 4;
 pub const MESH_VERTICES: u32 = 3;
 /// The register of its indices: `u4` in [`MEMORY_SPACE`].
 pub const MESH_INDICES: u32 = 4;
+/// The heap index of a view of memory that is always there, whatever it
+/// holds: what `lower::constants` reads in place of an empty constant
+/// buffer, before it gives 0 (native Metal backend only).
+pub const READABLE_VIEW: u32 = HEAP_VIEWS - 5;
 /// The view-mark table's register: `t2` (a raw root SRV) in
 /// [`MEMORY_SPACE`] (`emit`, "Write marks").
 pub const VIEW_MARKS: u32 = 2;
@@ -380,6 +531,20 @@ pub(crate) struct Shader {
     /// registers of the buffers it has for that (`true`: written).
     pub mesh_memory: bool,
     mesh_buffers: Vec<(u32, bool)>,
+    /// `emit::Options::light_descalar`, from the thread's [`LightDescalarScope`] (mac).
+    pub light_descalar: bool,
+    /// `emit::Options::lazy_mat_sink`, from the thread's [`LazyMatScope`] (mac).
+    pub lazy_mat_sink: u8,
+    /// `emit::Options::remat_ro`, from the thread's [`RematRoScope`] (mac).
+    pub remat_ro: bool,
+    /// `emit::Options::remat_cheap`, from the thread's [`RematCheapScope`] (mac).
+    pub remat_cheap: bool,
+    /// `emit::Options::tgsm_spill`, from the thread's [`TgsmSpillScope`] (mac).
+    pub tgsm_spill: u8,
+    /// `emit::Options::first_lane`, from the thread's [`FirstLaneScope`] (mac).
+    pub first_lane: bool,
+    /// `emit::Options::typed_fuse`, from the thread's [`TypedFuseScope`] (mac).
+    pub typed_fuse: bool,
 }
 
 impl Shader {
@@ -450,6 +615,13 @@ impl Shader {
             rect_corners: RECTS.get(),
             mesh_memory: MESHES.get(),
             mesh_buffers: Vec::new(),
+            light_descalar: LIGHT_DESCALAR.with(|c| c.get()),
+            lazy_mat_sink: LAZY_MAT_SINK.with(|c| c.get()),
+            remat_ro: REMAT_RO.with(|c| c.get()),
+            remat_cheap: REMAT_CHEAP.with(|c| c.get()),
+            tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
+            first_lane: FIRST_LANE.with(|c| c.get()),
+            typed_fuse: TYPED_FUSE.with(|c| c.get()),
         }
     }
 
@@ -942,10 +1114,48 @@ impl Shader {
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
+        #[cfg(test)]
+        opt::views::note(&self.m);
         if passes != 0 {
             self.m.optimise(passes);
         }
-        // Mac (`Options::first_reads`): after them, so that what they leave out keeps no read.
+        // Mac (`Options::first_lane`): after the clean-up, which leaves fewer reads.
+        if self.first_lane {
+            let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
+            self.m.first_lane(group);
+        }
+        // Mac (`Options::typed_fuse`): after the clean-up, which would undo it.
+        if self.typed_fuse {
+            self.m.typed_fuse();
+        }
+        // Mac (`Options::light_descalar`): after the clean-up, which would undo it.
+        if self.light_descalar && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
+            self.m.light_descalar();
+        }
+        // Mac (`Options::lazy_mat_sink`): after the clean-up, which would undo it.
+        if self.lazy_mat_sink != 0 {
+            self.m.lazy_mat_sink(self.lazy_mat_sink);
+        }
+        // Mac (`Options::remat_ro`): after the clean-up, which would undo it.
+        if self.remat_ro {
+            self.m.remat_ro(self.pixel);
+        }
+        // Mac (`Options::remat_cheap`): after the clean-up, which would undo it.
+        if self.remat_cheap {
+            self.m.remat_cheap();
+        }
+        // Mac (`Options::tgsm_spill`): after the clean-up, which would read the
+        // places back into registers.
+        if self.tgsm_spill != 0
+            && self.mesh.is_none()
+            && self.gs.is_none()
+            && let Some(t) = self.threads
+        {
+            self.m.tgsm_spill(self.tgsm_spill, t.iter().product());
+        }
+        #[cfg(test)]
+        opt::views::note(&self.m);
+        // Mac (`Options::first_reads`): after them all, so that what they leave out keeps no read.
         let compute = self.threads.is_some() && self.mesh.is_none() && self.gs.is_none();
         let first_reads = compute && FIRST_READS.get().0;
         // (`check` compares what the passes above left.)

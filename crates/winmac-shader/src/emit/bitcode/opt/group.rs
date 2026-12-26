@@ -39,6 +39,10 @@ pub(super) struct Did {
     pub cut: bool,
     /// Barriers the group met at.
     pub met: u32,
+    /// Instructions run, once for each wave that ran one in some lane.
+    pub ran: u64,
+    /// Reads of memory and textures, once for each lane that made one.
+    pub reads: u64,
 }
 
 const NOWHERE: usize = usize::MAX;
@@ -228,6 +232,10 @@ impl<'a> Group<'a> {
             for &v in &ops {
                 a.push(self.value(first + l, v)?);
             }
+        }
+        self.did.ran += 1;
+        if matches!(inst.op, Op::Load(_)) || matches!(inst.op, Op::Call(f, _) if self.effects[f as usize] == Effect::Reads) {
+            self.did.reads += lanes.len() as u64;
         }
         let (seed, ty) = (self.seed, inst.ty);
         let fresh = |p: u64| hash(seed, &[7, p]);

@@ -48,6 +48,9 @@ pub(crate) mod rain_layer;
 // `WINMAC_RAY_TILE_SORT`: the buffers the sorted lists of the ray-traced light's tiles go to.
 #[cfg(windows)]
 pub(crate) mod ray_tiles;
+// `WINMAC_CHARACTER_GRAPH`: the buffers of the characters' network in two jobs.
+#[cfg(windows)]
+pub(crate) mod character_graph;
 #[cfg(all(test, windows))]
 mod tests;
 
@@ -64,7 +67,7 @@ use std::time::Duration;
 #[cfg(all(test, windows, winmac_dxc_metal))]
 use bridge::RegionArgs;
 use bridge::{
-    Bridge, Call, HostMemoryArgs, InitArgs, PipelineArgs, ReleaseArgs, VmDetachArgs, VmRemapArgs,
+    Bridge, Call, HostMemoryArgs, InitArgs, PipelineArgs, ReleaseArgs, ReleaseBatchArgs, VmDetachArgs, VmRemapArgs,
 };
 #[cfg(windows)]
 use bridge::{
@@ -147,6 +150,21 @@ static METAL: OnceLock<Option<Metal>> = OnceLock::new();
 /// The Metal backend if it has been made already (input's mouse look asks without making it).
 pub(crate) fn made() -> Option<&'static Metal> {
     METAL.get()?.as_ref()
+}
+
+/// mac, `WINMAC_METAL_VIEW_POOL=1` (off unless set; not measured on any Apple family yet): the views only heap entries
+/// name are places in Metal's texture view pools (macOS 26 or newer), not an object each
+/// (tools/metal/bridge/view-pool.h). Less processor work and memory where the title goes through many textures.
+#[cfg(windows)]
+pub(crate) fn view_pool_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_VIEW_POOL");
+        if on {
+            tracing::info!("WINMAC_METAL_VIEW_POOL=1: views for shaders are places in texture view pools where macOS has them (26 or newer)");
+        }
+        on
+    })
 }
 
 /// The Metal backend, made on first use; `None` when the bridge or the
@@ -567,6 +585,23 @@ impl Metal {
         unsafe { self.bridge.call(Call::Release, &mut a) };
     }
 
+    /// Releases a slice of handles in a single bridge unix call
+    /// (`WINMAC_METAL_RELEASE_BATCH=1`).
+    pub(crate) fn release_batch(&self, handles: &[Handle]) {
+        match handles {
+            [] => {}
+            &[one] => self.release(one),
+            many => {
+                let mut a = ReleaseBatchArgs {
+                    handles: many.as_ptr() as u64,
+                    count: many.len() as u64,
+                };
+                // SAFETY: the entry's struct; `many` outlives the call and the handles are no longer used.
+                unsafe { self.bridge.call(Call::ReleaseBatch, &mut a) };
+            }
+        }
+    }
+
     /// Aliases `[src, src + size)` onto `[target, target + size)` in this task
     /// via native `mach_vm_remap` on the Unix side.
     ///
@@ -801,18 +836,19 @@ impl Metal {
         (desc.ok != 0).then_some(Object { handle: desc.handle, resource_id: desc.resource_id })
     }
 
-    /// A view of a texture (another format, type, levels, slices or
-    /// channel order).
     /// A typed buffer view: `width` texels of Metal pixel format `format`
     /// (`bytes` each) over buffer `buffer` from byte `offset` (16-byte
-    /// aligned).
+    /// aligned). For heap entries alone: its handle is for [`Self::release`] only ([`view_pool_on`]).
     pub(crate) fn buffer_view(&self, buffer: Handle, offset: u64, width: u64, format: u64, bytes: u64) -> Option<Object> {
-        let mut a = bridge::BufferViewArgs { buffer, offset, width, format, bytes_per_texel: bytes, ..Default::default() };
+        let ok = if view_pool_on() { bridge::VIEW_ID_ONLY } else { 0 };
+        let mut a = bridge::BufferViewArgs { buffer, offset, width, format, bytes_per_texel: bytes, ok, ..Default::default() };
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::BufferView, &mut a) };
         (a.ok != 0).then_some(Object { handle: a.handle, resource_id: a.resource_id })
     }
 
+    /// A view of a texture (another format, type, levels, slices or
+    /// channel order).
     pub(crate) fn texture_view(&self, mut desc: ViewArgs) -> Option<Object> {
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::View, &mut desc) };
@@ -1215,6 +1251,7 @@ impl Metal {
                     p.gpu_all,
                     queue::upload_all_ns(),
                 ];
+                let waits = crate::stall::end_frame(took >= limit * 1_000_000);
                 if took >= limit * 1_000_000 {
                     p.hitches += 1;
                     let new: [u64; 4] = std::array::from_fn(|i| made[i].saturating_sub(p.before.0[i]));
@@ -1230,6 +1267,7 @@ impl Metal {
                         upload_ms = format_args!("{:.0}", ms(3)),
                         new_pipelines = ?new,
                         new_wraps = wraps as i64 - p.before.1 as i64,
+                        waits = waits.as_deref().map(tracing::field::display),
                         "metal hitch: a frame longer than WINMAC_METAL_HITCH_MS"
                     );
                 }
@@ -1263,6 +1301,7 @@ impl Metal {
             crate::descriptor::metal::make_kinds_log(frames);
             crate::descriptor::metal::buffer_cache_log(frames);
             waits::log(frames);
+            crate::descriptor::metal::fast_slots_log(frames);
             tracing::info!(
                 frame,
                 fps = format_args!("{:.2}", frames / seconds),

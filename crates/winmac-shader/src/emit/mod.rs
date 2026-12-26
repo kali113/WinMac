@@ -319,6 +319,8 @@ mod image_store_tests;
 mod lds_order_tests;
 #[cfg(test)]
 mod lds_rounds_tests;
+#[cfg(test)]
+mod lds_waits_tests;
 mod lockstep;
 mod lower;
 #[cfg(test)]
@@ -358,6 +360,8 @@ mod water;
 pub use view_end::{view_ends_for, with_view_ends};
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
 pub use lower::reads_cube_array;
+mod full_reflections;
+pub use full_reflections::{full_reflections_for, with_full_reflections};
 #[cfg(all(test, target_os = "macos"))]
 mod msc_tests;
 #[cfg(test)]
@@ -403,7 +407,7 @@ pub use sampler::StaticSampler;
 pub use shader::{
     ATOMIC_LOCK_ROUNDS, ATOMIC_LOCK_SPINS, ATOMIC_LOCK_SPINS_DRAWN, ATOMIC_LOCKS, ATOMIC_LOCKS_AT,
     ATOMIC_LOCKS_GAVE_UP_AT, HEAP_SAMPLERS, HEAP_VIEWS, MEMORY_SPACE, NULL_BUFFER_VIEW,
-    NULL_STRUCTURE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
+    NULL_STRUCTURE_VIEW, READABLE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
     VIEW_READS, VIEW_READS_VERIFY, VIEW_SIGNED, VIEW_STRIDE_BITS, VIEW_STRIDES, VIEW_WRITE_BITS,
     VIEW_WRITES, VIEW_WRITES_BYTES, MESH_INDICES, MESH_VERTICES, mesh_memory_why, rect_corners_why,
 };
@@ -949,6 +953,39 @@ pub struct Options {
     /// binary16 ALU rounds once to nearest even and keeps denormals. The shader
     /// cache keys on it. Mac.
     pub native_f16: bool,
+    /// In compute loops over light masks that the wave walks together, each lane
+    /// takes its own next light (`bitcode::opt::light_descalar`;
+    /// `WINMAC_LIGHT_DESCALAR=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub light_descalar: bool,
+    /// Values of read-only buffers read long before their use are read where they
+    /// are used (`bitcode::opt::lazy_mat_sink`; `WINMAC_LAZY_MAT_SINK`): 0 off, 1
+    /// tables that loops read, 2 any table and smaller programs. The same
+    /// results. The shader cache keys on it. Mac.
+    pub lazy_mat_sink: u8,
+    /// Reads of read-only buffers are made again where their values are used,
+    /// not held in registers from far above (`bitcode::opt::remat_ro`;
+    /// `WINMAC_REMAT_RO=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub remat_ro: bool,
+    /// Cheap values are made again where they are read, so that they are not
+    /// held across crowded blocks (`bitcode::opt::remat_cheap`;
+    /// `WINMAC_REMAT_CHEAP=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub remat_cheap: bool,
+    /// Long-lived values of large compute programs wait in thread-group shared
+    /// memory (`bitcode::opt::tgsm_spill`; `WINMAC_TGSM_SPILL`): 0 off, 1 one
+    /// place for each value, 2 shared places and more programs. The same
+    /// results. The shader cache keys on it. Mac.
+    pub tgsm_spill: u8,
+    /// Needless reads of the wave's first lane are left out
+    /// (`bitcode::opt::first_lane`; `WINMAC_FIRST_LANE=1`): the same results.
+    /// The shader cache keys on it. Mac.
+    pub first_lane: bool,
+    /// Reads of typed buffers that branch the same way one after another share
+    /// one branch (`bitcode::opt::typed_fuse`; `WINMAC_TYPED_FUSE=1`): the
+    /// same results. The shader cache keys on it. Mac.
+    pub typed_fuse: bool,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1009,6 +1046,12 @@ pub struct Options {
     /// (measured on D3DMetal). Exact for the LDS, or the program stays as
     /// it was. The shader cache keys on it.
     pub lds_rounds: bool,
+    /// The group barriers that order the LDS of a compute group of one
+    /// console wave stand at as few places, and in as few rounds of its
+    /// loops, as keep what the program computes (`lower::lds_waits`): none
+    /// between atomics of one commutative operation that hand nothing back.
+    /// The shader cache keys on it.
+    pub lds_waits: bool,
     /// A compute program for dispatches whose counts are threads, not groups
     /// (the console's `DispatchX` with its thread-dimensions flag): the last
     /// group in a dimension is partial. The host runs whole groups, rounded
@@ -1054,6 +1097,14 @@ pub struct Options {
     /// table (their display LUT of one value). The shader cache keys on
     /// it. Mac.
     pub code_table_loads: bool,
+    /// Scalar loads at a constant offset from a constant buffer in a
+    /// descriptor table read it as a constant buffer, not as a raw one, so
+    /// that Metal's compiler may read it once for all threads
+    /// (`lower::constants`; `WINMAC_FAST_CONSTANTS=1`). The same values.
+    /// Only for the native Metal backend, whose heap entries serve both
+    /// kinds and which keeps [`READABLE_VIEW`]. The shader cache keys on
+    /// it. Mac.
+    pub fast_constants: bool,
     /// A read of title memory of more than a dword (scalar and global
     /// loads, root views read as title memory) whose bytes reach the next
     /// 64 KiB page looks that page up as well, in the lanes whose read
@@ -1261,7 +1312,10 @@ pub mod clean {
     pub const RANGE: u32 = super::bitcode::opt::RANGE;
     /// A way to a join brings the value its own branch chose. Not in [`ALL`].
     pub const SETTLED: u32 = super::bitcode::opt::SETTLED;
-    /// Every pass that runs unless some are named.
+    /// Work whose result only some lanes need runs behind their own branch. Not in [`ALL`]: a few programs get it by name
+    /// (`WINMAC_LANE_BRANCHES=1`).
+    pub const LANES: u32 = super::bitcode::opt::LANES;
+    /// Every pass that is on unless named otherwise.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 
@@ -1400,6 +1454,9 @@ fn prepare_for(container: &[u8], thread_counts: bool, more: resource::MoreLoops)
     postfx::apply(&mut native);
     // The water's fixes [`with_water_fixes`] asks for, likewise.
     water::apply(&mut native);
+    // The reflections' programs for the full render size, if [`with_full_reflections`] asks, after
+    // the water's (which know their programs by the code as stored).
+    full_reflections::apply(&mut native);
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
     let (mut p, mut st) = crate::range::build(&native.patched_code(), native.wave64, native.vgprs)?;
@@ -1635,6 +1692,15 @@ pub fn code_table_loads() -> u32 {
     lower::take_code_table_loads()
 }
 
+/// Scalar loads of constants in the translations this thread made since the
+/// last call: from constant buffers in descriptor tables, those
+/// `Options::fast_constants` reads as constant buffers (counted without it
+/// too) and those it leaves as raw reads; and from buffers of the resource
+/// heap itself, always raw reads (mac). A program lowered twice counts twice.
+pub fn constant_loads() -> [u32; 3] {
+    lower::take_constant_loads()
+}
+
 /// Wave64 compute programs of more than 32 threads that load a UAV (or run
 /// an atomic on one) after a UAV store with no group barrier between, which
 /// the console's lockstep orders and 32-lane host waves do not
@@ -1739,6 +1805,13 @@ fn emit_pruned(
     let _first_reads = shader::FirstReadsScope::new(options.first_reads);
     let _rects = shader::RectScope::new(options.rect_corners);
     let _meshes = shader::MeshScope::new(options.mesh_memory);
+    let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
+    let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
+    let _remat_ro = shader::RematRoScope::new(options.remat_ro);
+    let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
+    let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);
+    let _first_lane = shader::FirstLaneScope::new(options.first_lane);
+    let _typed_fuse = shader::TypedFuseScope::new(options.typed_fuse);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
@@ -1957,9 +2030,11 @@ fn emit_form_with(
             bvh_branch: options.bvh_branch,
             descriptor_as_data: options.descriptor_as_data,
             code_table_loads: options.code_table_loads,
+            fast_constants: options.fast_constants,
             cross_page_reads: options.cross_page_reads,
             frame_seconds_at: options.frame_seconds_at,
             lds_rounds: options.lds_rounds,
+            lds_waits: options.lds_waits,
             whole_wave: options.halves_whole_wave,
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,

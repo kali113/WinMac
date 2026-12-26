@@ -182,7 +182,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 44
+#define ABI 46
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -336,6 +336,7 @@ static double pool_gib(NSMutableArray<id<MTLHeap>> *pool, int *n, double *used)
 // The alias pool's placement heaps alive now and their bytes (entry 21; WINMAC_METAL_ALIAS_SHARE).
 static _Atomic long long placed_heaps, placed_heap_bytes;
 static id<MTLBuffer> rt_diag_buf;
+static void view_pool_say(void);
 static void say_memory(const char *when)
 {
     int nt = 0, nr = 0, nb = 0;
@@ -350,6 +351,7 @@ static void say_memory(const char *when)
             mem_wrap / 1073741824.0, mem_buf / 1073741824.0, mem_tex / 1073741824.0, nt, gt, ut, nr, gr, ur, nb, gb, ub);
     if (atomic_load(&placed_heaps))
         fprintf(stderr, "winmac_metal: alias pool heaps %lld (%.2f GiB)\n", atomic_load(&placed_heaps), atomic_load(&placed_heap_bytes) / 1073741824.0);
+    view_pool_say();
     os_unfair_lock_lock(&residency_lock);
     u64 resident = residency.allocatedSize, count = residency.allocationCount;
     os_unfair_lock_unlock(&residency_lock);
@@ -3096,11 +3098,13 @@ struct release_args { u64 handle; };
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
+#include "view-pool.h"
 
 static void conc_drop(u64 handle);
 static NTSTATUS release_handle(void *p)
 {
     struct release_args *a = p;
+    if (view_pool_release(a->handle)) return 0;
     conc_drop(a->handle);
     (void)ps_take(a->handle);
     shadowRelease(a->handle);
@@ -3756,29 +3760,30 @@ static NTSTATUS make_pipeline(void *p)
                     if ((cthreads & 31) == 0) d4.threadGroupSizeIsMultipleOfThreadExecutionWidth = YES;
                 }
                 apply_compute_hints(d4, tx, ty, tz);
-                int has_arc = use_mtl4_archive_kind(ARCHIVE_KIND_COMPUTE);
+                int kind4 = mtl4_kind(ARCHIVE_KIND_COMPUTE);
+                int has_arc = use_mtl4_archive_kind(kind4);
                 if (has_arc) pipeline = mtl4_lookup_compute_archive(d4);
                 if (pipeline) {
                     atomic_fetch_add(&archive_hits, 1);
                 } else {
                     if (has_arc) atomic_fetch_add(&archive_misses, 1);
-                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(ARCHIVE_KIND_COMPUTE);
+                    MTL4CompilerTaskOptions *opts4 = mtl4_lookup_options(kind4);
                     __block int compiled_slot = 0;
                     __block u64 dirty_after = 0;
                     pipeline = compile_with_retry("compute-mtl4", &error, ^id(NSError **e) {
-                        int s = mtl4_acquire_slot_rdlock(ARCHIVE_KIND_COMPUTE);
-                        id<MTL4Compiler> comp4 = mtl4_compilers[ARCHIVE_KIND_COMPUTE][s];
+                        int s = mtl4_acquire_slot_rdlock(kind4);
+                        id<MTL4Compiler> comp4 = mtl4_compilers[kind4][s];
                         id<MTLComputePipelineState> pso = [comp4 newComputePipelineStateWithDescriptor:d4 compilerTaskOptions:opts4 error:e];
-                        if (pso && mtl4_serializers[ARCHIVE_KIND_COMPUTE][s]) {
+                        if (pso && mtl4_serializers[kind4][s]) {
                             compiled_slot = s;
-                            dirty_after = atomic_fetch_add_explicit(&mtl4_slot_dirty[ARCHIVE_KIND_COMPUTE][s], 1, memory_order_acq_rel) + 1;
+                            dirty_after = atomic_fetch_add_explicit(&mtl4_slot_dirty[kind4][s], 1, memory_order_acq_rel) + 1;
                         }
-                        pthread_rwlock_unlock(&mtl4_slot_rwlock[ARCHIVE_KIND_COMPUTE][s]);
+                        pthread_rwlock_unlock(&mtl4_slot_rwlock[kind4][s]);
                         return pso;
                     });
                     if (pipeline) {
                         atomic_fetch_add(&archive_added, 1);
-                        if (dirty_after) schedule_mtl4_archive_flush(ARCHIVE_KIND_COMPUTE, compiled_slot, dirty_after);
+                        if (dirty_after) schedule_mtl4_archive_flush(kind4, compiled_slot, dirty_after);
                     } else if (is_transient_compiler_error(error)) {
                         mtl4_transient_fail = 1;
                     } else {
@@ -3945,6 +3950,7 @@ static void mtl4_fill_color_attachments(MTL4RenderPipelineColorAttachmentDescrip
 #include "cones-smooth.h"
 #include "ray-tiles.h"
 #include "small-tiles.h"
+#include "character-graph.h"
 static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
@@ -4439,6 +4445,7 @@ enum {
     K_SMOOTH_CONES = 49, // cones-smooth.h
     K_SORT_RAY_TILES = 50, // ray-tiles.h
     K_DEPTH_BOUNDS = 51, // min | (max << 32) float bits
+    K_CHARACTER_GRAPH = 52, // character-graph.h
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 
@@ -6784,12 +6791,12 @@ static NTSTATUS submit(void *p)
                 }
                 END_BLIT
                 break;
-            case K_WIRE_RESOLVE: case K_RAIN_RESOLVE: case K_SMOOTH_CONES: case K_SORT_RAY_TILES: {
-                if (len != (kind == K_SORT_RAY_TILES ? 13 : kind == K_WIRE_RESOLVE ? 12 : kind == K_RAIN_RESOLVE ? 9 : 6)) { ok = 0; break; }
+            case K_WIRE_RESOLVE: case K_RAIN_RESOLVE: case K_SMOOTH_CONES: case K_SORT_RAY_TILES: case K_CHARACTER_GRAPH: {
+                if (kind == K_CHARACTER_GRAPH ? !character_graph_jobs(len) : len != (kind == K_SORT_RAY_TILES ? 13 : kind == K_WIRE_RESOLVE ? 12 : kind == K_RAIN_RESOLVE ? 9 : 6)) { ok = 0; break; }
                 COMPUTE
                 if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
-                if (kind == K_SORT_RAY_TILES ? ray_tiles_sort(compute, o) : kind == K_SMOOTH_CONES ? cones_smooth(compute, o) : kind == K_WIRE_RESOLVE ? wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)
+                if (kind == K_CHARACTER_GRAPH ? character_graph_run(compute, o, character_graph_jobs(len)) : kind == K_SORT_RAY_TILES ? ray_tiles_sort(compute, o) : kind == K_SMOOTH_CONES ? cones_smooth(compute, o) : kind == K_WIRE_RESOLVE ? wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)
                     : rain_resolve(compute, OBJ(o[0]), OBJ(o[1]), o)) compute_dirty = 0;
                 break;
             }
@@ -8775,6 +8782,8 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
     return u;
 }
 
+#include "plain-textures.h"
+
 struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
@@ -8809,6 +8818,7 @@ static NTSTATUS placed(void *p)
         d.mipmapLevelCount = a->levels ? a->levels : 1;
         d.sampleCount = a->samples ? a->samples : 1;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = MTLStorageModePrivate;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
@@ -8847,6 +8857,7 @@ static NTSTATUS make_texture(void *p)
         d.sampleCount = a->samples ? a->samples : 1;
         const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = (MTLStorageMode)a->storage;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
@@ -8960,16 +8971,21 @@ static NTSTATUS texture_region(void *p)
 
 // 14: a view of a texture in another format, type, range of levels and
 // slices, or channel order (`swizzle`: MTLTextureSwizzle red, green, blue,
-// alpha in bytes 0-3; 0 keeps the identity).
+// alpha in bytes 0-3; 0 keeps the identity). `ok` in: VIEW_ID_ONLY if the
+// resource id is all the caller uses (view-pool.h), else 0.
 struct view_args { u64 texture, format, type, level, levels, slice, slices, swizzle, ok, handle, resource_id; };
 static NTSTATUS make_view(void *p)
 {
     struct view_args *a = p;
+    int id_only = a->ok == VIEW_ID_ONLY;
+    a->ok = 0;
     @autoreleasepool {
         id<MTLTexture> t = OBJ(a->texture);
         MTLTextureSwizzleChannels s = MTLTextureSwizzleChannelsDefault;
         if (a->swizzle)
             s = MTLTextureSwizzleChannelsMake(a->swizzle & 0xff, a->swizzle >> 8 & 0xff, a->swizzle >> 16 & 0xff, a->swizzle >> 24 & 0xff);
+        if (id_only && (a->handle = view_pool_texture(t, (MTLPixelFormat)a->format, (MTLTextureType)a->type, NSMakeRange(a->level, a->levels),
+                                                      NSMakeRange(a->slice, a->slices), s, &a->resource_id))) { a->ok = 1; return 0; }
         id<MTLTexture> v = [t newTextureViewWithPixelFormat:(MTLPixelFormat)a->format textureType:(MTLTextureType)a->type
                                                      levels:NSMakeRange(a->level, a->levels)
                                                      slices:NSMakeRange(a->slice, a->slices)
@@ -8991,6 +9007,8 @@ struct buffer_view_args { u64 buffer, offset, width, format, bytes_per_texel, ok
 static NTSTATUS make_buffer_view(void *p)
 {
     struct buffer_view_args *a = p;
+    int id_only = a->ok == VIEW_ID_ONLY;
+    a->ok = 0;
     @autoreleasepool {
         id<MTLBuffer> b = OBJ(a->buffer);
         MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -9003,6 +9021,7 @@ static NTSTATUS make_buffer_view(void *p)
                                                                                          width:a->width
                                                                                resourceOptions:b.resourceOptions
                                                                                          usage:usage];
+        if (id_only && (a->handle = view_pool_buffer(b, d, a->offset, a->width * a->bytes_per_texel, &a->resource_id))) { a->ok = 1; return 0; }
         id<MTLTexture> t = [b newTextureWithDescriptor:d offset:a->offset bytesPerRow:a->width * a->bytes_per_texel];
         if (!t && (usage & kAtomic)) {
             d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -9328,6 +9347,7 @@ static NTSTATUS archive_stats(void *p)
 }
 
 #include "memory-writable.h" // 31
+#include "release-batch.h" // 32
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     init_ct,
     nop_ct,
@@ -9361,6 +9381,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     host_memory,
     hdr_display,
     memory_writable,
+    release_batch,
 };
 OBJC
 /usr/bin/clang -include "$out/winmac-family.h" -arch "$clang_arch" "$@" -O2 -g -fobjc-arc -fvisibility=hidden \

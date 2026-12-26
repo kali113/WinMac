@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 44;
+pub(crate) const ABI: u64 = 46;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +60,7 @@ pub(crate) enum Call {
     HostMemory = 29,
     HdrDisplay = 30,
     MemoryWritable = 31,
+    ReleaseBatch = 32,
 }
 
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
@@ -287,10 +288,16 @@ pub(crate) struct ViewArgs {
     pub(crate) slice: u64,
     pub(crate) slices: u64,
     pub(crate) swizzle: u64,
+    /// In: [`VIEW_ID_ONLY`] or 0. Out: 1 if made.
     pub(crate) ok: u64,
     pub(crate) handle: u64,
     pub(crate) resource_id: u64,
 }
+
+/// `ok` of [`ViewArgs`] and [`BufferViewArgs`] going in: the caller uses the view's resource id alone, never the
+/// object, so the library may answer with a place in a texture view pool (tools/metal/bridge/view-pool.h). The handle
+/// then names that place: good for [`Call::Release`](Call) and nothing else.
+pub(crate) const VIEW_ID_ONLY: u64 = 2;
 
 #[repr(C)]
 pub(crate) struct InitArgs {
@@ -383,6 +390,12 @@ pub(crate) struct WrapArgs {
 #[repr(C)]
 pub(crate) struct ReleaseArgs {
     pub(crate) handle: u64,
+}
+
+#[repr(C)]
+pub(crate) struct ReleaseBatchArgs {
+    pub(crate) handles: u64,
+    pub(crate) count: u64,
 }
 
 /// Set in `InitArgs::flags`: keep binary archives read-only.

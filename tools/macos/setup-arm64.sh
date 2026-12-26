@@ -206,6 +206,7 @@ WINE_APP="$WINE_DIR/lib/wine/aarch64-unix/wine.app"
 # change compiles again. Without a stamp it cannot be told, and the build stays, unless its sound driver is older than
 # coreaudio-z-timer-and-level.patch (winmac.sh warns of that one).
 WINE_PATCHES=("$ROOT"/tools/macos/patches-wine12/*.patch(N))
+[[ ${WINE_TRY_PATCHES:-0} == 1 ]] && WINE_PATCHES+=("$ROOT"/tools/macos/patches-wine12/try/*.patch(N))
 WINE_PATCHES_STAMP="$ALIAS/target/wine-arm64-src/.winmac-patches-sha"
 wine_patches_current() {
   local driver="$WINE_DIR/lib/wine/aarch64-unix/winecoreaudio.so"

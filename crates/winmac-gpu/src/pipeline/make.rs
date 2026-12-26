@@ -507,6 +507,7 @@ fn wait(p: &Pending, frame: u64) {
 }
 
 fn wait_made(p: &Pending, left: Duration) -> Duration {
+    let _wait = crate::stall::scope(crate::stall::Wait::Pipeline);
     let started = Instant::now();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -530,6 +531,7 @@ fn wait_long(p: &Pending) -> bool {
     let Some(left) = screen::left(crate::queue::presented(), p.once.waits_long()) else {
         return false;
     };
+    let _wait = crate::stall::scope(crate::stall::Wait::Pipeline);
     let started = Instant::now();
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());

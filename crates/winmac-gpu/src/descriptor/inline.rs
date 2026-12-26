@@ -46,12 +46,12 @@ const CONSTANT_ADDRESS_BITS: u32 = 47;
 /// Bits of a placed view's address in its record: placed memory is title
 /// memory, which lies below 1 TiB. The 22 bits above them number its shape.
 const PLACED_ADDRESS_BITS: u32 = 40;
-const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
+pub(super) const SHAPES: usize = 1 << (62 - PLACED_ADDRESS_BITS);
 
 /// A view of placed memory without its address: whether it is unordered
 /// access, the resource description, and the view's words but the two that
 /// hold the address (10 and 11).
-type Shape = (bool, [u32; 14], [u32; 14]);
+pub(super) type Shape = (bool, [u32; 14], [u32; 14]);
 
 /// Lock-free append-only slab storage for placed view shapes: 1,024 shapes
 /// per slab (4,096 slabs = `SHAPES`), allocated on demand so `view_of`,
@@ -84,7 +84,7 @@ fn empty_table(size: usize) -> Box<[AtomicU64]> {
 }
 
 #[inline]
-fn shape_get(id: usize) -> Option<&'static Shape> {
+pub(super) fn shape_get(id: usize) -> Option<&'static Shape> {
     if id >= SHAPES {
         return None;
     }
@@ -95,6 +95,7 @@ fn shape_get(id: usize) -> Option<&'static Shape> {
 }
 
 /// The kind a record's `generation` word says (0: a table entry).
+#[inline]
 pub(super) fn kind(generation: u32) -> u32 {
     generation >> KIND_SHIFT
 }
@@ -128,12 +129,26 @@ fn constant_words(address: u64, size: u32) -> Option<[u32; 2]> {
     Some(kind_words(CONSTANT, code << CONSTANT_ADDRESS_BITS | address))
 }
 
-/// The constant buffer view [`constant_words`] named.
-fn constant_of(i: u32, generation: u32) -> View {
+/// The address and size of the constant buffer view [`constant_words`] named.
+#[inline]
+pub(super) fn constant_parts(i: u32, generation: u32) -> (u64, u32) {
     let payload = payload(i, generation);
     let code = (payload >> CONSTANT_ADDRESS_BITS) as u32;
     let size = if code >> 14 == 0 { code } else { (code & 0x3fff) << 8 };
-    View::Constant(payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+    (payload & ((1 << CONSTANT_ADDRESS_BITS) - 1), size)
+}
+
+/// The constant buffer view [`constant_words`] named.
+fn constant_of(i: u32, generation: u32) -> View {
+    let (address, size) = constant_parts(i, generation);
+    View::Constant(address, size)
+}
+
+/// The address of the placed view a record of kind [`PLACED`] names, and the number of its shape ([`shape_get`]).
+#[inline]
+pub(super) fn placed_parts(i: u32, generation: u32) -> (u64, usize) {
+    let payload = payload(i, generation);
+    (payload & ((1 << PLACED_ADDRESS_BITS) - 1), (payload >> PLACED_ADDRESS_BITS) as usize)
 }
 
 /// `WINMAC_VIEW_SHAPE_PADDING=0` leaves the padding words of a shape as the title had them

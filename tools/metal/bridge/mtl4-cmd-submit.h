@@ -260,6 +260,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 tlab_bytes += (w[i + 3] + 15) & ~15ull;
             } else if (k == K_AMBIENT && l == 10) {
                 tlab_bytes += (w[i + 9] + 31) & ~15ull;
+            } else if (k == K_CHARACTER_GRAPH) {
+                tlab_bytes += (l - 1) * sizeof(u64);
             } else if (k == K_INDIRECT && l == 17) {
                 indirect++;
                 u64 bytes = clamp_bytes(w + i + 1, direct_ind_c, scan_drained);
@@ -1454,7 +1456,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                                     ce4_stages_dirty |= MTLStageDispatch;
                                     compute_dirty = 1;
-                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso) {
+                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso && fg_risk_wanted()) {
                                         [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
                                                      visibilityOptions:MTL4VisibilityOptionDevice];
                                         id<MTLBuffer> rbuf = [device newBufferWithLength:sizeof(uint32_t)
@@ -1536,7 +1538,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                     || kk == K_RT_POSITIONS || kk == K_SYNC_DEPTH || kk == K_AMBIENT
                                     || kk == K_TEMPORAL_UPSCALE || kk == K_SPATIAL_UPSCALE
                                     || kk == K_EXPAND_RECTS_INDIRECT || kk == K_DRAIN || kk == K_RESOLVE
-                                    || kk == K_CLEAR_RECT || kk == K_WIRE_RESOLVE || kk == K_RAIN_RESOLVE) {
+                                    || kk == K_CLEAR_RECT || kk == K_WIRE_RESOLVE || kk == K_RAIN_RESOLVE
+                                    || kk == K_CHARACTER_GRAPH) {
                                     break;
                                 }
                                 if (kk == K_BARRIER) {
@@ -2702,6 +2705,33 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 compute_dirty = 0;
                 break;
             }
+            case K_CHARACTER_GRAPH: {
+                // WINMAC_CHARACTER_GRAPH (character-graph.h): the title's network of each main character, in two dispatches.
+                const int jobs = character_graph_jobs(len);
+                if (!jobs) { ok = 0; break; }
+                if (!character_graph_pipeline(0)) break;
+                M4_PREP_DISPATCH();
+                if (!ok) break;
+                [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                             visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
+                M4_RESET_C();
+                u64 job_at[CHARACTER_GRAPH_JOBS];
+                for (int i = 0; i < jobs; i++) job_at[i] = M4_TLAB(o + i * CHARACTER_GRAPH_WORDS, CHARACTER_GRAPH_WORDS * sizeof(u64));
+                for (int which = 0; which < 2; which++) {
+                    [ce4 setComputePipelineState:character_graph_pipeline(which)];
+                    if (which == 0) [ce4 setThreadgroupMemoryLength:CHARACTER_GRAPH_CELLS * sizeof(uint16_t) atIndex:0];
+                    for (int i = 0; i < jobs; i++) {
+                        [at_c setAddress:job_at[i] atIndex:0];
+                        [ce4 dispatchThreadgroups:character_graph_groups(o + i * CHARACTER_GRAPH_WORDS, which)
+                            threadsPerThreadgroup:character_graph_threads[which]];
+                    }
+                    [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
+                                 visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
+                }
+                ce4_stages_dirty |= MTLStageDispatch;
+                compute_dirty = 0;
+                break;
+            }
             case K_WIRE_RESOLVE: {
                 // WINMAC_WIRE_OVERLAY (wire-overlay.h): darkens the upscaled output by the wire coverage.
                 if (len != 12) { ok = 0; break; }
@@ -3405,7 +3435,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                         threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
                                     ce4_stages_dirty |= MTLStageDispatch;
                                     compute_dirty = 1;
-                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso) {
+                                    if (fg_project_enabled && !fg_project_failed && fg_risk_pso && fg_risk_wanted()) {
                                         [ce4 barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch
                                                      visibilityOptions:MTL4VisibilityOptionDevice];
                                         id<MTLBuffer> rbuf = [device newBufferWithLength:sizeof(uint32_t)
