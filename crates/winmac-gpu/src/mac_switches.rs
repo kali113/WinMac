@@ -411,6 +411,90 @@ pub(crate) fn lazy_mat_sink() -> u8 {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::counted_loops` applies: only with
+/// `WINMAC_COUNTED_LOOPS=1`.
+pub(crate) fn counted_loops() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_COUNTED_LOOPS").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_COUNTED_LOOPS=1: loops that end by themselves are not counted in translated shaders");
+        }
+        on
+    })
+}
+
+/// Whether `winmac_shader::emit::Options::no_loop_discard` applies: only with
+/// `WINMAC_NO_LOOP_DISCARD=1`.
+pub(crate) fn no_loop_discard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_NO_LOOP_DISCARD").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_NO_LOOP_DISCARD=1: loops add no discard to translated pixel shaders");
+        }
+        on
+    })
+}
+
+/// Whether `winmac_shader::emit::Options::meet_together` applies: only with
+/// `WINMAC_MEET_TOGETHER=1`.
+pub(crate) fn meet_together() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_MEET_TOGETHER").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_MEET_TOGETHER=1: hand-overs in a row share one group wait in translated compute shaders");
+        }
+        on
+    })
+}
+
+/// `winmac_shader::emit::Options::join_reads`: `WINMAC_JOIN_READS=1` or `2`;
+/// anything else is off. Only where the converter adds no bounds checks to any
+/// program: with them a read of four dwords across a view's end may lose those
+/// inside.
+pub(crate) fn join_reads() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let var = |name: &str| std::env::var(name).ok();
+        let asked = var("WINMAC_JOIN_READS");
+        let (bounds, bounds_for) = (var("WINMAC_METAL_BOUNDS"), var("WINMAC_METAL_BOUNDS_FOR"));
+        let level = join_reads_from(asked.as_deref(), bounds.as_deref(), bounds_for.as_deref());
+        if level != 0 {
+            tracing::info!(level, "WINMAC_JOIN_READS: neighbouring dwords of read-only buffers are read together in translated shaders");
+        } else if join_reads_from(asked.as_deref(), Some("0"), None) != 0 {
+            tracing::warn!("WINMAC_JOIN_READS is off: it needs WINMAC_METAL_BOUNDS=0 and no WINMAC_METAL_BOUNDS_FOR");
+        }
+        level
+    })
+}
+
+fn join_reads_from(value: Option<&str>, bounds: Option<&str>, bounds_for: Option<&str>) -> u8 {
+    let unchecked = bounds.map(str::trim) == Some("0") && matches!(bounds_for.map(str::trim), None | Some("" | "0"));
+    match value.map(str::trim) {
+        Some("1") if unchecked => 1,
+        Some("2") if unchecked => 2,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod join_reads_tests {
+    use super::join_reads_from;
+
+    #[test]
+    fn reads_are_joined_only_without_bounds_checks() {
+        assert_eq!(join_reads_from(None, Some("0"), None), 0);
+        assert_eq!(join_reads_from(Some("1"), Some("0"), None), 1);
+        assert_eq!(join_reads_from(Some(" 2 "), Some("0"), Some("0")), 2);
+        assert_eq!(join_reads_from(Some("0"), Some("0"), None), 0);
+        for (bounds, bounds_for) in [(None, None), (Some("1"), None), (Some("0"), Some("1"))] {
+            assert_eq!(join_reads_from(Some("2"), bounds, bounds_for), 0);
+        }
+    }
+}
+
 /// Whether `winmac_shader::emit::Options::remat_ro` applies: only with
 /// `WINMAC_REMAT_RO=1`.
 pub(crate) fn remat_ro() -> bool {

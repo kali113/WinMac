@@ -801,3 +801,94 @@ fn many_lanes_in_random_order_leave_the_maximum() {
         }
     }
 }
+
+/// A pixel program that goes round a loop four times by a branch that every lane
+/// takes, then writes two targets; with a kill and with a depth export.
+fn looped(kill: bool, depth: bool) -> Vec<u32> {
+    let mut w = vec![
+        0xBE8C_0380, // s_mov_b32 s12, 0
+        0x810C_810C, // s_add_i32 s12, s12, 1
+        0xBF06_840C, // s_cmp_eq_u32 s12, 4
+        0xBF85_0001, // s_cbranch_scc1 +1
+        0xBF82_FFFC, // s_branch -4
+    ];
+    w.extend((0..4).map(|k| v_mov(k, 128 + u32::from(k))));
+    if kill {
+        w.push(0x7C22_0080); // v_cmpx_lt_f32 exec, 0, v0
+    }
+    if depth {
+        w.extend([0xF800_0081, 0]); // exp mrtz v0, off, off, off
+    }
+    w.extend([0xF800_000F, 0x0302_0100]); // exp mrt0, v0, v1, v2, v3
+    w.extend([0xF800_1811, 0]); // exp mrt1, v0, off, off, off done vm
+    w.push(S_ENDPGM);
+    w
+}
+
+/// `Options::no_loop_discard`: the discard of a stopped loop goes where it is the
+/// only one and the program writes nothing but colours; `finish` compares the runs.
+#[test]
+fn a_loop_alone_makes_no_pixel_program_discard() {
+    use super::shader::{LOST_DISCARD, NoLoopDiscardScope};
+    let mut second = element("SV_Target", 16, 5, Some(1), 1);
+    second.index = 1;
+    let two = vec![target(), second];
+    let with = |mut outputs: Vec<SigElement>, name: &str, kind| {
+        outputs.push(element(name, kind, 9, None, 1));
+        outputs
+    };
+    let nothing = [
+        0xBE8C_0380,
+        0x810C_810C,
+        0xBF06_840C,
+        0xBF85_0001,
+        0xBF82_FFFC,
+        0xF800_1890, // exp null done vm
+        0,
+        S_ENDPGM,
+    ];
+    for (label, words, control, outputs, want) in [
+        ("two targets", looped(false, false), 0x10, two.clone(), (true, 0, 10)),
+        ("no target", nothing.to_vec(), 0x10, vec![], (true, 0, 0)),
+        ("a kill", looped(true, false), 0x50, two.clone(), (false, 2, 5)),
+    ] {
+        let native = pixel(&words, control, POSITION);
+        let off = lowered(&native, outputs.clone(), Mac::default()).dxil;
+        let _on = NoLoopDiscardScope::new(true);
+        LOST_DISCARD.with(|c| c.set((false, 0, 0)));
+        let on = lowered(&native, outputs, Mac::default()).dxil;
+        assert_eq!(LOST_DISCARD.with(std::cell::Cell::get), want, "{label}");
+        assert_eq!(on == off, !want.0, "{label}");
+    }
+    // A depth output, and a program without a loop: byte for byte the same.
+    for (label, native, outputs) in [
+        ("depth", pixel(&looped(false, true), 0x11, POSITION), with(two, "SV_Depth", 17)),
+        ("no loop", pixel(&colour(), 0x10, POSITION), vec![target()]),
+    ] {
+        let off = lowered(&native, outputs.clone(), Mac::default()).dxil;
+        let _on = NoLoopDiscardScope::new(true);
+        assert_eq!(lowered(&native, outputs, Mac::default()).dxil, off, "{label}");
+    }
+}
+
+/// `Options::counted_loops`: a loop that counts to four loses the limit's count and
+/// its way out of the program; a program without a loop stays as it is.
+#[test]
+fn a_loop_to_four_is_not_counted() {
+    use super::shader::{CleanScope, CountedLoopsScope};
+    let mut second = element("SV_Target", 16, 5, Some(1), 1);
+    second.index = 1;
+    let depth = element("SV_Depth", 17, 9, None, 1);
+    let _clean = CleanScope::new(super::bitcode::opt::ALL);
+    for (label, native, outputs, less) in [
+        ("two targets", pixel(&looped(false, false), 0x10, POSITION), vec![target(), second.clone()], true),
+        ("depth", pixel(&looped(false, true), 0x11, POSITION), vec![target(), second, depth], true),
+        ("no loop", pixel(&colour(), 0x10, POSITION), vec![target()], false),
+    ] {
+        let off = lowered(&native, outputs.clone(), Mac::default()).dxil;
+        let _on = CountedLoopsScope::new(true);
+        let on = lowered(&native, outputs, Mac::default()).dxil;
+        assert_eq!(on.len() < off.len(), less, "{label}");
+        assert_eq!(on == off, !less, "{label}");
+    }
+}

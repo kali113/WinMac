@@ -330,6 +330,8 @@ pub(crate) struct Module {
     pub shared_bounds: Vec<V>,
     /// Whether the thread group is one console wave, so that what a wave's lanes hold alike all its threads do.
     pub one_wave: bool,
+    /// Whether hand-overs that follow each other share a wait ([`opt::MEET`], `emit::Options::meet_together`; mac).
+    pub meet_together: bool,
 }
 
 impl Module {
