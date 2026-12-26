@@ -1532,6 +1532,9 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// Last frame a non-pressure (`over == 0`) headroom shrink ran, so `GRAVE`
+    /// clears and `governor::look()` sees the reclaimed bytes before shrinking again.
+    shrink_at: Option<u64>,
 }
 
 impl Store {
@@ -1628,7 +1631,18 @@ impl Store {
         };
         if over > 0 || self.looked != Some(frame) {
             self.looked = Some(frame);
-            self.limit = kept_limit_for_headroom(target, kept_cap(), over, room, self.kept_bytes, kept_headroom_max());
+            let headroom = kept_headroom_max();
+            let desired = kept_limit_for_headroom(target, kept_cap(), over, room, self.kept_bytes, headroom);
+            let (next_limit, next_shrink) = pace_headroom_limit(
+                self.limit,
+                desired,
+                over,
+                headroom.is_some(),
+                frame,
+                self.shrink_at,
+            );
+            self.limit = next_limit;
+            self.shrink_at = next_shrink;
         }
         self.trim_to_limit(frame);
     }
@@ -1672,13 +1686,19 @@ const HEADROOM_DEFAULT_MAX: u64 = 2048 << 20;
 /// Minimum headroom preserved under the governor target so frame resets and
 /// streaming spikes retain room without triggering governor eviction (1.5 GiB).
 const HEADROOM_RESERVE: u64 = 1536 << 20;
+/// Maximum bytes trimmed per non-pressure (`over == 0`) headroom shrink step so
+/// transient streaming dips cannot trigger a multi-gigabyte eviction cliff.
+const HEADROOM_SHRINK_STEP: u64 = 64 << 20;
+/// Frames to wait between non-pressure headroom shrink steps (exceeds
+/// `GRAVE_FRAMES = 3` so reclaimed textures actually free and update `room`).
+const HEADROOM_SHRINK_COOLDOWN: u64 = 4;
 
 /// With `WINMAC_KEPT_MIPS_HEADROOM`, expands the kept-mip ceiling smoothly up
 /// to `headroom_max` when the governor reports ample spare memory below target,
-/// while preserving [`HEADROOM_RESERVE`] and shrinking via
-/// [`kept_limit_under_pressure`] whenever `over > 0`. Uses `room + kept_bytes`
-/// (headroom excluding kept mips themselves) so the ceiling does not oscillate
-/// as the cache fills.
+/// while preserving [`HEADROOM_RESERVE`]. When `over > 0`, trims proportionally
+/// from the active headroom level instead of cliff-dropping straight to `base`.
+/// Uses `room + kept_bytes` (headroom excluding kept mips themselves) so the
+/// ceiling does not oscillate as the cache fills.
 fn kept_limit_for_headroom(
     target: u64,
     cap: Option<u64>,
@@ -1688,15 +1708,43 @@ fn kept_limit_for_headroom(
     headroom_max: Option<u64>,
 ) -> u64 {
     let base = kept_limit(target, cap);
-    if base == 0 || over > 0 || target == 0 {
+    if base == 0 || target == 0 {
         return base.saturating_sub(over);
     }
     let Some(max_bytes) = headroom_max else {
-        return base;
+        return base.saturating_sub(over);
     };
+    if over > 0 {
+        let active = kept_bytes.min(max_bytes).max(base);
+        return active.saturating_sub(over);
+    }
     let avail = room.saturating_add(kept_bytes);
     let dynamic = avail.saturating_sub(HEADROOM_RESERVE).min(max_bytes);
     base.max(dynamic)
+}
+
+/// Paces downward adjustments of the headroom ceiling while `over == 0`:
+/// limits each shrink to [`HEADROOM_SHRINK_STEP`] and waits
+/// [`HEADROOM_SHRINK_COOLDOWN`] frames so evicted textures clear `GRAVE` and
+/// `governor::look()` observes the freed memory before shrinking again
+/// (preventing a positive-feedback eviction spiral). Upward changes and real
+/// over-target pressure (`over > 0`) apply immediately.
+fn pace_headroom_limit(
+    prev_limit: u64,
+    desired: u64,
+    over: u64,
+    headroom_on: bool,
+    frame: u64,
+    shrink_at: Option<u64>,
+) -> (u64, Option<u64>) {
+    if !headroom_on || over > 0 || prev_limit == 0 || desired >= prev_limit {
+        return (desired, None);
+    }
+    if shrink_at.is_some_and(|at| frame.saturating_sub(at) < HEADROOM_SHRINK_COOLDOWN) {
+        return (prev_limit, shrink_at);
+    }
+    let next = desired.max(prev_limit.saturating_sub(HEADROOM_SHRINK_STEP));
+    (next, Some(frame))
 }
 
 /// `WINMAC_KEPT_MIPS_HEADROOM`: off unless set (`1` allows up to 2048 MiB, or
@@ -1749,7 +1797,8 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 #[cfg(test)]
 mod kept_cap_tests {
     use super::{
-        HEADROOM_DEFAULT_MAX, kept_limit, kept_limit_for_headroom, kept_limit_under_pressure, parse_kept_cap,
+        HEADROOM_DEFAULT_MAX, HEADROOM_SHRINK_COOLDOWN, HEADROOM_SHRINK_STEP, kept_limit,
+        kept_limit_for_headroom, kept_limit_under_pressure, pace_headroom_limit, parse_kept_cap,
         parse_kept_headroom,
     };
 
@@ -1818,6 +1867,43 @@ mod kept_cap_tests {
         assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 0, 300 * MIB, 200 * MIB, max), 320 * MIB);
         assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 100 * MIB, 0, 320 * MIB, max), 220 * MIB);
         assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 500 * MIB, 0, 320 * MIB, max), 0);
+
+        // Minor over-target excursion trims proportionally from active kept_bytes instead of
+        // cliff-dropping straight from 2048 MiB down to the 320 MiB base cap.
+        assert_eq!(kept_limit_for_headroom(target, cap, 64 * MIB, 0, 2026 * MIB, max), 1962 * MIB);
+        assert_eq!(kept_limit_for_headroom(target, cap, 2500 * MIB, 0, 2026 * MIB, max), 0);
+    }
+
+    #[test]
+    fn headroom_shrink_is_paced_under_target_and_immediate_over_target() {
+        const MIB: u64 = 1 << 20;
+        let prev = 2048 * MIB;
+        let low = 500 * MIB;
+
+        // Under target (over == 0): slews down by at most HEADROOM_SHRINK_STEP, then waits cooldown.
+        let (lim1, sh1) = pace_headroom_limit(prev, low, 0, true, 100, None);
+        assert_eq!(lim1, prev - HEADROOM_SHRINK_STEP);
+        assert_eq!(sh1, Some(100));
+
+        // Within cooldown: holds steady so GRAVE can release and governor room updates.
+        let (lim2, sh2) = pace_headroom_limit(lim1, low, 0, true, 100 + HEADROOM_SHRINK_COOLDOWN - 1, sh1);
+        assert_eq!(lim2, lim1);
+        assert_eq!(sh2, Some(100));
+
+        // After cooldown: steps down one more slice.
+        let (lim3, sh3) = pace_headroom_limit(lim2, low, 0, true, 100 + HEADROOM_SHRINK_COOLDOWN, sh2);
+        assert_eq!(lim3, lim1 - HEADROOM_SHRINK_STEP);
+        assert_eq!(sh3, Some(100 + HEADROOM_SHRINK_COOLDOWN));
+
+        // Upward recovery applies immediately and clears cooldown.
+        let (lim4, sh4) = pace_headroom_limit(lim3, 2048 * MIB, 0, true, 105, sh3);
+        assert_eq!(lim4, 2048 * MIB);
+        assert_eq!(sh4, None);
+
+        // Real over-target pressure (over > 0) bypasses cooldown immediately.
+        let (lim5, sh5) = pace_headroom_limit(prev, 1900 * MIB, 148 * MIB, true, 101, Some(100));
+        assert_eq!(lim5, 1900 * MIB);
+        assert_eq!(sh5, None);
     }
 
     #[test]
@@ -1865,7 +1951,8 @@ pub(crate) fn trim_for_pressure(target: u64, over: u64) {
     if let Some(m) = guard.as_mut() {
         let frame = crate::frame::current();
         m.store.looked = Some(frame);
-        m.store.limit = kept_limit_under_pressure(target, kept_cap(), over);
+        m.store.limit = kept_limit_for_headroom(target, kept_cap(), over, 0, m.store.kept_bytes, kept_headroom_max());
+        m.store.shrink_at = None;
         m.store.trim_to_limit(frame);
         sync_kept_bytes(m);
     }
