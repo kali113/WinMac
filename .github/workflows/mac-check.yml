@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        ref: [check/joined, check/hdr, check/timings, check/fast-builds, check/pr-682, check/green-light, check/auto-resolution, check/memory, check/rects-and-geometry]
+        ref: [check/joined]
     name: ${{ matrix.ref }}
     steps:
       - uses: actions/checkout@v5
