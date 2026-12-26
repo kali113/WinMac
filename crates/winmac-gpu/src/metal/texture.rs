@@ -786,6 +786,10 @@ pub(crate) fn evict_unused(frame: u64) {
                 "metal textures: made from their views' first level (WINMAC_METAL_TEX_VIEW_LEVELS; counts since the start)"
             );
         }
+        if stage_classes() {
+            let [again, made] = [0, 1].map(|i| CLASS_USE[i].load(Ordering::Relaxed));
+            tracing::info!(frame, again, made, "metal textures: staging chunks of 128 KiB to 4 MiB used again / made (WINMAC_STAGE_CLASSES; since the start)");
+        }
         if crate::switch::on("WINMAC_METAL_MIP_CENSUS") {
             mip_census(frame);
         }
@@ -3045,6 +3049,12 @@ fn trim_staging_pools(frame: u64) {
     for raw in dropped_small {
         release_raw_chunk(raw);
     }
+
+    // (Empty without the switch.)
+    for free in FREE_CLASSES.iter().filter(|_| stage_classes()) {
+        let gone = drain_idle_front(&mut free.lock().unwrap_or_else(|e| e.into_inner()), frame, 2, POOL_IDLE_FRAMES, 4);
+        gone.into_iter().for_each(release_raw_chunk);
+    }
 }
 
 /// mac (`WINMAC_IDLE_TEXTURE_MEMORY`): free staging chunks last used at or
@@ -3057,7 +3067,10 @@ fn trim_idle_staging(frame: u64, idle: u64) {
     const CHUNKS_PER_PASS: usize = 2;
     const SMALL_PER_PASS: usize = 16;
     let min_idle = frame.saturating_sub(idle);
-    for (pool, keep, most) in [(&FREE_CHUNKS, KEEP_CHUNKS, CHUNKS_PER_PASS), (&FREE_SMALL, KEEP_SMALL, SMALL_PER_PASS)] {
+    let pools = [(&FREE_CHUNKS, KEEP_CHUNKS, CHUNKS_PER_PASS), (&FREE_SMALL, KEEP_SMALL, SMALL_PER_PASS)];
+    // (Empty without `WINMAC_STAGE_CLASSES`.)
+    let classes = FREE_CLASSES.iter().map(|p| (p, 1, 4));
+    for (pool, keep, most) in pools.into_iter().chain(classes) {
         let gone = drain_idle_front(&mut pool.lock().unwrap_or_else(|e| e.into_inner()), frame, keep, min_idle, most);
         for raw in gone {
             crate::idle_memory::add(crate::idle_memory::CHUNKS, 1);
@@ -3072,8 +3085,41 @@ fn pool(len: usize) -> Option<(&'static Mutex<VecDeque<(RawChunk, u64)>>, usize)
     match len {
         CHUNK_BYTES => Some((&FREE_CHUNKS, MAX_POOLED_CHUNKS)),
         SMALL_CHUNK_BYTES => Some((&FREE_SMALL, MAX_POOLED_SMALL)),
+        _ if stage_classes() => class_of(len).map(|c| (&FREE_CLASSES[c], CLASS_POOL_BYTES / len)),
         _ => None,
     }
+}
+
+/// mac: `WINMAC_STAGE_CLASSES=1` (off unless set): [`stage`]'s chunks between
+/// [`SMALL_CHUNK_BYTES`] and [`CHUNK_BYTES`] have power-of-two sizes and pools
+/// of their own. Without it only those two sizes are pooled, and every other
+/// one is a new Metal buffer, found room for in the shared heaps under their
+/// lock and cleared, then released after one upload. A streamed read brings
+/// 70 to 150 KiB on average (logs of an M5 Pro, 15 to 42 reads a frame in
+/// play), so many uploads are of such a size.
+fn stage_classes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_STAGE_CLASSES"))
+}
+
+/// 128 KiB to 4 MiB.
+const CLASSES: usize = 6;
+/// What the free chunks of one class hold at most.
+const CLASS_POOL_BYTES: usize = 16 << 20;
+static FREE_CLASSES: [Mutex<VecDeque<(RawChunk, u64)>>; CLASSES] = [const { Mutex::new(VecDeque::new()) }; CLASSES];
+/// Chunks of a class taken from its pool, and made anew.
+static CLASS_USE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The class whose chunks have `len` bytes.
+fn class_of(len: usize) -> Option<usize> {
+    (0..CLASSES).find(|&c| (SMALL_CHUNK_BYTES * 2) << c == len)
+}
+
+/// The size of [`stage`]'s chunk for `bytes`: on 64 KiB, and with `classes`
+/// the next class above.
+fn stage_size(bytes: usize, classes: bool) -> usize {
+    let size = bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES);
+    if classes && size < CHUNK_BYTES { size.next_power_of_two() } else { size }
 }
 
 struct StagingChunk {
@@ -3089,7 +3135,13 @@ impl StagingChunk {
         if let Some((free, _)) = pool(size)
             && let Some((raw, _)) = free.lock().unwrap_or_else(|e| e.into_inner()).pop_back()
         {
+            if class_of(size).is_some() {
+                CLASS_USE[0].fetch_add(1, Ordering::Relaxed);
+            }
             return Some(Self { raw: Some(raw) });
+        }
+        if stage_classes() && class_of(size).is_some() {
+            CLASS_USE[1].fetch_add(1, Ordering::Relaxed);
         }
         let m = super::metal()?;
         if let Some(b) = m.new_buffer(size) {
@@ -3192,7 +3244,7 @@ unsafe impl Sync for Staging {}
 
 /// `bytes` of staging memory for the GPU to read from.
 pub(crate) fn stage(bytes: usize) -> Option<(Handle, *mut u8, Staging)> {
-    let chunk = StagingChunk::sized(bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES))?;
+    let chunk = StagingChunk::sized(stage_size(bytes, stage_classes()))?;
     let raw = chunk.raw();
     let (handle, at) = (raw.handle, raw.at);
     Some((handle, at, Staging { _chunks: vec![chunk], _late: None, _page_patches: None }))
@@ -5050,6 +5102,22 @@ mod tests {
         assert_eq!(pool.len(), 2);
         assert!(drain_idle_front(&mut pool, 400, 2, 60, 2).is_empty());
         assert_eq!(pool.iter().map(|&(id, _)| id).collect::<Vec<_>>(), vec![5, 6]);
+    }
+
+    #[test]
+    fn staging_classes_hold_what_is_asked_and_leave_the_old_sizes_alone() {
+        assert_eq!(FREE_CLASSES.len(), CLASSES);
+        for bytes in [0, 1, 65_536, 65_537, 100_000, 131_072, 131_073, 200_000, 262_145, 3 << 20, 4 << 20, (4 << 20) + 1, 8 << 20, (8 << 20) + 1] {
+            let plain = stage_size(bytes, false);
+            assert_eq!(plain, bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES));
+            let size = stage_size(bytes, true);
+            assert!(size >= bytes && size.is_multiple_of(SMALL_CHUNK_BYTES) && size <= plain.max(2 * bytes), "{bytes}: {size}");
+            // Every size up to the large chunk's has a pool; a larger one has none, as before.
+            let pooled = size == SMALL_CHUNK_BYTES || size == CHUNK_BYTES || class_of(size).is_some();
+            assert_eq!(pooled, bytes <= CHUNK_BYTES, "{bytes}: {size}");
+        }
+        assert_eq!((class_of(128 << 10), class_of(4 << 20)), (Some(0), Some(CLASSES - 1)));
+        assert_eq!([64 << 10, 192 << 10, 8 << 20].map(class_of), [None; 3]);
     }
 
     #[test]
