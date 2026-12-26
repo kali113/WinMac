@@ -191,6 +191,12 @@ impl<'a> Need<'a> {
             .is_some_and(|blocks| blocks.iter().any(|&d| self.dominates(d, b)))
     }
 
+    /// What block `b` knows from the ways into it and the blocks above it.
+    pub(super) fn known_in(&self, b: usize) -> impl Iterator<Item = Lit> + '_ {
+        std::iter::successors(Some(self.source[b]).filter(|d| *d != NONE), |&d| Some(self.above[d]).filter(|d| *d != NONE))
+            .flat_map(|d| self.learned[d].iter().copied())
+    }
+
     /// What `l` is in block `b` where the conditions `extra` hold as well,
     /// if that settles it.
     pub(super) fn known(&self, l: Lit, b: usize, extra: &[Lit]) -> Option<bool> {
@@ -427,7 +433,7 @@ impl<'a> Need<'a> {
     }
 
     /// Whether `i` is logic on conditions: read through its readers.
-    fn is_logic(&self, i: u32) -> bool {
+    pub(super) fn is_logic(&self, i: u32) -> bool {
         self.m.is_bit(i)
             && matches!(
                 self.m.insts[i as usize].op,
@@ -437,7 +443,7 @@ impl<'a> Need<'a> {
 
     /// The conditions the operands of `i` matter under where its result
     /// does under `mine`.
-    fn inside(&self, i: u32, operand: usize, mine: &[Lit]) -> Vec<Lit> {
+    pub(super) fn inside(&self, i: u32, operand: usize, mine: &[Lit]) -> Vec<Lit> {
         let through = match &self.m.insts[i as usize].op {
             Op::Bin(Bin::UDiv | Bin::SDiv | Bin::URem, ..) => operand == 0 || !self.m.is_int(i),
             Op::Bin(..) | Op::Cast(..) | Op::Cmp(..) | Op::Extract(..) => true,
@@ -455,7 +461,7 @@ impl<'a> Need<'a> {
     /// samples that take their level from them. A neighbour that never came to `i`'s block still gives the value its
     /// registers hold, and Apple's converter has counted lanes outside a branch in a ballot whose mask had become plain
     /// true. So what `i` reads is needed everywhere, as it is.
-    fn crowd(&self, effects: &[Effect], i: u32) -> bool {
+    pub(super) fn crowd(&self, effects: &[Effect], i: u32) -> bool {
         let Op::Call(f, args) = &self.m.insts[i as usize].op else {
             return false;
         };
