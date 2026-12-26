@@ -1127,6 +1127,8 @@ pub(crate) fn host_shader_with(
     options = crate::legacy_mul::options_for(options, || [Some(*blake3::hash(container).as_bytes())]);
     // The programs of the kept indirect light, with the console's number limits (`WINMAC_LIGHT_LIMITS`).
     options = crate::light_limits::options_for(options, container);
+    // The programs whose lanes go round what they do not need (`WINMAC_LANE_BRANCHES`).
+    options = crate::lane_branches::options_for(options, || *blake3::hash(container).as_bytes());
     // The screen effects left out at the switches' request (`crate::postfx`): only a program
     // they change is translated without them, under a key of its own (below).
     let strips = crate::postfx::strips(container);

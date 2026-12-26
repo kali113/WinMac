@@ -252,6 +252,7 @@ pub mod shader_cache;
 mod legacy_mul;
 #[cfg(any(windows, target_os = "macos"))]
 mod light_limits;
+mod lane_branches;
 
 /// Translation settings shared by a launch and its offline shader pass.
 #[cfg(any(windows, target_os = "macos"))]
