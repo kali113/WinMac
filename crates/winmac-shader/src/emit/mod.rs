@@ -916,6 +916,12 @@ pub struct Options {
     /// tables that loops read, 2 any table and smaller programs. The same
     /// results. The shader cache keys on it. Mac.
     pub lazy_mat_sink: u8,
+    /// Reads of neighbouring dwords of a read-only buffer are one read
+    /// (`bitcode::opt::join_reads`; `WINMAC_JOIN_READS`): 0 off, 1 within a
+    /// block, 2 also across a branch that comes together again. The same
+    /// results, where the converter adds no bounds checks. The shader cache
+    /// keys on it. Mac.
+    pub join_reads: u8,
     /// Reads of read-only buffers are made again where their values are used,
     /// not held in registers from far above (`bitcode::opt::remat_ro`;
     /// `WINMAC_REMAT_RO=1`): the same results. The shader cache keys on it.
@@ -1653,6 +1659,7 @@ fn emit_pruned(
     let _clean = shader::CleanScope::new(options.shader_clean);
     let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
     let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
+    let _join_reads = shader::JoinReadsScope::new(options.join_reads);
     let _remat_ro = shader::RematRoScope::new(options.remat_ro);
     let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
     let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);

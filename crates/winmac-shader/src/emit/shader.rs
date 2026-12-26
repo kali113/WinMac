@@ -135,6 +135,27 @@ impl Drop for TgsmSpillScope {
 }
 
 thread_local! {
+    /// `emit::Options::join_reads` for the programs this thread makes (mac).
+    static JOIN_READS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::join_reads` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct JoinReadsScope(u8);
+
+impl JoinReadsScope {
+    pub(crate) fn new(level: u8) -> Self {
+        JoinReadsScope(JOIN_READS.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for JoinReadsScope {
+    fn drop(&mut self) {
+        JOIN_READS.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
     /// `emit::Options::first_lane` for the programs this thread makes (mac).
     static FIRST_LANE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -444,6 +465,8 @@ pub(crate) struct Shader {
     pub remat_cheap: bool,
     /// `emit::Options::tgsm_spill`, from the thread's [`TgsmSpillScope`] (mac).
     pub tgsm_spill: u8,
+    /// `emit::Options::join_reads`, from the thread's [`JoinReadsScope`] (mac).
+    pub join_reads: u8,
     /// `emit::Options::first_lane`, from the thread's [`FirstLaneScope`] (mac).
     pub first_lane: bool,
     /// `emit::Options::typed_fuse`, from the thread's [`TypedFuseScope`] (mac).
@@ -520,6 +543,7 @@ impl Shader {
             remat_ro: REMAT_RO.with(|c| c.get()),
             remat_cheap: REMAT_CHEAP.with(|c| c.get()),
             tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
+            join_reads: JOIN_READS.with(|c| c.get()),
             first_lane: FIRST_LANE.with(|c| c.get()),
             typed_fuse: TYPED_FUSE.with(|c| c.get()),
         }
@@ -966,6 +990,10 @@ impl Shader {
         // Mac (`Options::lazy_mat_sink`): after the clean-up, which would undo it.
         if self.lazy_mat_sink != 0 {
             self.m.lazy_mat_sink(self.lazy_mat_sink);
+        }
+        // Mac (`Options::join_reads`): after the rows have gone where they are used, before single reads are made again.
+        if self.join_reads != 0 {
+            self.m.join_reads(self.join_reads);
         }
         // Mac (`Options::remat_ro`): after the clean-up, which would undo it.
         if self.remat_ro {
