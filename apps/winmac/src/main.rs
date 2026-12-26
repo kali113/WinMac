@@ -198,6 +198,8 @@ static ALLOC: winmac_gpu::CountingAlloc = winmac_gpu::CountingAlloc;
 static ALLOC: winmac_gpu::heapprof::HeapProfile = winmac_gpu::heapprof::HeapProfile;
 
 fn main() -> Result<()> {
+    #[cfg(all(windows, feature = "mimalloc", any(target_env = "gnu", target_arch = "arm64ec")))]
+    winmac_gpu::heap_keep::init();
     winmac_core::logging::init("info");
     struct LogShutdown;
     impl Drop for LogShutdown {
