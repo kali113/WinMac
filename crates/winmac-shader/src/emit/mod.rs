@@ -1253,6 +1253,9 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
+    /// Work only one side of a select reads goes behind a branch on its
+    /// condition. Not in [`ALL`].
+    pub const GUARD: u32 = super::bitcode::opt::GUARD;
     /// Checks of group-shared memory's bounds go where the thread's id, masks and loop limits already say that they
     /// hold. Not in [`ALL`]: only by name.
     pub const RANGE: u32 = super::bitcode::opt::RANGE;

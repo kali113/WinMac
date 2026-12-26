@@ -40,6 +40,9 @@
 //! - [`SETTLED`]: a way to a join brings the value its own branch chose,
 //!   not the choice between two ([`settle`]).
 //!
+//! - [`GUARD`]: work only one side of a select reads goes behind a branch
+//!   on the select's condition ([`guard`]).
+//!
 //! Which passes run is `emit::Options::shader_clean`
 //! (`WINMAC_SHADER_CLEAN=1`, `WINMAC_SHADER_CLEAN_PASSES`), part of the
 //! translation and so of the shader cache's key; off by default, and then
@@ -61,6 +64,7 @@ mod bounds_tests;
 pub(crate) mod check;
 #[cfg(test)]
 mod group;
+mod guard;
 mod logic;
 mod meet;
 #[cfg(test)]
@@ -100,12 +104,15 @@ pub const MEET: u32 = 128;
 pub const RANGE: u32 = 1024;
 /// The chosen value, not the choice, on the way to a join ([`settle`]).
 pub const SETTLED: u32 = 2048;
+/// Work only one side of a select reads, behind a branch ([`guard`]). One to ask for (`WINMAC_SHADER_GUARD=1`): nobody
+/// has measured it in a title.
+pub const GUARD: u32 = 4096;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | RANGE | SETTLED;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | RANGE | SETTLED | GUARD;
 /// The passes a program gets when none are named: every pass but [`TABLES`], which measured no gain (Apple
 /// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`), and [`RANGE`] and [`SETTLED`],
 /// which nobody has measured or compared yet (`WINMAC_SHADER_CLEAN_PASSES=3295`: with the rest).
-pub const ALL: u32 = MODULE & !(TABLES | RANGE | SETTLED);
+pub const ALL: u32 = MODULE & !(TABLES | RANGE | SETTLED | GUARD);
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -282,6 +289,19 @@ impl Module {
         }
         if passes & NEED != 0 && passes & DEAD != 0 {
             self.drop_dead();
+        }
+        // After the dead readers are gone: one would keep its work out of
+        // the arm. In the arm the condition is known, for [`FACTS`].
+        if passes & GUARD != 0 {
+            if self.narrow_guarded() && passes & DEAD != 0 {
+                self.drop_dead();
+            }
+            if self.guard_arms() != 0 && passes & FACTS != 0 {
+                self.merge(passes);
+                if passes & DEAD != 0 {
+                    self.drop_dead();
+                }
+            }
         }
         // Last: the passes above make choices alike, and none of them brings one back.
         if passes & SETTLED != 0 {
@@ -1891,6 +1911,70 @@ mod tests {
         m.write();
     }
 
+    /// A dear read only one side of two selects wants moves behind a
+    /// branch; the one past a store, and one read elsewhere, stay.
+    #[test]
+    fn work_one_side_reads_goes_behind_a_branch() {
+        let build = |store: bool, shared: bool| {
+            let mut k = kit();
+            let zero = k.m.i32(0);
+            let old = k.m.call(k.b, k.reads, vec![zero, zero]);
+            let c = k.m.cmp(k.b, pred::NE, old, zero);
+            let mut x = old;
+            for n in 1..8 {
+                let at = k.m.i32(n);
+                x = k.m.call(k.b, k.reads, vec![x, at]);
+            }
+            if store {
+                k.m.call(k.b, k.writes, vec![zero, zero]);
+            }
+            let y = k.m.bin(k.b, Bin::Add, x, x);
+            let a = k.m.select(k.b, c, x, old);
+            let b = k.m.select(k.b, c, y, zero);
+            let one = k.m.i32(1);
+            k.m.call(k.b, k.writes, vec![one, a]);
+            k.m.call(k.b, k.writes, vec![one, b]);
+            if shared {
+                k.m.call(k.b, k.writes, vec![one, x]);
+            }
+            k.m.terminate(k.b, Term::Ret);
+            let gates = k.m.guard_arms();
+            k.m.write();
+            (gates, k.m)
+        };
+        let (gates, m) = build(false, false);
+        assert_eq!((gates, m.blocks.len()), (1, 3));
+        assert_eq!((m.blocks[1].body.len(), m.blocks[2].phis.len()), (8, 2));
+        assert_eq!(m.blocks[0].body.len(), 2, "the condition and what it reads stay");
+        assert_eq!(build(true, false).0, 0);
+        assert_eq!(build(false, true).0, 0);
+    }
+
+    /// A derivative, a wave read and an implicit level never move.
+    #[test]
+    fn work_that_looks_at_other_lanes_stays() {
+        for (name, code) in [
+            ("dx.op.unary.f32", 83),
+            ("dx.op.waveReadLaneFirst.i32", 118),
+            ("dx.op.sample.f32", 60),
+        ] {
+            let mut k = kit();
+            let i32t = k.m.int(32);
+            let fty = k.m.func_ty(i32t, vec![i32t, i32t]);
+            let f = k.m.function(name, fty, Some(Attr::ReadOnly), false);
+            let (zero, code) = (k.m.i32(0), k.m.i32(code));
+            let old = k.m.call(k.b, k.reads, vec![zero, zero]);
+            let c = k.m.cmp(k.b, pred::NE, old, zero);
+            let x = k.m.call(k.b, f, vec![code, old]);
+            let r = k.m.select(k.b, c, x, old);
+            k.m.call(k.b, k.writes, vec![zero, r]);
+            k.m.terminate(k.b, Term::Ret);
+            let before = k.m.blocks[k.b].body.clone();
+            k.m.guard_arms_from(1);
+            assert_eq!(k.m.blocks[k.b].body, before, "{name}");
+        }
+    }
+
     // ---- the passes against an interpreter, on random programs ----
 
     /// Runs `m` on `inputs`: the stores it makes, in order (and how it
@@ -2349,7 +2433,7 @@ mod tests {
 
     #[test]
     fn every_pass_leaves_what_random_programs_store() {
-        let mut removed = 0;
+        let (mut removed, mut gates, mut narrowed) = (0, 0, 0);
         for seed in 1..=400u64 {
             let plain = random_program(seed);
             let inputs: Vec<Vec<u32>> = (0..6u32)
@@ -2387,6 +2471,7 @@ mod tests {
                 FOLD | FACTS,
                 FOLD | REUSE | DEAD,
                 ALL,
+                ALL | GUARD,
             ] {
                 let mut m = random_program(seed);
                 m.optimise(passes);
@@ -2399,7 +2484,23 @@ mod tests {
                 }
                 m.write();
             }
+            // Every arm there is, whatever it costs, on both forms.
+            for clean in [0, ALL] {
+                let mut m = random_program(seed);
+                m.optimise(clean);
+                narrowed += usize::from(m.narrow_guarded());
+                gates += m.guard_arms_from(1);
+                for (i, want) in inputs.iter().zip(&expected) {
+                    assert_eq!(&run(&m, i), want, "seed {seed}, arms after {clean}");
+                }
+                m.optimise(ALL);
+                for (i, want) in inputs.iter().zip(&expected) {
+                    assert_eq!(&run(&m, i), want, "seed {seed}, arms after {clean}, cleaned");
+                }
+                m.write();
+            }
         }
+        assert!(gates > 400 && narrowed > 20, "{gates} arms, {narrowed} narrowed");
         // The programs are of the wasteful kind: the passes find work.
         assert!(removed > 4000, "{removed} instructions removed");
     }
