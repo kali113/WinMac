@@ -12,6 +12,7 @@ mod discovery;
 #[cfg(windows)]
 mod hooks;
 mod inspect;
+mod job_batches;
 mod mods;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
