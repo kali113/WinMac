@@ -3763,6 +3763,10 @@ unsafe fn discards_of(r: &mut Recording, groups: &[BarrierGroup]) {
                 r.discards.everything();
                 return;
             }
+            // Most records throw nothing away while nothing waits: those need no texture looked up.
+            if r.discards.is_empty() && !record.throws_away(unflagged) {
+                continue;
+            }
             let Some(t) = crate::metal::texture::texture(resource) else { continue };
             discard_record(r, act, unflagged, &record, resource, &t);
         }
@@ -3790,7 +3794,7 @@ fn discard_record(r: &mut Recording, act: Act, unflagged: bool, record: &discard
         }
     }
     // A group that ends no pass (`WINMAC_METAL_BARRIER_FILTER`): the open one goes on drawing into its targets.
-    if r.pass.is_some() && !r.discards.is_empty() {
+    if r.pass.is_some() && r.discards.holds(t.handle) {
         let open = r.colors.iter().flatten().chain(&r.depth);
         if open.filter_map(|c| crate::metal::texture::texture(c.resource)).any(|o| o.handle == t.handle) {
             r.discards.used(t.handle);

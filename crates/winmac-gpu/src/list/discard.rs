@@ -151,6 +151,18 @@ impl Part {
         meets(self.levels, other.levels) && meets(self.slices, other.slices) && meets(self.planes, other.planes)
     }
 
+    /// Whether each of its subresources is in one of `parts`.
+    fn within(&self, parts: &[Part]) -> bool {
+        (self.levels.0..self.levels.1).all(|level| {
+            (self.slices.0..self.slices.1).all(|slice| {
+                (self.planes.0..self.planes.1).all(|plane| {
+                    let one = Part::target(level, slice, 1, plane);
+                    parts.iter().any(|p| p.covers(&one))
+                })
+            })
+        })
+    }
+
     fn covers(&self, other: &Part) -> bool {
         inside(other.levels, self.levels) && inside(other.slices, self.slices) && inside(other.planes, self.planes)
     }
@@ -230,6 +242,10 @@ impl<T> Discards<T> {
         self.entries.is_empty()
     }
 
+    pub(crate) fn holds(&self, texture: u64) -> bool {
+        self.entries.iter().any(|e| e.texture == texture)
+    }
+
     fn forget(&mut self, why: Why, gone: impl Fn(&Entry<T>) -> bool) {
         let forgotten = &mut self.forgotten;
         self.entries.retain(|e| {
@@ -303,6 +319,8 @@ impl<T> Discards<T> {
             };
             e.drawn.push(target);
         }
+        // Drawn into whole, it has no more to say: with nothing left, barriers look no textures up.
+        self.forget(Why::Drawn, |e| e.texture == texture && e.part.within(&e.drawn));
         answer
     }
 
@@ -321,7 +339,7 @@ impl<T> Discards<T> {
     pub(crate) fn end(&mut self) {
         let unused = self.entries.iter().filter(|e| e.drawn.is_empty()).count();
         if unused != 0 {
-            COUNTS.list_end.fetch_add(unused as u64, Ordering::Relaxed);
+            add(&COUNTS.list_end, unused as u64);
         }
         self.entries.clear();
         self.forgotten.clear();
@@ -567,6 +585,26 @@ mod tests {
         assert_eq!(d.pass(A, Part::target(0, 2, 1, 0)), Err(Why::Drawn));
     }
 
+    /// Nothing is left to look textures up for once every slice and plane was drawn into.
+    #[test]
+    fn what_is_drawn_whole_is_done_with() {
+        let mut d = Discards::default();
+        say(&mut d, A, thrown(DEPTH_STENCIL_WRITE, ALL), DEPTH);
+        for level in 0..DEPTH.levels {
+            for slice in 0..DEPTH.slices {
+                for plane in 0..DEPTH.planes {
+                    assert!(!d.is_empty());
+                    assert_eq!(d.pass(A, Part::target(level, slice, 1, plane)), Ok(false));
+                }
+            }
+        }
+        assert!(d.is_empty());
+        assert_eq!(d.pass(A, Part::target(0, 0, 1, 0)), Err(Why::Drawn));
+        // Thrown away again: said anew.
+        say(&mut d, A, thrown(DEPTH_STENCIL_WRITE, ALL), DEPTH);
+        assert_eq!(d.pass(A, Part::target(0, 0, 1, 0)), Ok(false));
+    }
+
     #[test]
     fn a_later_barrier_on_it_keeps_the_load() {
         let mut d = with_a();
@@ -624,7 +662,7 @@ mod tests {
         say(&mut d, A, thrown(DEPTH_STENCIL_WRITE, [0, 1, 0, 4, 0, 1]), DEPTH);
         assert_eq!(d.pass(A, Part::target(0, 0, 4, 1)), Err(Why::NotSaid), "the stencil plane was not");
         assert_eq!(d.pass(A, Part::target(0, 0, 4, 0)), Ok(false));
-        assert_eq!(d.pass(A, Part::target(1, 0, 4, 0)), Err(Why::NotSaid), "another level");
+        assert_eq!(d.pass(A, Part::target(1, 0, 4, 0)), Err(Why::Drawn), "another level: a reason is for the whole texture");
     }
 
     #[test]
