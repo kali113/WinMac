@@ -834,6 +834,9 @@ pub fn run(
     // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::handle_table::install(image.base()) };
+    // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
