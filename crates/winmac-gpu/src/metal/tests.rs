@@ -3039,6 +3039,7 @@ fn translation_for_replacement(user_data: Vec<winmac_shader::emit::UserData>) ->
         heap_writes: false,
         view_marks: false,
         host_reads: Default::default(),
+        reach: None,
     }
 }
 

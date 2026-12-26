@@ -12,6 +12,8 @@ use crate::structure::Map;
 /// Mac: the clean-up passes over a finished module, off
 /// unless `emit::Options::shader_clean` asks for them.
 pub(crate) mod opt;
+/// Mac: what title memory a finished compute program touches.
+pub(crate) mod reach;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
@@ -301,6 +303,10 @@ pub(crate) struct Module {
     /// writes them between frames and no shader stores into what is loaded through these handles, so a load
     /// through one reads the same wherever it stands ([`opt::TABLES`]).
     pub host_tables: Vec<V>,
+    /// Accesses of title memory at addresses of the program's own, by the handle each goes through, and the handles
+    /// for the dwords of one that lie on the next page ([`Module::reach`]).
+    pub pointers: Map<V, reach::Pointer>,
+    pub page_tails: Vec<V>,
     /// The hand-overs between the halves of the console's waves ([`Module::met`]).
     pub meetings: Vec<Meeting>,
     /// Loads of what one lane of the reader's console wave handed over, and that lane's number: every lane of the wave

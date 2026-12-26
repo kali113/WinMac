@@ -121,6 +121,7 @@ impl Lower<'_> {
         let c = self.cur;
         let tail = self.s.heap_handle(c, view, false, true, (11, 0));
         self.s.view_index.remove(&tail);
+        self.s.m.page_tails.push(tail);
         let at = self.s.m.bin(c, Bin::Sub, lo, start);
         self.pages.tails.insert(
             handle,
