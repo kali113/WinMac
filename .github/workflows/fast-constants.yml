@@ -1,0 +1,64 @@
+# Checks of perf/fast-constants. On a branch of its own, never part of a pull request.
+name: Fast constants
+
+on:
+  push:
+    branches: [ci/mac-fast-constants]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-constants
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [xcode-27, macos-15]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    name: constants on ${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/constants.m -o constants
+      - run: ./constants
+      - run: MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 ./constants | tail -1
+        if: ${{ !cancelled() }}
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    name: WinMac's Mac tests
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: perf/fast-constants
+          persist-credentials: false
+      - name: Shader tests
+        run: cargo test -p winmac-shader --lib 2>&1 | tail -4
+      - name: Windows compiler
+        run: brew install --quiet mingw-w64
+      - name: Metal bridge, x86_64
+        if: ${{ !cancelled() }}
+        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Metal bridge, arm64 library
+        if: ${{ !cancelled() }}
+        run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Mac tests
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          for t in tools/macos/tests/*.sh; do
+            n=$(basename "$t" .sh)
+            case "$n" in bench-dualsense|frame-replay) echo "SKIP $n (needs a controller or a recording)"; continue ;; esac
+            log="$RUNNER_TEMP/logs/$n.log"
+            s=$(date +%s)
+            sh_line=$(head -1 "$t"); case "$sh_line" in *bash*) sh=bash ;; *) sh=sh ;; esac
+            if perl -e 'alarm 180; exec @ARGV' "$sh" "$t" >"$log" 2>&1 </dev/null; then r=PASS; else r="FAIL($?)"; fi
+            echo "$r $n $(( $(date +%s) - s ))s"
+            case "$r" in FAIL*) echo "::group::$n"; tail -n 25 "$log"; echo "::endgroup::" ;; esac
+          done
