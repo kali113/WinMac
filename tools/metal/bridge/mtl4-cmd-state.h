@@ -280,7 +280,7 @@ static void mtl4_sync_before_fx(id<MTL4CommandBuffer> cb) API_AVAILABLE(macos(26
     mtl4_rfence_armed = 0;
 }
 
-#include "mtl4-queue-recovery.h"
+#include "mtl4-lifeline.h"
 
 // Keep the first diagnostic for each replacement even if the old queue exhausted
 // the shared limit. A late callback must never roll the generation back.
@@ -301,8 +301,8 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     if (!err) return 0;
     int is_disp = where && (!strcmp(where, "present_fg_disp") || !strcmp(where, "present_real"));
     uint32_t cur_gen = is_disp
-        ? atomic_load_explicit(&mtl4_disp_gen, memory_order_acquire)
-        : atomic_load_explicit(&mtl4_queue_gen, memory_order_acquire);
+        ? m4q_epoch(M4Q_SCREEN)
+        : m4q_epoch(M4Q_MAIN);
     if (qgen != 0 && qgen < cur_gen) return 0;
     uint32_t arm_gen = qgen ? qgen : cur_gen;
     long code = (long)err.code;
@@ -311,13 +311,14 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     if (iogpu == 5) return 0;
 
     u64 logged = atomic_fetch_add(&mtl4_fault_logged, 1);
-    int first = cur_gen > 1 && mtl4_gpu_trail_on() && mtl4_first_replacement_fault(is_disp, cur_gen);
+    int first = cur_gen > 1 && m4q_notes_on() && mtl4_first_replacement_fault(is_disp, cur_gen);
     if (logged < 16 || first) {
         say_memory("a Metal 4 GPU error");
         fprintf(stderr, "winmac_metal: mtl4 %s serial %llu failed: domain=%s code=%ld iogpu=%ld (%s)\n",
                 where ?: "?", serial, err.domain.UTF8String ?: "?", code, iogpu,
                 err.localizedDescription.UTF8String ?: "?");
-        if (mtl4_gpu_trail_on()) mtl4_log_trail(where, serial);
+        // Presents count frames and the cuts within a submission pass 0: only "submit" names a submission.
+        m4q_note_print(where, where && !strcmp(where, "submit") ? serial : 0);
     }
 
     if (!mtl4_halt_on_fault()) {
@@ -346,17 +347,9 @@ static int mtl4_note_fault_gen(const char *where, u64 serial, uint32_t qgen, NSE
     }
 
     if (halt_now) {
-        if (mtl4_queue_recovery_on()) {
-            if (is_disp && atomic_load_explicit(&mtl4_disp_replaces, memory_order_acquire) < MTL4_MAX_QUEUE_REPLACES) {
-                mtl4_arm_recover(&mtl4_disp_recover_pending, arm_gen, fatal ? 2u : 1u);
-                atomic_store(&mtl4_post_fault_bar, 1);
-                return 0;
-            }
-            if (!is_disp && atomic_load_explicit(&mtl4_queue_replaces, memory_order_acquire) < MTL4_MAX_QUEUE_REPLACES) {
-                mtl4_arm_recover(&mtl4_recover_pending, arm_gen, fatal ? 2u : 1u);
-                atomic_store(&mtl4_post_fault_bar, 1);
-                return 0;
-            }
+        if (m4q_lost(is_disp ? M4Q_SCREEN : M4Q_MAIN, arm_gen, fatal)) {
+            atomic_store(&mtl4_post_fault_bar, 1);
+            return 0;
         }
         if (!atomic_exchange(&mtl4_gpu_halted, 1)) {
             fprintf(stderr, "winmac_metal: mtl4 halting further submissions after %s (code=%ld iogpu=%ld)\n",
@@ -964,12 +957,12 @@ static void mtl4_cmd_init(void)
         mtl4_fence = f4;
         mtl4_rfence = rf4;
         mtl4_bootstrap_fence(q4, f4);
-        mtl4_recovery_init();
+        m4q_start();
         mtl4_fx_init();
         mtl4_cmd_is_active = 1;
         fprintf(stderr, "winmac_metal: Metal 4 command path active (WINMAC_METAL4_CMD=1, ring=%d, tbdr=%d, coalesce=%d, gpu_times=%d, fx4=%d, recovery=%d, trail=%d)\n",
                 MTL4_CMD_RING, mtl4_tbdr_pipe_on(), mtl4_blit_coalesce_mode(), gt_env_level(), mtl4_fx_enabled(),
-                mtl4_queue_recovery_on(), mtl4_gpu_trail_on());
+                m4q_revive_on(), m4q_notes_on());
     } else {
         fprintf(stderr, "winmac_metal: WINMAC_METAL4_CMD=1 requires macOS 26+; using Metal 3\n");
     }
