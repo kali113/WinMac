@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/kernels.inc" "$tmp/check.cpp" "$tmp/check"; rmdir "$tmp"' EXIT
+trap 'rm -rf "$tmp"' EXIT
 sed -n '/^static NSString \*const RAY_TILES_SOURCE =/,/^    @".*";$/p' tools/metal/bridge/ray-tiles.h |
     sed -n 's/^    @"\(.*\)\\n";*$/\1/p' | sed '/^#include/d; /^using namespace/d' > "$tmp/kernels.inc"
 grep -q 'kernel void ray_tiles_table' "$tmp/kernels.inc" || { echo "the kernels were not found" >&2; exit 1; }

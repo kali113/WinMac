@@ -121,12 +121,12 @@ static int hdr_picture_now(struct hdr_picture *h, float headroom, float white, f
     float set = hdr_option(HDR_PEAK);
     if (set > 0) peak = peak > 0 ? fminf(peak, set) : set;
     if (hdr_option(HDR_CAP) != 0 || set > 0) h->cap = peak / 10000.0f;
-    // The title's curve ends at 1000 nits until its own HDR sliders move, whatever it is told.
+    h->gain = hdr_scene_white() / hdr_option(HDR_TITLE_WHITE);
+    // The title's curve ends at 1000 nits until its own HDR sliders move, whatever it is told. The gain moves that end too.
     if (hdr_option(HDR_TONE) != 0 && peak > 0) {
-        h->tone = fmaxf(title_peak, 1000.0f) / 10000.0f;
+        h->tone = fmaxf(title_peak, 1000.0f) * h->gain / 10000.0f;
         h->peak = peak / 10000.0f;
     }
-    h->gain = hdr_scene_white() / hdr_option(HDR_TITLE_WHITE);
     h->black = hdr_option(HDR_BLACK) / 10000.0f;
     h->saturation = hdr_option(HDR_SATURATION) / 100.0f;
     h->hud = hdr_option(HDR_HUD) / 10000.0f;

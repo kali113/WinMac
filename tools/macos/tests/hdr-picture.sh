@@ -254,6 +254,9 @@ check '0 cap=0 tone=0 to 0 hud=200 x0.452' WINMAC_HDR_HUD=200 WINMAC_HDR_TITLE_W
 check '1 cap=400 ' WINMAC_HDR_PEAK=400
 check '1 cap=508 ' WINMAC_HDR_PEAK=1000
 check '1 cap=0 tone=0 to 0 hud=200 x1.000 gain=0.667' WINMAC_HDR_HUD=200 WINMAC_HDR_SCENE_WHITE=200
+# A brighter picture's brightest is brighter too: rolled off from 1000 nits, a screen of 1100 would get up to 1333.
+check '1 cap=0 tone=1333 to 1100 hud=0 x1.000 gain=1.333' WINMAC_HDR_TONE_MAP=1 WINMAC_HDR_SCENE_WHITE=400 HEADROOM=5.4187
+check '1 cap=0 tone=667 to 508' WINMAC_HDR_TONE_MAP=1 WINMAC_HDR_SCENE_WHITE=200
 check '1 cap=0 tone=0 to 0 hud=0 x1.000 gain=1.000 black=0.10 saturation=1.20' WINMAC_HDR_BLACK=0.1 WINMAC_HDR_SATURATION=120
 check '1 cap=508 tone=0 to 0 hud=200 x0.667 gain=1.000 black=0.00 saturation=1.00' WINMAC_HDR_PRESET=xdr
 check '1 cap=508 tone=1000 to 508 hud=200 x0.667' WINMAC_HDR_PRESET=oled
@@ -378,5 +381,6 @@ int main(void) { @autoreleasepool {
 } }
 OBJC
 } > "$TMP/metal.m"
+rm "$TMP/metal_stdlib" # the stand-in above: Metal looks for the real one beside the program first
 xcrun clang -fobjc-arc -O1 -I "$BRIDGE" -framework AppKit -framework Metal -framework QuartzCore -framework CoreGraphics "$TMP/metal.m" -o "$TMP/metal"
 "$TMP/metal"

@@ -10,7 +10,7 @@
 
 static NSUInteger hdr_hud_w, hdr_hud_h;                 // the last HDR10 picture presented; 0: none
 static const void *hdr_hud_scene;                       // this frame's scene, compared only
-static __unsafe_unretained id<MTLTexture> hdr_hud_layer; // the layer cleared after it, in the submission being read
+static id<MTLTexture> hdr_hud_layer;                     // the layer cleared after it, kept: its draw may come in a later submission
 static u64 hdr_hud_found;                               // frames whose HUD was found, for the log
 
 // After each present, under submit_lock: the next frame starts.

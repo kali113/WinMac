@@ -1,7 +1,7 @@
 //! Mac: the sample of a texture's waterfall loop inside a sampler's (`resource::nested`), behind the lane's own
 //! condition.
 //!
-//! Adapted from work by alexesprit (GPL-3.0-or-later).
+//! Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 
 use super::*;
 

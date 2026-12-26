@@ -81,7 +81,7 @@ pub(crate) fn hold(m: &Module, reach: &Reach, user: &[UserData]) {
             })
             .collect();
         let told = seed % 4 != 3;
-        let groups = [100, 101, 102].map(|k| (r(k) >> 9) as u32 % if told { 40 } else { 65_535 } + 1);
+        let groups = [0, 1, 2].map(|c| (r(100 + c as u64) >> 9) as u32 % if told { 40 } else { crate::reach::MOST_GROUPS[c] } + 1);
         let d = Dispatch { user: &data, groups: told.then_some(groups) };
         assert!(reach.touch(&d, &mut spans, &mut touched));
         for lane in 0..4u64 {
