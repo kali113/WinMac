@@ -33,13 +33,34 @@ jobs:
           screencapture -x shots/1-setup.png || true
           pkill -x WinMac; sleep 2
           # The Tests page with a test chosen, as after the setup: only its look, no engine is there.
-          defaults write com.kali113.winmac.test chosenTest cooler
+          defaults write com.kali113.winmac.test chosenTest quiet-sound
           mkdir -p target/wine-cx/bin target/wine-cx/lib/external/D3DMetal.framework target/metal/x86_64-windows
           touch target/wine-cx/bin/wine target/metal/x86_64-windows/winmac_metal.dll
           open "WinMac Test.app"; sleep 10
           screencapture -x shots/2-tests.png || true
           defaults read com.kali113.winmac.test | head -20 || true
           ls -la ~/Library/Application\ Support/ | grep -i winmac || true
+      # The pictures can't be opened everywhere, so the log says which words are on them, and where.
+      - name: Words on them
+        if: ${{ !cancelled() }}
+        run: |
+          cat > "$RUNNER_TEMP/words.swift" <<'S'
+          import Vision
+          import AppKit
+          for path in CommandLine.arguments.dropFirst() {
+              print("== \(path)")
+              guard let image = NSImage(contentsOfFile: path)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { print("no picture"); continue }
+              let ask = VNRecognizeTextRequest()
+              ask.recognitionLevel = .accurate
+              try VNImageRequestHandler(cgImage: image).perform([ask])
+              for o in ask.results ?? [] {
+                  let b = o.boundingBox
+                  print(String(format: "%3.0f,%3.0f  ", b.minX * 100, (1 - b.maxY) * 100) + (o.topCandidates(1).first?.string ?? ""))
+              }
+          }
+          S
+          sed -i '' 's/^          //' "$RUNNER_TEMP/words.swift"
+          swift "$RUNNER_TEMP/words.swift" shots/*.png
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
