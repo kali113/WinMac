@@ -701,6 +701,10 @@ impl MetalTarget {
                 tracing::warn!(kind = describe(&kind), ?resource, "a texture of a kind copied back is not: {why}");
             }
         };
+        if texture.over_memory() {
+            refused(format_args!("it lies in title memory itself (WINMAC_DIRECT_TEXTURES)"));
+            return None;
+        }
         if crate::metal::format::has_depth(texture.format) || crate::metal::format::has_stencil(texture.format) {
             refused(format_args!("a depth/stencil texture"));
             return None;

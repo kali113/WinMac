@@ -1824,10 +1824,14 @@ fn compare(check: &Check, handle: u64, hashes: &[((u32, u32), u64)]) {
 
 
 // ---------------------------------------------------------------------------
-// Loaded handles: stage two of the port, not built. The front end's
-// replacements of the loaded textures' functions are ported and are not
-// placed (`apps/winmac` `mips.rs`, `install`), so none of these is reached
-// in a run; each answers that there is no loaded handle.
+// Loaded textures. A loaded handle in the sense of a streamed one (a name
+// for a texture on the card alone) is not built. With `WINMAC_DIRECT_TEXTURES`
+// (`crate::metal::direct`) the front end's replacements of the loaded
+// textures' functions are placed all the same (`apps/winmac` `mips.rs`,
+// `install`), and what stands in a handle's place is the texture's own
+// address: it "is loaded" while its bytes there are in the GPU's order, and
+// the title's processor readers are then served from here. Every other
+// loaded texture answers no, and the title's own way is taken.
 
 /// A loaded texture at its place (`tex_init_loaded_q`): what
 /// [`hand_out_loaded`] takes.
@@ -1850,44 +1854,69 @@ pub struct Loaded {
 /// A loaded handle's own part of its record (stage two: never made).
 struct Loading;
 
-/// Stage two, not built: no handle (0), said once.
+/// Whether loaded textures may lie in the game's memory
+/// (`WINMAC_DIRECT_TEXTURES`): the switch alone, before there is a device.
+pub fn direct_textures_asked() -> bool {
+    crate::switch::on("WINMAC_DIRECT_TEXTURES")
+}
+
+/// The address the title places the texture at: its memory, as it gave it.
+/// Where the texture qualifies its bytes there are in the GPU's order from
+/// now on ([`is_loaded`]).
 pub fn hand_out_loaded(l: &Loaded) -> u64 {
-    let texture = l.texture;
-    premise(OTHER_KIND, || format!("a loaded handle asked for texture {texture:#x}: stage two of the port is not built"));
-    0
+    #[cfg(windows)]
+    crate::metal::direct::hand_out(&mipcard::resource_desc(&l.desc), l.memory, l.size);
+    l.memory as u64
 }
 
-/// Whether `handle` is a loaded texture's: never (stage two).
+/// Whether the texture at `handle`, an address, has its bytes in the GPU's
+/// order ([`hand_out_loaded`]), so that its readers are to come here.
 pub fn is_loaded(handle: u64) -> bool {
-    let _ = handle;
-    false
+    #[cfg(windows)]
+    return crate::metal::direct::stands(handle as usize);
+    #[cfg(not(windows))]
+    {
+        let _ = handle;
+        false
+    }
 }
 
-/// The texture's memory field names the loaded handle or no longer does:
-/// nothing to do (stage two).
+/// The texture's memory field names the handle or no longer does: nothing
+/// to do, the bytes' life is the allocator's (`crate::pager`).
 pub fn field_names(handle: u64, names: bool) {
     let _ = (handle, names);
 }
 
-/// A plain image of level `level` of a loaded handle's texture: none (stage
-/// two).
+/// A plain image of level `level` of the texture at `handle`
+/// ([`is_loaded`]).
 pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
-    let _ = (handle, level);
-    None
+    #[cfg(windows)]
+    {
+        let (width, height, row_bytes, rows, bytes) = crate::metal::direct::level(handle as usize, level)?;
+        Some(CpuImage { bytes: bytes.into(), width, height, depth: 1, row_bytes, rows })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, level);
+        None
+    }
 }
 
-/// The first bytes of a loaded texture as placed, for the title's row
-/// reader: none (stage two).
+/// The first `len` bytes of the texture at `handle` ([`is_loaded`]) as the
+/// title placed them, or all it has: for the title's row reader.
 pub fn placed_row_prefix(handle: u64, len: usize) -> Option<Arc<[u8]>> {
-    let _ = (handle, len);
-    None
+    memory_start(handle, len).map(Into::into)
 }
 
-/// The start of a loaded texture's memory as it was placed: none (stage
-/// two).
+/// [`placed_row_prefix`], owned.
 pub fn memory_start(handle: u64, len: usize) -> Option<Vec<u8>> {
-    let _ = (handle, len);
-    None
+    #[cfg(windows)]
+    return crate::metal::direct::prefix(handle as usize, len);
+    #[cfg(not(windows))]
+    {
+        let _ = (handle, len);
+        None
+    }
 }
 
 /// What a resource object asked for at a handle is (`crate::resource`,

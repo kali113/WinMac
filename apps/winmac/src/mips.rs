@@ -2563,21 +2563,45 @@ pub const SWITCH: &str = "WINMAC_MIPS_ON_CARD";
 
 /// Stage two (the loaded textures' functions under handles of a third
 /// kind) is ported here and has no layer under it yet
-/// (`winmac_gpu::mips`, "Loaded handles"): not placed whatever the switch
+/// (`winmac_gpu::mips`, "Loaded textures"): not placed whatever the switch
 /// says.
 const LOADED_BUILT: bool = false;
+
+/// Whether loaded textures are to lie in the game's memory in the GPU's
+/// order (`WINMAC_DIRECT_TEXTURES`): it needs the arena's memory
+/// (`WINMAC_PAGER_ARENA`), and without it says so.
+fn direct_asked() -> bool {
+    let asked = layer::direct_textures_asked();
+    if asked && !crate::pager::asked() {
+        println!("direct textures not applied: WINMAC_DIRECT_TEXTURES needs WINMAC_PAGER_ARENA=1");
+        return false;
+    }
+    asked
+}
+
+/// Whether [`install`] places `name`, one of the loaded textures' functions.
+fn takes_loaded(name: &str, stage: u32, direct: bool) -> bool {
+    (stage >= 2 && LOADED_BUILT) || (direct && name != "tex_release")
+}
 
 /// Places the replacements in the title image mapped at `base`, all of a
 /// stage or none: every entry is compared before the first is written.
 /// `stage` 1: the ten functions of the streamed mips. `stage` 2: the
 /// loaded textures' too (seven, the eight view fills and the colour
 /// ramp's two call sites); until [`LOADED_BUILT`] it is stage 1 and says
-/// so. Call before the title runs.
+/// so. `direct` ([`direct_asked`]): of stage 2's, the placing of a loaded
+/// texture (`tex_init_loaded_q`) and the processor's readers of a texture's
+/// memory, which ask the layer for each texture whether its bytes are in
+/// the GPU's order and go the title's way where not. Not the release (the
+/// bytes' life is the allocator's) and not the colour ramp's (it reads four
+/// bytes a texel, and only block formats are ever turned). Call before the
+/// title runs.
 ///
 /// The title's own functions stand behind a switch, so an image whose
 /// entries are not the code the table names is said and left as it is.
 /// `m`: the title profile's `[mips]` (`crate::tables::mips`).
 pub fn install(base: usize, stage: u32, m: &'static winmac_game::mips::Mips) -> Result<(), String> {
+    let direct = direct_asked();
     let mut replacements: Vec<(&str, &Function, usize)> = vec![
         ("tex_mip_residency_update_q", &m.residency_update, residency_update as *const () as usize),
         ("tex_mip_release_levels_q", &m.release_levels, release_levels as *const () as usize),
@@ -2604,9 +2628,9 @@ pub fn install(base: usize, stage: u32, m: &'static winmac_game::mips::Mips) -> 
         ("tex_cpu_address_of_q", &m.ramp_address, ramp_address as *const () as usize),
         ("tex_xg_layout_create_q", &m.ramp_layout, ramp_layout as *const () as usize),
     ];
-    if stage >= 2 && LOADED_BUILT {
-        replacements.append(&mut loaded);
-    } else {
+    loaded.retain(|&(name, ..)| takes_loaded(name, stage, direct));
+    replacements.append(&mut loaded);
+    if stage < 2 || !LOADED_BUILT {
         if stage >= 2 {
             tracing::warn!("{SWITCH}={stage}: the loaded textures' stage is not built; the streamed mips' stage alone is placed");
         }
@@ -2647,12 +2671,26 @@ pub fn install(base: usize, stage: u32, m: &'static winmac_game::mips::Mips) -> 
         }
     }
     tracing::info!("{SWITCH}: {placed} title functions of mip streaming replaced; streamed levels live on the card only, under handles");
+    if direct {
+        tracing::info!("WINMAC_DIRECT_TEXTURES: loaded textures' placing and the readers of their memory are among them");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod row_tests {
     use super::*;
+
+    #[test]
+    fn the_loaded_textures_functions_are_placed_with_direct_textures_alone() {
+        for name in ["tex_init_loaded_q", "tex_release", "tex_rows_u32_read_from_memory_q", FILLS[0].0] {
+            assert!(!takes_loaded(name, 1, false) && !takes_loaded(name, 2, false), "{name}: off, nothing more than before");
+            assert_eq!(takes_loaded(name, 1, true), name != "tex_release");
+        }
+        // Without the switch the title's place is kept as it is, and none is said to be ours.
+        assert!(!direct_asked());
+        assert!(!layer::is_loaded(0x1234_5000) && layer::level_image(0x1234_5000, 0).is_none());
+    }
 
     #[test]
     #[ignore = "stage two of the port (the loaded textures' handles) has no layer yet: winmac_gpu::mips, Loaded handles"]

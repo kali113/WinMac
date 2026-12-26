@@ -8,6 +8,8 @@
 //! stream directly into Metal command buffers and `CAMetalLayer`.
 
 pub(crate) mod bridge;
+#[cfg(windows)]
+pub(crate) mod direct;
 pub(crate) mod format;
 #[cfg(windows)]
 pub(crate) mod governor;
@@ -1101,6 +1103,60 @@ impl Metal {
         (a.ok != 0).then_some(Object { handle: a.handle, resource_id: a.resource_id })
     }
 
+    /// `WINMAC_DIRECT_TEXTURES`: a shared buffer of `len` zeroed bytes, resident, over the whole of a
+    /// placement heap of its own ([`Metal::direct_texture`]); `None` also with an older bridge.
+    pub(crate) fn direct_heap(&self, len: usize) -> Option<SharedBuffer> {
+        let mut a = bridge::PlacedArgs { op: 3, size: len as u64, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Placed, &mut a) };
+        (a.ok != 0 && a.handle != 0 && a.offset != 0).then_some(SharedBuffer {
+            handle: a.handle,
+            gpu: a.resource_id,
+            cpu: a.offset as usize,
+        })
+    }
+
+    /// The size and alignment a texture of `desc` takes over a shared buffer's bytes.
+    pub(crate) fn direct_size(&self, desc: &TextureArgs) -> Option<(u64, u64)> {
+        let mut a = Self::placed_args(5, desc);
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Placed, &mut a) };
+        (a.ok != 0 && a.align != 0).then_some((a.size, a.align))
+    }
+
+    /// A texture of `desc` over the bytes from `offset` on of `buffer`, one of [`Metal::direct_heap`]'s.
+    pub(crate) fn direct_texture(&self, buffer: Handle, offset: u64, desc: &TextureArgs) -> Option<Object> {
+        let mut a = bridge::PlacedArgs { heap: buffer, offset, ..Self::placed_args(4, desc) };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Placed, &mut a) };
+        (a.ok != 0 && a.handle != 0).then_some(Object { handle: a.handle, resource_id: a.resource_id })
+    }
+
+    /// The start-up check of `direct`: the GPU copies `rows` (every level's, of blocks of `element`
+    /// bytes) into a texture of `desc` placed in a heap of the check's own, whose bytes come back.
+    pub(crate) fn direct_rows_in(&self, desc: &TextureArgs, element: u32, rows: &[u8], region: &mut [u8]) -> bool {
+        self.direct_check(6, desc, element, rows, region)
+    }
+
+    /// The other way: `own` laid in that memory by the processor, and the rows the GPU reads there.
+    pub(crate) fn direct_rows_out(&self, desc: &TextureArgs, element: u32, own: &[u8], rows: &mut [u8]) -> bool {
+        self.direct_check(7, desc, element, own, rows)
+    }
+
+    fn direct_check(&self, op: u64, desc: &TextureArgs, element: u32, from: &[u8], to: &mut [u8]) -> bool {
+        let mut a = bridge::PlacedArgs {
+            heap: from.as_ptr() as u64,
+            offset: from.len() as u64,
+            handle: to.as_mut_ptr() as u64,
+            resource_id: to.len() as u64,
+            align: element.into(),
+            ..Self::placed_args(op, desc)
+        };
+        // SAFETY: the entry's struct; both ranges live through the call, which waits for the GPU.
+        unsafe { self.bridge.call(Call::Placed, &mut a) };
+        a.ok != 0
+    }
+
     fn placed_args(op: u64, d: &TextureArgs) -> bridge::PlacedArgs {
         bridge::PlacedArgs {
             op,
@@ -1343,6 +1399,10 @@ impl Metal {
             // title's stream pool holds (`WINMAC_STREAM_CENSUS`); nothing without them.
             crate::streamed::census_line(p.frames.max(1) as u64);
             crate::pager::line(frames);
+            // mac: loaded textures in the game's memory (`WINMAC_DIRECT_TEXTURES`; nothing without it).
+            if let Some(line) = direct::line(frames) {
+                tracing::info!("{line}");
+            }
             if let Some(line) = texture::finals_line(frames) {
                 tracing::info!("{line}");
             }

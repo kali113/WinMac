@@ -57,7 +57,8 @@ pub(crate) fn first_mip(view: &[u32]) -> u32 {
     }
 }
 
-fn resource_desc(key: &[u32; 14]) -> ResourceDesc {
+/// A description from its words.
+pub(crate) fn resource_desc(key: &[u32; 14]) -> ResourceDesc {
     // SAFETY: 56 bytes in the description's layout.
     unsafe { key.as_ptr().cast::<ResourceDesc>().read_unaligned() }
 }
