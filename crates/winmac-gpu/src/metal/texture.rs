@@ -747,6 +747,7 @@ pub(crate) fn evict_unused(frame: u64) {
     const UNUSED_LOW: u64 = 64 << 20;
     const TOTAL_HIGH: u64 = 3 << 30;
     const MIN_AGE: u64 = 30;
+    let mut old = IdlePass::default();
     let (live_b, unused_b, mut cands) = {
         let (mut lb, mut ub) = (0u64, 0u64);
         let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
@@ -763,6 +764,9 @@ pub(crate) fn evict_unused(frame: u64) {
                     let lu = t.last_used.load(Ordering::Relaxed);
                     if frame.saturating_sub(lu) >= MIN_AGE {
                         cands.push((lu, k, t.memory, t.est_bytes));
+                        if idle.is_some_and(|idle| lu <= idle) && !t.gpu_written.load(Ordering::Acquire) {
+                            old.take(k, t.memory, t.est_bytes);
+                        }
                     }
                 }
             }
@@ -832,7 +836,60 @@ pub(crate) fn evict_unused(frame: u64) {
             super::governor::add(super::governor::TEXTURE_BYTES, for_target[1]);
         }
         drop(evicted);
+    } else if let Some(idle) = idle {
+        evict_idle(old.picked, idle);
     }
+}
+
+/// The most one idle pass lets go: the pass may run on the submit thread.
+const IDLE_TEXTURES: usize = 64;
+const IDLE_BYTES: u64 = 8 << 20;
+
+/// The idle textures one pass lets go: the first the scan meets, until
+/// there are [`IDLE_TEXTURES`] or they hold [`IDLE_BYTES`].
+struct IdlePass<K> {
+    picked: Vec<(K, usize)>,
+    bytes: u64,
+}
+
+impl<K> Default for IdlePass<K> {
+    fn default() -> Self {
+        Self { picked: Vec::new(), bytes: 0 }
+    }
+}
+
+impl<K> IdlePass<K> {
+    fn take(&mut self, key: K, memory: usize, bytes: u64) {
+        if self.picked.len() < IDLE_TEXTURES && self.bytes < IDLE_BYTES {
+            self.picked.push((key, memory));
+            self.bytes += bytes;
+        }
+    }
+}
+
+/// mac (`WINMAC_IDLE_TEXTURE_MEMORY`): textures no heap slot names and
+/// nothing looked up since frame `idle` go, though their sum is under what
+/// [`evict_unused`] puts up with. One the title asks for again is made and
+/// uploaded again from its memory; one the GPU has written through another
+/// resource is not all there, and stays.
+fn evict_idle(picked: Vec<((MemoryKey, u64), usize)>, idle: u64) {
+    let mut gone = Vec::new();
+    for (k, memory) in picked {
+        let mut s = shard(memory).0.write().unwrap_or_else(|e| e.into_inner());
+        let ok = s.map.get(&k).is_some_and(|t| {
+            !t.target
+                && !t.gpu_written.load(Ordering::Acquire)
+                && t.live_slots.load(Ordering::Acquire) == 0
+                && t.last_used.load(Ordering::Relaxed) <= idle
+        });
+        if ok && let Some(t) = s.map.remove(&k) {
+            t.evicted.store(true, Ordering::Release);
+            s.remove_by_memory(memory, &k);
+            gone.push(t);
+        }
+    }
+    crate::idle_memory::add(crate::idle_memory::TEXTURES, gone.len() as u64);
+    crate::idle_memory::add(crate::idle_memory::TEXTURE_BYTES, gone.iter().map(|t| t.est_bytes).sum());
 }
 /// Diagnostics (`WINMAC_METAL_MIP_CENSUS=1` with `WINMAC_METAL_MEMLOG`, after the line above): what the
 /// sampled textures heap slots view would take if each were made from the
@@ -4993,6 +5050,22 @@ mod tests {
         assert_eq!(pool.len(), 2);
         assert!(drain_idle_front(&mut pool, 400, 2, 60, 2).is_empty());
         assert_eq!(pool.iter().map(|&(id, _)| id).collect::<Vec<_>>(), vec![5, 6]);
+    }
+
+    #[test]
+    fn an_idle_pass_takes_few_textures_and_few_bytes() {
+        let pass = |sizes: &[u64]| {
+            let mut p = IdlePass::default();
+            for (n, &bytes) in sizes.iter().enumerate() {
+                p.take(n, 0x1000 * n, bytes);
+            }
+            p.picked
+        };
+        assert_eq!(pass(&[4096; 3]), [(0, 0), (1, 0x1000), (2, 0x2000)]);
+        assert_eq!(pass(&[4096; 500]).len(), IDLE_TEXTURES);
+        assert_eq!(pass(&[3 << 20; 50]).len(), 3);
+        // One larger than a pass's bytes still goes, alone.
+        assert_eq!(pass(&[100 << 20, 1]).len(), 1);
     }
 
     #[test]
