@@ -2827,11 +2827,11 @@ fn entry(view: &View, sampler: bool, meta: &mut SlotMeta) -> Entry {
         }
         View::Sampler(words) if sampler => {
             meta.cache_sampler = true;
-            sampler_entry(*words)
+            sampler_entry(crate::mip_bias::adjust_words(*words))
         }
         View::ConsoleSampler(words) if sampler => {
             meta.cache_sampler = true;
-            let d = crate::sampler::console(words, true);
+            let d = crate::mip_bias::adjust_console(words, true);
             let b = d.BorderColor;
             sampler_entry([
                 d.Filter.0 as u32,

@@ -357,10 +357,16 @@ extern "C" fn ffxCreateContext(
         flags = format_args!("{:#x}", upscale.flags),
         "FidelityFX: upscaler context on the host"
     );
+    if upscale.max_render[0] != 0 && upscale.max_output[0] != 0 {
+        winmac_gpu::external::set_mip_bias_scale(Some(
+            upscale.max_render[0] as f32 / upscale.max_output[0] as f32,
+        ));
+    }
     OK
 }
 
 extern "C" fn ffxDestroyContext(context: *mut *mut c_void, memory: *const c_void) -> u32 {
+    winmac_gpu::external::set_mip_bias_scale(None);
     // SAFETY: the title passes its context.
     HOST.get()
         .map_or(NO_PROVIDER, |h| unsafe { (h.destroy)(context, memory) })
@@ -442,6 +448,11 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         // SAFETY: a live texture.
         unsafe { t.GetDesc() }.Format.0
     }).collect::<Vec<_>>(), "FidelityFX: first upscaling, host formats of its textures");
+    if dispatch.rest[4] != 0 && dispatch.rest[6] != 0 {
+        winmac_gpu::external::set_mip_bias_scale(Some(
+            dispatch.rest[4] as f32 / dispatch.rest[6] as f32,
+        ));
+    }
     winmac_gpu::external::record(list, |host_list| {
         dispatch.list = host_list.as_raw();
         // SAFETY: the PC dispatch on host objects; the context is the host's.

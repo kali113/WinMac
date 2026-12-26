@@ -3158,10 +3158,10 @@ pub(crate) mod mirror {
             }
             // A sampler of a sampler heap: the converter's entry for its
             // sampler state, made on the Mac side the first time.
-            View::Sampler(words) => sampler(words),
+            View::Sampler(words) => sampler(&crate::mip_bias::adjust_words(*words)),
             View::ConsoleSampler(words) => {
                 let host = crate::host::host()?;
-                let desc = crate::sampler::console(words, crate::sampler::aniso_point_mip(&host.device));
+                let desc = crate::mip_bias::adjust_console(words, crate::sampler::aniso_point_mip(&host.device));
                 // SAFETY: a `D3D12_SAMPLER_DESC` is 13 four-byte fields.
                 sampler(&unsafe { std::ptr::from_ref(&desc).cast::<[u32; 13]>().read_unaligned() })
             }

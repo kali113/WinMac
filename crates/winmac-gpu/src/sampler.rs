@@ -55,7 +55,7 @@ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER
     // maximum 2.
     let (mip, mode) = (words[3], words[5]);
     let (anisotropy, compare) = (words[13], words[16]);
-    let bias = f(11);
+    let bias = crate::mip_bias::level_bias(f(11), f(12));
     let linear = |x: u32| u32::from(x == 1 || x == 3);
     let aniso = mag >= 2 || min >= 2;
     // The console compares when the instruction says so, with the
@@ -90,11 +90,7 @@ pub(crate) fn console(words: &[u32; 27], aniso_point_mip: bool) -> D3D12_SAMPLER
         AddressU: address_mode(words[6]),
         AddressV: address_mode(words[7]),
         AddressW: address_mode(words[8]),
-        MipLODBias: if bias.is_nan() {
-            0.0
-        } else {
-            bias.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
-        },
+        MipLODBias: bias,
         MaxAnisotropy: if aniso { anisotropy.clamp(1, 16) } else { 1 },
         ComparisonFunc: if reduction == 1 {
             D3D12_COMPARISON_FUNC(compare as i32)
@@ -286,5 +282,36 @@ mod tests {
             ]
         );
         assert_eq!(d.ComparisonFunc, D3D12_COMPARISON_FUNC_LESS_EQUAL);
+    }
+
+    #[test]
+    fn console_combines_the_two_bias_words_before_host_policy() {
+        let mut words = [0u32; 27];
+        for (primary, secondary, expected) in [
+            (0.0f32, -1.5f32, -1.5),
+            (-0.25, -2.0, -2.25),
+            (1.0, 3.0, 2.9375),
+            (f32::NAN, -4.0, -2.0),
+            (0.5, f32::INFINITY, 0.5),
+            (15.0, 1.0, D3D12_MIP_LOD_BIAS_MAX),
+            (-15.0, -2.0, D3D12_MIP_LOD_BIAS_MIN),
+        ] {
+            words[11] = primary.to_bits();
+            words[12] = secondary.to_bits();
+            assert_eq!(console(&words, true).MipLODBias, expected);
+        }
+    }
+
+    #[test]
+    fn console_passes_lone_primary_bias_bitwise_unchanged() {
+        let mut words = [0u32; 27];
+        words[10] = 8.0f32.to_bits();
+        for filters in [[1, 1, 2], [3, 3, 2], [0, 0, 1], [1, 1, 0]] {
+            words[1..=3].copy_from_slice(&filters);
+            for bias in [-1.5f32, -0.0, 0.5] {
+                words[11] = bias.to_bits();
+                assert_eq!(console(&words, true).MipLODBias.to_bits(), words[11]);
+            }
+        }
     }
 }

@@ -79,3 +79,10 @@ pub fn spatial_upscale(list: *const Object, src: *const Object, dst: *const Obje
 pub fn temporal_upscale(list: *const Object, desc: &TemporalUpscale) -> bool {
     crate::metal::on() && crate::list::metal::temporal_upscale(list, desc)
 }
+
+/// Updates the active render-to-display width ratio used by `WINMAC_MIP_BIAS=auto`
+/// and `auto-soft`. Pass `Some(render_width / display_width)` while an upscaler
+/// is active, or `None` when destroyed/disabled.
+pub fn set_mip_bias_scale(ratio: Option<f32>) {
+    crate::mip_bias::set_scale(ratio);
+}

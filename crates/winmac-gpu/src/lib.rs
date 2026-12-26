@@ -184,6 +184,10 @@ mod metal {
     pub(crate) mod format;
     pub(crate) mod mipcard;
 }
+// Opt-in sampler LOD bias (`WINMAC_MIP_BIAS`) and secondary console LOD bias;
+// plain std core so its unit tests run everywhere.
+#[cfg(any(windows, test))]
+mod mip_bias;
 // Streamed mip levels on the card only, under handles (`WINMAC_MIPS_ON_CARD`).
 pub mod mips;
 // mac: the settings menu's panel and what it changes while the title runs; plain std, so their tests run everywhere.

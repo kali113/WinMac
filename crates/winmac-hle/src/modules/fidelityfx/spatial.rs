@@ -127,6 +127,9 @@ extern "C" fn ffxCreateContext(context: *mut *mut c_void, desc: *mut Header, mem
             max_output = ?config.max_output,
             "MetalFX upscaler context created"
         );
+        winmac_gpu::external::set_mip_bias_scale(Some(
+            config.max_render[0] as f32 / config.max_output[0] as f32,
+        ));
         *context = Box::into_raw(Box::new(Spatial {
             flags: config.flags,
             max_render: config.max_render,
@@ -143,6 +146,7 @@ extern "C" fn ffxDestroyContext(context: *mut *mut c_void, memory: *const c_void
     unsafe {
         let ptr = context.replace(null_mut());
         if ptr.is_null() { return PARAMETER; }
+        winmac_gpu::external::set_mip_bias_scale(None);
         drop(Box::from_raw(ptr.cast::<Spatial>()));
     }
     OK
