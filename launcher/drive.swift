@@ -59,12 +59,20 @@ func region(_ label: String) {
 }
 var visionFailed = false
 /// Every line of text in the window as drawn, in screen points. Empty where text recognition does not run.
-func read() -> [(text: String, box: CGRect)] {
+func read(_ part: CGRect? = nil) -> [(text: String, box: CGRect)] {
     if visionFailed { return [] }
     let file = "\(out)/ocr.png"
     _ = run("/usr/sbin/screencapture", ["-x", "-R", "\(frame.minX),\(frame.minY),\(frame.width),\(frame.height)", file])
-    guard let image = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { say("no picture to read"); return [] }
-    let area = CGDisplayBounds(CGMainDisplayID()).intersection(frame)
+    guard let whole = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { say("no picture to read"); return [] }
+    var image: CGImage = whole, area = CGDisplayBounds(CGMainDisplayID()).intersection(frame)
+    if let part {
+        let k = CGFloat(image.width) / area.width, cut = part.intersection(area)
+        guard let c = image.cropping(to: CGRect(x: (cut.minX - area.minX) * k, y: (cut.minY - area.minY) * k, width: cut.width * k, height: cut.height * k)),
+              let big = CGContext(data: nil, width: c.width * 3, height: c.height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return [] }
+        big.interpolationQuality = .high; big.draw(c, in: CGRect(x: 0, y: 0, width: c.width * 3, height: c.height * 3))
+        guard let i = big.makeImage() else { return [] }
+        image = i; area = cut
+    }
     for level in [VNRequestTextRecognitionLevel.accurate, .fast] {
         let request = VNRecognizeTextRequest(); request.recognitionLevel = level; request.usesLanguageCorrection = false
         request.recognitionLanguages = ["en-US"]
@@ -137,12 +145,20 @@ func value() -> String {
     return String(saved()[r])
 }
 func sidebar(_ title: String) -> Bool {
-    guard let r = either(nil, title, where: { $0.maxX < frame.minX + 235 && $0.height < 40 }) else { say("no \(title) in the sidebar"); return false }
+    let place: (CGRect) -> Bool = { $0.maxX < frame.minX + 235 && $0.height < 40 }
+    guard let r = known("AXStaticText", title, where: place) ?? find(title, where: place) ?? known(nil, title, where: place) else { say("no \(title) in the sidebar"); return false }
     click(mid(r)); rest(1.2); return true
 }
+/// The search is a field, or a magnifier button that opens into one. Command-F reaches it if neither is found.
 func search(_ text: String) {
-    guard let f = known("AXSearchField", "", where: { _ in true }) ?? find("Find a setting") ?? find("Name, or what") else { say("no search field"); return }
-    click(mid(f)); key(0, .maskCommand); type(text); rest(0.8)
+    let top: (CGRect) -> Bool = { $0.minY < frame.minY + 60 && $0.minX > frame.minX + 300 }
+    if known("AXSearchField", "", where: top) == nil, known("AXTextField", "", where: top) == nil {
+        if let b = known("AXButton", "Search", where: top) { say("search button x \(Int(b.minX - frame.minX))..\(Int(b.maxX - frame.minX))"); click(mid(b)); rest(0.8) }
+        else { say("no search button"); key(3, .maskCommand); rest(0.8) }
+    }
+    if let f = known("AXSearchField", "", where: top) ?? known("AXTextField", "", where: top) { say("search field x \(Int(f.minX - frame.minX))..\(Int(f.maxX - frame.minX))"); click(CGPoint(x: f.minX + min(60, f.width / 2), y: f.midY)) }
+    else { say("no search field through accessibility") }
+    key(0, .maskCommand); type(text); rest(1.0)
 }
 /// The panel on the right starts at about three quarters of the window.
 let panel: (CGRect) -> Bool = { $0.minX > frame.minX + frame.width * 0.68 }
@@ -151,13 +167,16 @@ func inWindow(_ y: CGFloat) -> Int { Int(y - frame.minY) }
 region("0-start")
 // Settings
 if sidebar("Settings") { region("1-settings") }
-if name == "polish" { search("memory"); region("2-settings-search"); key(0, .maskCommand); key(51); rest(0.4) }
+if name == "polish" { search("memory"); region("2-settings-search"); key(0, .maskCommand); key(51); key(53); rest(0.4) }
 // All switches
 if sidebar("All switches") {
     search("HDR paper white")
     region("3-all-switches")
     if let w = axWindow() { tree(w) { _, r, t, b in if !b.isNull, panel(b), b.height < 60, !t.isEmpty || r == "AXCheckBox" || r == "AXTextField" { say("  \(r) y \(inWindow(b.minY))..\(inWindow(b.maxY)) x \(Int(b.minX - frame.minX))..\(Int(b.maxX - frame.minX)): \(t.prefix(60))") } } }
-    let drawn = find("Use my own value", where: panel)
+    let side = CGRect(x: frame.minX + frame.width * 0.765, y: frame.minY + 52, width: frame.width * 0.235, height: frame.height - 52)
+    let lines = read(side)
+    say("drawn in the panel: " + lines.map { "y \(inWindow($0.box.midY)) \($0.text)" }.joined(separator: " | "))
+    let drawn = lines.first { l in ["own val", "use my", "my own"].contains { l.text.localizedCaseInsensitiveContains($0) } }?.box
     let told = known("AXCheckBox", "", where: panel)
     say("box, drawn: \(drawn.map { "y \(inWindow($0.midY))" } ?? "unknown"), by accessibility: \(told.map { "y \(inWindow($0.midY))" } ?? "unknown")")
     // Down the panel in small steps: at which heights does the box react?
@@ -172,19 +191,23 @@ if sidebar("All switches") {
             if let field {
                 click(mid(field)); key(0, .maskCommand); type("250"); rest(0.4)
                 say("RESULT typed 250 in the field: saved \(value())"); region("5-typed")
+                let after = read(side); say("drawn after typing: " + after.map { "y \(inWindow($0.box.midY)) \($0.text)" }.joined(separator: " | "))
                 click(CGPoint(x: x, y: y)); say("off again: \(!isOn())")
             }
         }
     }
+    // From below up, so that a button further up that leads to another page ends the sweep and nothing more.
+    let from = ((drawn ?? told)?.midY ?? frame.minY + 240) + 110
     var was = isOn(), heights: [Int] = []
-    for y in stride(from: frame.minY + 56, to: frame.minY + 420, by: 6) {
+    for y in stride(from: from, to: frame.minY + 56, by: -5) {
         click(CGPoint(x: x, y: y)); let now = isOn()
         if now != was { heights.append(inWindow(y)); was = now }
+        if known("AXCheckBox", "own value", where: panel) == nil, known("AXCheckBox", "", where: panel) == nil { say("the click at y \(inWindow(y)) left the page"); break }
     }
-    say("RESULT the box reacts to clicks at these heights in the window: \(heights)")
+    say("RESULT the box reacts to clicks at these heights in the window: \(heights.sorted())")
     region("6-after-the-sweep")
 }
-if let b = either("AXButton", "Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("7-reset-all"); key(53) } else { say("no Reset all") }
+if let b = known("AXButton", "Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("7-reset-all"); key(53) } else { say("no Reset all") }
 try? FileManager.default.removeItem(atPath: "\(out)/ocr.png")
 say("done")
-// Reviewed branches of 01:28.
+// Third version: opens the search first, reads the panel enlarged.
