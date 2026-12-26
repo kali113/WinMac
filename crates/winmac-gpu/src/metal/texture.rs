@@ -738,6 +738,7 @@ pub(crate) fn evict_unused(frame: u64) {
     evict_stale_pool();
     evict_remade();
     super::poolheap::frame(frame);
+    crate::idle_memory::tick(frame);
     const UNUSED_HIGH: u64 = 256 << 20;
     const UNUSED_LOW: u64 = 64 << 20;
     const TOTAL_HIGH: u64 = 3 << 30;
