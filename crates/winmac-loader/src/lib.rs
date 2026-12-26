@@ -26,6 +26,8 @@ mod crash;
 pub mod descriptor_sites;
 #[cfg(windows)]
 mod after;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod bone_matrices;
 #[cfg(windows)]
 pub mod callhook;
 #[cfg(windows)]
