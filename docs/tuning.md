@@ -722,6 +722,12 @@ Fixes that depend on the chip are marked by Apple GPU family (M1 is 7, M2 is 8, 
 
 More switches, and the problems they solve: [macos.md](macos.md).
 
+## Stutter log: what a long frame waited for
+
+`WINMAC_METAL_HITCH_MS=<n>` writes a `metal hitch` line for every frame longer than `n` ms
+(`tools/macos/play-logged.sh` sets 100). With `WINMAC_METAL_HITCH_WAITS=1` as well, the line
+also gets `waits`; `docs/macos.md` names them.
+
 ## Metal frame pacing diagnostics
 
 Set `WINMAC_PACE_32=1` before launch with a rebuilt Metal bridge. Save
