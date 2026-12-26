@@ -4751,6 +4751,7 @@ static NSUInteger mfx_out_w, mfx_out_h;
 static MTLTextureUsage mfx_out_usage;
 static id<MTLTexture> mfx_exp;
 static id<MTLTexture> mfx_unit_exp;
+#include "mfx-calm.h"
 static id<MTLTexture> mfx_clamp_tex;
 static u64 mfx_clamp_w, mfx_clamp_h, mfx_clamp_fmt, mfx_clamp_usage;
 
@@ -5232,6 +5233,8 @@ static id<MTLComputePipelineState> expand_rects_pipeline(int rewrite)
 // Compute kernels for WINMAC_AMBIENT=estimate (MSL port of ambient_estimate_set.rs::SOURCE).
 #include "ambient-source.h"
 
+#include "ambient-smooth.h"
+
 static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
 {
     static id<MTLComputePipelineState> made[8];
@@ -5272,6 +5275,7 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
             made[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
             if (!made[i]) fprintf(stderr, "winmac_metal: ambient[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
         }
+        ambient_smooth_make(co);
         const char *large = getenv("WINMAC_METAL_AMBIENT_LARGE_GROUPS");
         if (large && !strcmp(large, "1") && made[4]) {
             ambient_large_groups = made[4].maxTotalThreadsPerThreadgroup >= 1024;

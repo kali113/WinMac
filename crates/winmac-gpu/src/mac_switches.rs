@@ -38,6 +38,25 @@ pub(crate) fn rain_layer() -> bool {
     })
 }
 
+/// `WINMAC_GLASS_SMOOTH=<1..50>` (off unless set above 1): how many times as much the neighbouring rays count where the
+/// title makes its half size reflections on glass full size. The title takes nearly only the nearest ray and keeps what
+/// it has for half a second, so on glass that moves one frame's noise stays as blocks. Part of the translation of one
+/// compute program (`crate::shader_cache`).
+pub(crate) fn glass_smooth() -> Option<f32> {
+    static TIMES: OnceLock<Option<f32>> = OnceLock::new();
+    *TIMES.get_or_init(|| {
+        let times = smooth_times(std::env::var("WINMAC_GLASS_SMOOTH").ok().as_deref());
+        if let Some(times) = times {
+            tracing::info!(times, "WINMAC_GLASS_SMOOTH: neighbouring rays count more in the reflections on glass");
+        }
+        times
+    })
+}
+
+fn smooth_times(value: Option<&str>) -> Option<f32> {
+    value?.trim().parse::<f32>().ok().filter(|&v| v > 1.0 && v <= 50.0)
+}
+
 /// Which lanes stay out of the lock loop of a 64-bit image atomic
 /// (`winmac_shader::emit::Options::atomic_lock_helpers` and
 /// `atomic_lock_keys`; they act only where atomic locks are on): by default
@@ -2506,6 +2525,15 @@ pub(crate) mod tests {
         heap_sync_threads, key, overlapping_rule, quick, setting, spans_rule, texture_workers,
         uav_size, whole_wave_lds, writers,
     };
+
+    #[test]
+    fn glass_is_only_ever_made_smoother() {
+        let times = super::smooth_times;
+        assert_eq!((times(Some("5")), times(Some(" 1.5 ")), times(Some("50"))), (Some(5.0), Some(1.5), Some(50.0)));
+        for own in [None, Some(""), Some("0"), Some("1"), Some("51"), Some("nan"), Some("inf"), Some("on")] {
+            assert_eq!(times(own), None, "{own:?}");
+        }
+    }
 
     #[test]
     fn a_positions_pool_needs_structures_and_a_size_a_dword_can_address() {

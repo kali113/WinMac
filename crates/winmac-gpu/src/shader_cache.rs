@@ -21,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 
 use winmac_pipeline::{Cache, Converter};
 use winmac_shader::emit::{HostShader, StaticSampler, UserData};
+use winmac_shader::native::CodeEdit;
 use winmac_shader::{HwStage, RootType};
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
@@ -1061,16 +1062,43 @@ fn positions_pool() -> bool {
     false
 }
 
-/// Code words of a program to replace before it is translated (old, new), each in the program exactly once; the changed
-/// program is cached under a key of its own. Only `WINMAC_RAIN_LAYER`'s two ([`RAIN_LAYER`]).
-fn code_edits(container: &[u8]) -> Option<Vec<(Vec<u8>, Vec<u8>)>> {
-    if !crate::mac_switches::rain_layer() {
+/// Code words of a program to replace before it is translated; the changed program is cached under a key of its own.
+/// `WINMAC_RAIN_LAYER`'s two ([`RAIN_LAYER`]) and `WINMAC_GLASS_SMOOTH`'s one ([`falloff_words`]).
+fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
+    let (rain, glass) = (crate::mac_switches::rain_layer(), crate::mac_switches::glass_smooth());
+    if !rain && glass.is_none() {
         return None;
     }
     let hash = blake3::hash(container).to_hex();
-    let of_program = RAIN_LAYER.iter().filter(|(h, ..)| hash.starts_with(h));
-    let edits: Vec<_> = of_program.map(|(_, old, new)| (old.to_le_bytes().to_vec(), new.to_le_bytes().to_vec())).collect();
+    let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let edit = |old: &[u32], new: &[u32], places| CodeEdit { old: bytes(old), new: bytes(new), places };
+    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE)) {
+        return Some(falloff_words(times).iter().map(|(old, new, places)| edit(old, new, *places)).collect());
+    }
+    let of_program = RAIN_LAYER.iter().filter(|(h, ..)| rain && hash.starts_with(h));
+    let edits: Vec<_> = of_program.map(|(_, old, new)| edit(&[*old], &[*new], 1)).collect();
     (!edits.is_empty()).then_some(edits)
+}
+
+/// `WINMAC_GLASS_SMOOTH`: the program that makes the reflections on glass, traced at half size each way, full size and
+/// blends them with the frames before (`CS_TemporalResolve1_Alpha`).
+const GLASS_RESOLVE: &str = "34992f2b65a789a5";
+
+/// One pixel of each four owns a ray; the others, and every pixel that finds no past of its own, take the mean of the
+/// nine nearest rays, each with the weight `1 / (1 + 5 d2)` (d2: the squared distance in pixels), so mostly one ray's
+/// value. Here the 5 is divided by `times`. It is the literal of `v_fma_f16 v30, v30, 5.0, 1.0` (three times in the
+/// program) and of the same with `v27` (twice): the loops for few rays and for many.
+fn falloff_words(times: f32) -> [([u32; 3], [u32; 3], usize); 2] {
+    const FIVE: u32 = 0x4500;
+    let falloff = u32::from(half(5.0 / times));
+    let words = |fma: [u32; 2], literal| [fma[0], fma[1], literal];
+    [([0xD74B_001E, 0x03C9_FF1E], 3), ([0xD74B_001B, 0x03C9_FF1B], 2)]
+        .map(|(fma, places)| (words(fma, FIVE), words(fma, falloff), places))
+}
+
+/// `v` as a 16-bit float, rounded down; `v` is between 2^-14 and 65504.
+fn half(v: f32) -> u16 {
+    (((v.to_bits() >> 13) & 0x3_FFFF) - (112 << 10)) as u16
 }
 
 /// `WINMAC_RAIN_LAYER`: the pixel programs of a raindrop's refraction and of its colour, and the one code word that is
@@ -1149,7 +1177,7 @@ pub(crate) fn host_shader_with(
             });
             winmac_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
-                tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "WINMAC_RAIN_LAYER: a program of the drops translated for the layer");
+                tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "a program changed for WINMAC_RAIN_LAYER or WINMAC_GLASS_SMOOTH translated");
             }
             made
         };
@@ -1203,7 +1231,7 @@ pub(crate) fn host_shader_with(
     let edited = edits.as_ref().map(|e| {
         let mut h = blake3::Hasher::new();
         h.update(build);
-        e.iter().for_each(|(old, new)| { h.update(old).update(new); });
+        e.iter().for_each(|e| { h.update(&e.old).update(&e.new); });
         *h.finalize().as_bytes()
     });
     let build = edited.as_ref().unwrap_or(build);
@@ -1793,6 +1821,24 @@ fn decode_linked(bytes: &[u8]) -> Option<Result<(HostShader, Option<HostShader>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the instructions `words` are.
+    fn names(words: &[u32]) -> Vec<String> {
+        const ENDPGM: u32 = 0xBF81_0000;
+        let code: Vec<u8> = words.iter().chain(&[ENDPGM]).flat_map(|w| w.to_le_bytes()).collect();
+        let insts = winmac_shader::gfx10::decode(&code).expect("whole instructions");
+        insts[..insts.len() - 1].iter().map(|i| i.name().unwrap_or("?").to_owned()).collect()
+    }
+
+    /// `WINMAC_GLASS_SMOOTH` changes the literal of the title's own multiplication and nothing else.
+    #[test]
+    fn the_neighbours_of_a_glass_pixel_count_more_in_place() {
+        for (old, new, _) in super::falloff_words(5.0) {
+            assert_eq!((names(&old), names(&new)), (vec!["v_fma_f16".to_owned()], vec!["v_fma_f16".to_owned()]));
+            assert_eq!((&old[..2], old[2], new[2]), (&new[..2], 0x4500, 0x3C00));
+        }
+        assert_eq!([1.0, 0.5, 5.0, 0.25, 0.1].map(super::half), [0x3C00, 0x3800, 0x4500, 0x3400, 0x2E66]);
+    }
 
     /// The rounds are on wherever the locks are, `WINMAC_ATOMIC_LOCK_ROUNDS=0`
     /// turns them off, and without the locks there are none.

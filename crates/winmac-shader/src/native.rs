@@ -450,31 +450,41 @@ pub fn native_programs(part: &[u8]) -> Result<Vec<NativeProgram>, ShaderError> {
 }
 
 thread_local! {
-    /// Code words to replace in the programs this thread unpacks: old, new.
-    pub static CODE_EDITS: std::cell::RefCell<Vec<(Vec<u8>, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Code words to replace in the programs this thread unpacks.
+    pub static CODE_EDITS: std::cell::RefCell<Vec<CodeEdit>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Whether they were made since it was last taken.
     pub static CODE_EDITED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Makes [`CODE_EDITS`] in the one program that has all the old words once each.
+/// Whole code words of a program and what stands there instead, as long; they are in it exactly `places` times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeEdit {
+    pub old: Vec<u8>,
+    pub new: Vec<u8>,
+    pub places: usize,
+}
+
+/// Makes [`CODE_EDITS`] in the one program that has all the old words as often as they say.
 fn code_edit(programs: &mut [NativeProgram]) {
     CODE_EDITS.with_borrow(|edits| {
-        if edits.is_empty() {
-            return;
-        }
-        let once = |code: &[u8], old: &[u8]| {
-            let mut at = code.windows(old.len()).step_by(4).enumerate().filter(|(_, w)| *w == old).map(|(i, _)| i * 4);
-            at.next().filter(|_| at.next().is_none())
-        };
-        for p in programs {
-            let Some(places) = edits.iter().map(|(old, _)| once(&p.code, old)).collect::<Option<Vec<_>>>() else { continue };
-            for (at, (_, new)) in places.into_iter().zip(edits) {
-                p.code[at..at + new.len()].copy_from_slice(new);
-            }
+        if !edits.is_empty() && programs.iter_mut().any(|p| make_edits(&mut p.code, edits)) {
             CODE_EDITED.set(true);
-            return;
         }
     });
+}
+
+/// All of `edits`, or none: whether every one's old words are in `code` as often as it says.
+fn make_edits(code: &mut [u8], edits: &[CodeEdit]) -> bool {
+    let found = |edit: &CodeEdit| {
+        let words = code.windows(edit.old.len()).step_by(4).enumerate();
+        let at: Vec<usize> = words.filter(|(_, w)| *w == edit.old).map(|(i, _)| i * 4).collect();
+        (at.len() == edit.places).then_some(at)
+    };
+    let Some(places) = edits.iter().map(found).collect::<Option<Vec<_>>>() else { return false };
+    for (at, edit) in places.into_iter().zip(edits) {
+        at.into_iter().for_each(|at| code[at..at + edit.new.len()].copy_from_slice(&edit.new));
+    }
+    true
 }
 
 /// The compute program of an `ACCC` part, which a container carries in place
@@ -839,6 +849,21 @@ pub(crate) mod tests {
     const VS_CODE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
     const PS_CODE: [u8; 4] = [9, 10, 11, 12];
     const VGPRS: u32 = 28;
+
+    #[test]
+    fn code_words_change_everywhere_they_are_expected_or_nowhere() {
+        let edit = |old: u8, new: u8, places| CodeEdit { old: vec![old; 4], new: vec![new; 4], places };
+        let own: Vec<u8> = [1u8, 2, 1, 3].iter().flat_map(|&w| [w; 4]).collect();
+        let mut code = own.clone();
+        assert!(make_edits(&mut code, &[edit(1, 7, 2), edit(3, 9, 1)]));
+        assert_eq!(code.iter().step_by(4).copied().collect::<Vec<_>>(), [7, 2, 7, 9]);
+        // Once more or once less than expected, or another word missing: another program, left alone.
+        for wrong in [vec![edit(1, 7, 1)], vec![edit(1, 7, 3)], vec![edit(1, 7, 2), edit(5, 9, 1)]] {
+            let mut code = own.clone();
+            assert!(!make_edits(&mut code, &wrong));
+            assert_eq!(code, own);
+        }
+    }
 
     fn slot(stage: HwStage) -> usize {
         SLOTS.iter().find(|s| s.0 == stage).unwrap().1
