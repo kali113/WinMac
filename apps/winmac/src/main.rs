@@ -49,6 +49,8 @@ mod mixer_filter;
 mod path_table;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod title_code;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod fence_sleep;
 mod title_fixes;
 #[cfg(windows)]
 mod weather;

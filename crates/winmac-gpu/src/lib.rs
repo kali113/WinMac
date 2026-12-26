@@ -142,6 +142,8 @@ pub mod title_defaults;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
+// The sleep of a thread that waits for a fence's value in memory (`WINMAC_FENCE_SLEEP`).
+pub mod fence_sleep;
 // mac: plain std, so its tests run everywhere.
 #[cfg(windows)]
 mod heap_worker;

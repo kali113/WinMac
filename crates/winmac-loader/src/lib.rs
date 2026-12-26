@@ -64,14 +64,22 @@ mod tls;
 mod clzero;
 #[cfg(windows)]
 pub use clzero::translate_clear_loops;
+// Pipeline objects kept by thread (`WINMAC_KEPT_PIPELINES`).
+#[cfg(windows)]
+pub mod kept_pipelines;
 #[cfg(windows)]
 mod insertq;
 #[cfg(windows)]
 pub mod hot_code;
 #[cfg(windows)]
+pub mod queue_turn;
+#[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;
+// Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+#[cfg(windows)]
+pub mod title_loops;
 pub mod scene;
 #[cfg(windows)]
 mod rewrite;

@@ -832,9 +832,16 @@ pub fn run(
     // The small network of the main characters in two GPU jobs (`WINMAC_CHARACTER_GRAPH=1`, native Metal).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::character_graph::install(image.base(), image.info().size_of_image as usize) };
+    // The title's wait for the GPU sleeps until the fence moves (`WINMAC_FENCE_SLEEP=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(windows)]
+    unsafe { crate::fence_sleep::install(image.base(), image.info().size_of_image as usize) };
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };
+    // A thread that waits for its turn in a queue of the title's gives up its core (`WINMAC_QUEUE_TURN=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::queue_turn::install(image.base(), image.info().size_of_image as usize) };
     // The title's sound output stays open over a short stall (`WINMAC_AUDIO_PATIENCE_MS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_hle::modules::audio::patience::install(image.base(), image.info().size_of_image as usize) };
@@ -852,6 +859,12 @@ pub fn run(
     // `WINMAC_JOB_BATCHES=<n>`: room for n times as many batches of jobs at once.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::job_batches::install(image.base()) };
+    // Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::title_loops::install(image.base(), image.info().size_of_image as usize) };
+    // Each thread keeps the pipeline objects the title's lookup gave it (`WINMAC_KEPT_PIPELINES`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::kept_pipelines::install(image.base(), image.info().size_of_image as usize) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
