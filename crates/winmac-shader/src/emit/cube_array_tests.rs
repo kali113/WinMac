@@ -198,6 +198,7 @@ fn lanes_read_the_cube_their_layer_names() {
                 heap: l.heap,
                 heap_writes: l.heap_writes,
                 view_marks: l.view_marks,
+                reach: None,
                 host_reads: Default::default(),
             };
             if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
