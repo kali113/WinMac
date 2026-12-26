@@ -37,6 +37,11 @@ Adapted code
 
 Included third-party material
 -----------------------------
+- crates/winmac-hle/src/modules/math_direct.rs: the polynomials and constants
+  of sinf, cosf and atan2f, from FreeBSD's msun by way of musl and Wine.
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Permission
+  to use, copy, modify, and distribute this software is freely granted,
+  provided that this notice is preserved.
 - crates/winmac-shader/src/gfx10/opcodes.rs: opcode table derived from Mesa
   (MIT licence, notice kept in the file).
 - crates/winmac-formats/src/texture.rs: tiling rules derived from AMD addrlib
