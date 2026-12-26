@@ -268,7 +268,9 @@ extern "system" fn create_queue(
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
     tracing::info!(size, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
-        scheduler.lock().staging = u64::from(size);
+        // mac (`WINMAC_DSTORAGE_STAGING_MB`): never below the floor asked for; unset, the size as asked.
+        let eff = u64::from(size).max(staging_floor());
+        scheduler.lock().staging = eff;
     }
     S_OK
 }
@@ -460,6 +462,24 @@ struct Wake {
 const COST: [u64; 3] = [100, 10, 1];
 /// The console's default staging buffer.
 const STAGING: u64 = 32 << 20;
+
+/// mac: `WINMAC_DSTORAGE_STAGING_MB=32..512` raises the staging buffer's floor (its default, 32 MiB, as the
+/// console's). Adapted from earlier GPL-3.0-or-later projects (see NOTICE). Values outside the range leave it.
+/// A larger floor lets more reads run at once while loading, at the cost of the memory they hold staged.
+fn staging_mb_from(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&mb| (32..=512).contains(&mb)).unwrap_or(32)
+}
+
+fn staging_floor() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let mb = staging_mb_from(std::env::var("WINMAC_DSTORAGE_STAGING_MB").ok().as_deref());
+        if mb > 32 {
+            tracing::info!("WINMAC_DSTORAGE_STAGING_MB={mb}: DirectStorage staging buffer floor raised to {mb} MiB");
+        }
+        mb << 20
+    })
+}
 /// Maximum same-class status batches that may finish ahead of an older waiting
 /// status batch before that batch is promoted to prevent starvation.
 const MAX_BATCH_BYPASS: u64 = 8;
@@ -674,7 +694,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                 idle_burst: 0,
                 finish_waiters: 0,
                 staged: 0,
-                staging: STAGING,
+                staging: staging_floor(),
                 starved: false,
                 clock: [0; 3],
                 now: 0,
@@ -3782,5 +3802,19 @@ mod tests {
         assert_eq!(wait(array, 0), S_OK);
         assert_eq!(out, pattern(256));
         BATCH.with(|b| b.set(false));
+    }
+
+    /// The staging floor: unset or out of range leaves the console's 32 MiB; inside the range it is asked for.
+    #[test]
+    fn the_staging_floor() {
+        assert_eq!(staging_mb_from(None), 32);
+        assert_eq!(staging_mb_from(Some("")), 32);
+        assert_eq!(staging_mb_from(Some("31")), 32);
+        assert_eq!(staging_mb_from(Some("32")), 32);
+        assert_eq!(staging_mb_from(Some(" 128 ")), 128);
+        assert_eq!(staging_mb_from(Some("512")), 512);
+        assert_eq!(staging_mb_from(Some("513")), 32);
+        assert_eq!(staging_mb_from(Some("lots")), 32);
+        assert_eq!(staging_floor(), staging_mb_from(std::env::var("WINMAC_DSTORAGE_STAGING_MB").ok().as_deref()) << 20);
     }
 }
