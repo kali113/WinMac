@@ -57,7 +57,7 @@ static int run_words(id<MTLCommandBuffer> commands, id<MTLFence> fence, const st
 #define COMPUTE if (!compute) { END_BLIT \
         compute = [commands computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent]; [compute waitForFence:fence]; }
 #define BLIT if (!blit) { END_COMPUTE blit = [commands blitCommandEncoder]; [blit waitForFence:fence]; }
-#define RESET_COMPUTE_CACHE() do { cur_cpipe = 0; } while (0)
+#define RESET_COMPUTE_CACHE() do { cur_cpipe = 0; (void)cur_cpipe; } while (0)
     for (u64 at = 0; ok && at < a->words;) {
         u64 kind = w[at] & 0xffff, len = w[at] >> 16;
         const u64 *o = w + at + 1;
@@ -292,7 +292,7 @@ static void drawn_whole(MTLLoadAction load)
     id<MTLLibrary> l = [device newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;\n"
         "struct V { float4 at [[position]]; };\n"
         "vertex V all(uint i [[vertex_id]], constant float &z [[buffer(0)]]) { return { float4(i == 1 ? 3 : -1, i == 2 ? 3 : -1, z, 1) }; }\n"
-        "fragment uint4 colour(V v [[stage_in]], constant uint &salt [[buffer(0)]]) { uint2 p = uint2(v.at.xy); return uint4(p.x, p.y, salt, p.x ^ p.y); }\n"
+        "fragment uint4 colour(V v [[stage_in]], constant uint &salt [[buffer(0)]]) { uint2 p = uint2(v.at.xy) & 255; return uint4(p.x, p.y, salt, p.x ^ p.y); }\n"
         options:nil error:&e];
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
     pd.vertexFunction = [l newFunctionWithName:@"all"];
