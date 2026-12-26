@@ -1284,7 +1284,7 @@ static BOOL present_mtl4_body_impl(
             [at_f setTexture:disp_cur_c.gpuResourceID atIndex:2];
             [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &linear, sizeof(linear), disp_i_retain, &disp_i_unres) atIndex:0];
         } else {
-            [ienc setRenderPipelineState:(filter == 1 && linear_pipe) ? linear_pipe : pipeline];
+            [ienc setRenderPipelineState:(present_linear(filter, disp_out_c, iscaled, iviewport) && linear_pipe) ? linear_pipe : pipeline];
         }
         if (tuned) [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &tune, sizeof(tune), disp_i_retain, &disp_i_unres) atIndex:3];
         [at_f setTexture:(iscaled ?: disp_out_c).gpuResourceID atIndex:0];
@@ -1425,7 +1425,7 @@ static BOOL present_mtl4_body_impl(
     [renc setArgumentTable:at_v atStages:MTLRenderStageVertex];
     [renc setArgumentTable:at_f atStages:MTLRenderStageFragment];
     if (pipeline) {
-        [renc setRenderPipelineState:(filter == 1 && linear_pipe && !scaled) ? linear_pipe : pipeline];
+        [renc setRenderPipelineState:(present_linear(filter, plane, scaled, viewport) && linear_pipe) ? linear_pipe : pipeline];
         if (tuned) [at_f setAddress:mtl4_pres_push(rubuf, &ruused, &tune, sizeof(tune), real_retain, &real_unres) atIndex:3];
         [at_f setTexture:(scaled ?: plane).gpuResourceID atIndex:0];
         [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];

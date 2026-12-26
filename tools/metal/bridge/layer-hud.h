@@ -73,6 +73,13 @@ static NTSTATUS make_layer(void *p)
 // nearest texel centre for each drawable pixel (composite.rs's rule), plus
 // an optional live FPS HUD pill (disable with WINMAC_METAL_FPS_OVERLAY=0).
 static id<MTLRenderPipelineState> present_pipeline, present_linear_pipeline, overlay_pipeline, fps_hud_pipeline, panel_pipeline;
+// Drawn linear: when asked for (`filter` 1), or when MetalFX (2) made no `scaled` picture (it cannot shrink) and the
+// sizes differ. The frame generation guards read linear then too (`filter != 0`), so real and made frames match.
+static BOOL present_linear(int filter, id<MTLTexture> plane, id<MTLTexture> scaled, MTLViewport viewport)
+{
+    if (!present_linear_pipeline || scaled) return NO;
+    return filter == 1 || (filter == 2 && (viewport.width != plane.width || viewport.height != plane.height));
+}
 // The counter's rows: 0 the frame rate and time,
 // 1 the Mac's CPU, the program's memory, and thermal pressure (HEAT 0-4, adapted from earlier GPL-3.0-or-later
 // projects, see NOTICE), 2 and 3 the pipeline queue while pipelines are being made, with a bar under

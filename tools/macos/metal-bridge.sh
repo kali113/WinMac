@@ -1175,7 +1175,7 @@ static void install_left_title(NSWindow *window)
 // WINMAC_METAL_PRESENT_FILTER=nearest (default here; the launcher asks for metalfx or linear) | linear | metalfx: how the
 // title's output plane is scaled to the drawable.
 // metalfx is Apple's spatial scaler (MTLFXSpatialScaler), used only when the drawable is bigger than the plane (it cannot
-// shrink, and at the same size nearest is exact); otherwise the present stays nearest. The plane is copied into the scaler's
+// shrink, and at the same size nearest is exact); otherwise see present_linear. The plane is copied into the scaler's
 // own tracked texture first, behind the title's fence, because the scaler's encoder cannot wait on a fence.
 // What the environment asks for; the settings menu changes `present_filter_mode` while the title runs (entry 18).
 static int present_filter_env(void)
@@ -2744,7 +2744,7 @@ static NTSTATUS present(void *p)
                                     [ienc setFragmentTexture:cur_c atIndex:2];
                                     [ienc setFragmentBytes:&linear length:sizeof(linear) atIndex:0];
                                 } else {
-                                    [ienc setRenderPipelineState:(filter == 1 && present_linear_pipeline) ? present_linear_pipeline : pipeline];
+                                    [ienc setRenderPipelineState:present_linear(filter, out_c, iscaled, iviewport) ? present_linear_pipeline : pipeline];
                                 }
                                 [ienc setFragmentTexture:iscaled ?: out_c atIndex:0];
                                 [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -2893,7 +2893,7 @@ static NTSTATUS present(void *p)
         // overwrites the presented texture (all untracked).
         [encoder waitForFence:fence beforeStages:MTLRenderStageFragment];
         if (pipeline) {
-            [encoder setRenderPipelineState:(filter == 1 && present_linear_pipeline && !scaled) ? present_linear_pipeline : pipeline];
+            [encoder setRenderPipelineState:present_linear(filter, plane, scaled, viewport) ? present_linear_pipeline : pipeline];
             [encoder setFragmentTexture:scaled ?: plane atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             if (a->overlay && overlay_pipeline) {
@@ -2918,7 +2918,7 @@ static NTSTATUS present(void *p)
         if (replay_request(a->frame)) {
             const char *folder = getenv("WINMAC_FRAME_DIR");
             NSString *path = folder && *folder ? [NSString stringWithFormat:@"%s/frame-%llu.wmf1", folder, a->frame] : nil;
-            BOOL linear = filter == 1 && present_linear_pipeline && !scaled;
+            BOOL linear = present_linear(filter, plane, scaled, viewport);
             id<MTLTexture> current = scaled ?: plane;
             NSMutableDictionary *inputs = [NSMutableDictionary dictionary];
             if (current) inputs[@"current"] = current;
