@@ -16,8 +16,15 @@ func run(_ path: String, _ args: [String]) -> Data {
     let d = pipe.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); return d
 }
 guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first else { say("RESULT app-not-running"); exit(1) }
+// The machine starts at 1024 x 768. The app's normal window needs more.
+let modes = (CGDisplayCopyAllDisplayModes(CGMainDisplayID(), [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode]) ?? []
+say("modes: " + Set(modes.map { "\($0.width)x\($0.height)@\($0.pixelWidth / max($0.width, 1))x" }).sorted().joined(separator: " "))
+if let best = modes.filter({ $0.width >= 1300 && $0.height >= 860 && $0.isUsableForDesktopGUI() })
+    .max(by: { ($0.pixelWidth / $0.width, -$0.width) < ($1.pixelWidth / $1.width, -$1.width) }) {
+    say("mode \(best.width)x\(best.height), pixels \(best.pixelWidth): \(CGDisplaySetDisplayMode(CGMainDisplayID(), best, nil) == .success)"); rest(3)
+}
 say("accessibility trusted: \(AXIsProcessTrusted()), screen capture: \(CGPreflightScreenCaptureAccess())")
-say("screen: \(NSScreen.main?.frame ?? .zero) scale \(NSScreen.main?.backingScaleFactor ?? 0)")
+say("screen: \(CGDisplayBounds(CGMainDisplayID()))")
 app.activate(options: [.activateAllWindows]); rest(1)
 let ax = AXUIElementCreateApplication(app.processIdentifier)
 func attr(_ e: AXUIElement, _ k: String) -> CFTypeRef? { var v: CFTypeRef?; return AXUIElementCopyAttributeValue(e, k as CFString, &v) == .success ? v : nil }
@@ -52,12 +59,12 @@ func region(_ label: String) {
 }
 /// Every line of text in the window as drawn, in screen points.
 func read() -> [(text: String, box: CGRect)] {
-    let file = "\(out)/.ocr.png"
+    let file = "\(out)/ocr.png"
     _ = run("/usr/sbin/screencapture", ["-x", "-R", "\(frame.minX),\(frame.minY),\(frame.width),\(frame.height)", file])
     guard let image = NSImage(contentsOfFile: file)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return [] }
     let request = VNRecognizeTextRequest(); request.recognitionLevel = .accurate; request.usesLanguageCorrection = false
     try? VNImageRequestHandler(cgImage: image).perform([request])
-    let area = NSScreen.main.map { CGRect(x: 0, y: 0, width: $0.frame.width, height: $0.frame.height).intersection(frame) } ?? frame
+    let area = CGDisplayBounds(CGMainDisplayID()).intersection(frame)
     return (request.results ?? []).compactMap { o in
         guard let t = o.topCandidates(1).first?.string else { return nil }
         let b = o.boundingBox
@@ -147,5 +154,5 @@ if sidebar("All switches") {
     }
 }
 if let b = find("Reset all", where: { $0.minY < frame.minY + 60 }) { click(mid(b)); rest(1.2); region("6-reset-all"); key(53) }
-try? FileManager.default.removeItem(atPath: "\(out)/.ocr.png")
+try? FileManager.default.removeItem(atPath: "\(out)/ocr.png")
 say("done")

@@ -74,9 +74,8 @@ jobs:
           open "$app"
           sleep 6
           ./drive ${{ matrix.name }} shots 2>&1 | tee shots/result.txt
-      - uses: actions/upload-artifact@v4
+      # The pictures go into the log as text, so that this check needs no right to write anywhere.
+      - name: Pictures
         if: always()
-        with:
-          name: shots-${{ matrix.name }}
-          path: shots
-          retention-days: 7
+        run: |
+          for f in shots/*.png; do echo "PICTURE $(basename "$f")"; base64 -b 4000 -i "$f"; echo "END"; done
