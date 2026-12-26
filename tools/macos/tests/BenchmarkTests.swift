@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // swiftc tools/macos/{launcher/{Launch,CommunityModel,BenchmarkModel},tests/BenchmarkTests}.swift -o target/test-benchmark && target/test-benchmark
 import Foundation
 

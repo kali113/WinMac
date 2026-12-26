@@ -6,8 +6,9 @@
 <key>CFBundleName</key><string>WinMac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>WinMac.icns</string>
-<key>CFBundleShortVersionString</key><string>0.1.18</string>
-<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleShortVersionString</key><string>0.1.19</string>
+<key>CFBundleVersion</key><string>19</string>
+<key>NSHumanReadableCopyright</key><string>WinMac by sahib453 and the WinMac contributors. GPL-3.0-or-later. https://github.com/sahib453/WinMac</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

@@ -13,8 +13,10 @@ static NTSTATUS memory_writable(void *p)
     while (cur < end) {
         mach_vm_address_t start = cur;
         mach_vm_size_t size = 0;
-        vm_region_submap_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        // The short form: the long one also counts the region's pages. Its fields lie elsewhere after user_tag, so it
+        // needs its own type.
+        vm_region_submap_short_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
         if (mach_vm_region_recurse(mach_task_self(), &start, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS)
             return 0;
         if (start > cur || size == 0) return 0; // a hole
