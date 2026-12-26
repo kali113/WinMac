@@ -17,6 +17,14 @@ projects, combined and changed for Apple Silicon Macs from 2026 onward. The
 copyright of their authors in the parts that come from them is kept; this
 release carries no change to their licence.
 
+Contains parts of HybridMac by bobaknabe,
+https://github.com/TheHandsomeShr3k/HybridMac
+(adapted, December 2026, under GPL-3.0-or-later; see LICENSE). Additional
+terms for those parts (section 7): keep the author line above, in this
+NOTICE; do not misrepresent where the parts come from, and a changed version
+says that it was changed; the names above may not be used to advertise this
+program or to suggest that it comes from them.
+
 Included third-party material
 -----------------------------
 - crates/winmac-shader/src/gfx10/opcodes.rs: opcode table derived from Mesa
