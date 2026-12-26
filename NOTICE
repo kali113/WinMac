@@ -20,6 +20,8 @@ release carries no change to their licence.
 The reflections at the full render size (apps/winmac/src/gi_ultra.rs and
 crates/winmac-shader/src/emit/full_reflections.rs) are adapted from work there
 by aqu1nex, Nerr, zeldapkmn, MarkPorohnja, PoolBoyVI and freyandere.
+The list of settings of the PS5 Pro look (crates/winmac-hle/src/pro_look.rs)
+is adapted from skuzadev's.
 
 Included third-party material
 -----------------------------

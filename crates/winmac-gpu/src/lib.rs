@@ -248,6 +248,8 @@ mod shader_replace;
 pub mod postfx;
 // `WINMAC_FULL_REFLECTIONS`; plain std, so its test runs everywhere.
 pub mod full_reflections;
+// `WINMAC_PRO_LOOK`; plain std, so its tests run everywhere.
+pub mod pro_look;
 pub mod photo;
 // mac: native HDR10 output (`WINMAC_HDR=1`); its policy is plain std, so its tests run everywhere.
 pub mod hdr;
