@@ -152,7 +152,8 @@ pub(crate) struct MetalTexture {
     /// Heap slots that show it now, by their view's first level (0, 1, 2, 3
     /// or coarser): for [`refit`] and the census.
     slot_levels: [AtomicU32; 4],
-    views: RwLock<HashMap<ViewKey, Object>>,
+    /// Its views by what they show, and whether only their resource id may be used ([`MetalTexture::view_id`]).
+    views: RwLock<HashMap<(ViewKey, bool), Object>>,
     /// Finest mip levels the title has that this texture leaves out
     /// (`WINMAC_METAL_TEX_MIP_DROP`, memory on small Macs): level `n` of the
     /// title is level `n - drop` here. `width`, `height` and `mips` stay the
@@ -3504,6 +3505,16 @@ impl MetalTexture {
     /// with optional channel `swizzle` (0: identity); the texture itself when
     /// that is all of it in its own format with identity swizzle.
     pub(crate) fn view(&self, key: ViewKey) -> Option<Object> {
+        self.view_as(key, false)
+    }
+
+    /// The resource id of [`Self::view`]'s view, for a heap entry. With `WINMAC_METAL_VIEW_POOL=1` no object need
+    /// stand behind it: such a view is kept apart from those lists draw into and copy from.
+    pub(crate) fn view_id(&self, key: ViewKey) -> Option<u64> {
+        self.view_as(key, super::view_pool_on()).map(|v| v.resource_id)
+    }
+
+    fn view_as(&self, key: ViewKey, id_only: bool) -> Option<Object> {
         let (format, kind, level, levels, slice, slices, swizzle) = key;
         // Metal stops the process on a view it does not make.
         if !format::view_compatible(self.format, format) || !format::same_texel_size(self.format, format) {
@@ -3524,7 +3535,7 @@ impl MetalTexture {
             let (first, end) = (level.max(self.drop) - self.drop, (level + levels).max(self.drop + 1) - self.drop);
             (first, end - first)
         };
-        let key = (format, kind, level, levels, slice, slices, swizzle);
+        let key = ((format, kind, level, levels, slice, slices, swizzle), id_only);
         if format == self.format
             && kind == self.kind
             && level == 0
@@ -3551,6 +3562,7 @@ impl MetalTexture {
             slice: u64::from(slice),
             slices: u64::from(slices),
             swizzle,
+            ok: if id_only { super::bridge::VIEW_ID_ONLY } else { 0 },
             ..Default::default()
         })?;
         views.insert(key, v);

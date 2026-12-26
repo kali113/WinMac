@@ -287,10 +287,16 @@ pub(crate) struct ViewArgs {
     pub(crate) slice: u64,
     pub(crate) slices: u64,
     pub(crate) swizzle: u64,
+    /// In: [`VIEW_ID_ONLY`] or 0. Out: 1 if made.
     pub(crate) ok: u64,
     pub(crate) handle: u64,
     pub(crate) resource_id: u64,
 }
+
+/// `ok` of [`ViewArgs`] and [`BufferViewArgs`] going in: the caller uses the view's resource id alone, never the
+/// object, so the library may answer with a place in a texture view pool (tools/metal/bridge/view-pool.h). The handle
+/// then names that place: good for [`Call::Release`](Call) and nothing else.
+pub(crate) const VIEW_ID_ONLY: u64 = 2;
 
 #[repr(C)]
 pub(crate) struct InitArgs {
