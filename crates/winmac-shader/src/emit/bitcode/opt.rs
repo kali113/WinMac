@@ -60,6 +60,7 @@ mod meet;
 #[cfg(test)]
 mod meet_tests;
 mod need;
+mod remat_ro;
 mod same;
 
 use super::{

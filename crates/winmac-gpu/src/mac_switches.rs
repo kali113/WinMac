@@ -362,6 +362,19 @@ pub(crate) fn lazy_mat_sink() -> u8 {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::remat_ro` applies: only with
+/// `WINMAC_REMAT_RO=1`.
+pub(crate) fn remat_ro() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_REMAT_RO").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_REMAT_RO=1: reads of read-only buffers are made again where translated shaders use them");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.
