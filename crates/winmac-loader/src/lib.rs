@@ -73,6 +73,8 @@ pub mod hidden_check;
 #[cfg(windows)]
 pub mod hot_code;
 #[cfg(windows)]
+pub mod wakes;
+#[cfg(windows)]
 pub mod amd_sites;
 #[cfg(windows)]
 pub use insertq::translate_insertq;

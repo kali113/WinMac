@@ -839,6 +839,9 @@ pub fn run(
     // The title's sound output stays open over a short stall (`WINMAC_AUDIO_PATIENCE_MS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_hle::modules::audio::patience::install(image.base(), image.info().size_of_image as usize) };
+    // The title's job workers are woken only while a job waits (`WINMAC_WAKE_FOR_WORK=1`).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { winmac_loader::wakes::install(image.base(), image.info().size_of_image as usize) };
     // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::handle_table::install(image.base()) };
