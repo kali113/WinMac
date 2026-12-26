@@ -377,7 +377,6 @@ int main(int, char **argv)
             if (!run(queue, { b }, { 1 })) { printf("the kernels did not run\n"); return 1; }
             u32 off = 0;
             const u32 n = wrong((u16 *)b.trunk.contents, o.second.want, off);
-            if (o.first == 11) for (size_t i = 0; i < o.second.want.size(); i++) { const u16 g = ((u16 *)b.trunk.contents)[i], w = o.second.want[i]; if (g != w) printf("  sine of %04x: %04x, not %04x (%s)\n", ((const u16 *)o.second.input.data())[i % 256], g, w, i < 256 ? "itself" : "turned over"); }
             if (o.first == 11) { sine += n; sines += (u32)o.second.want.size(); sine_far = std::max(sine_far, off); }
             else { if (n) printf("operation %u: %u differ, by %u at most\n", o.first, n, off); one += n; of += (u32)o.second.want.size(); }
         }
