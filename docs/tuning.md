@@ -854,6 +854,15 @@ measurement of time blocked on compilation.
 - **`WINMAC_MTL4_MESH_WAR`** *(default `1`)*: Toggles an unused mesh/object
   argument-table slot before mesh draws to work around macOS 26 dirty-tracking
   issues.
+- **`WINMAC_MTL4_CLAMP_BARRIER=1`** *(default `0`)*: With
+  `WINMAC_METAL_DIRECT_INDIRECT_COMPUTE=0`, a barrier in the open compute
+  encoder orders the clamping of indirect dispatches before the dispatches,
+  instead of a new encoder after every batch of them. The dispatches still run
+  from the clamped copies. 1,000 small indirect dispatches in 500 batches take
+  2.1 ms of GPU time instead of 27 on an M5 with 10 GPU cores
+  (`tools/macos/tests/clamp-barrier.sh`, which also checks that every dispatch
+  runs with the arguments written just before it). Tried on Apple family 10
+  only, and not measured in the title.
 - **`WINMAC_MTL4_RT_SPLIT`** *(default `0`, disabled)*: Optionally splits
   compute encoders after N indirect compute dispatches to aid debugging
   long-running IOGPU command buffers.

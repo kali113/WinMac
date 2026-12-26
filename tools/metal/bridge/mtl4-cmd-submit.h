@@ -230,6 +230,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int mesh_war = mtl4_mesh_war_mode();
         const MTL4VisibilityOptions alias_vis = mtl4_alias_on() ? MTL4VisibilityOptionResourceAlias : 0;
         const int rt_split = mtl4_rt_split_n();
+        const int clamp_barrier = mtl4_clamp_barrier_on();
         const int gt_level = gt_env_level();
         const int gt_split = (gt_level >= 2);
         const int chains = barrier_chains_on();
@@ -1202,11 +1203,20 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             }
                             mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
                             if (profile_cpu) atomic_fetch_add(&ind_clamp_batches, 1);
-                            // End and restart compute encoder so the indirect command processor
-                            // sees clamped arguments written to `scratch`.
-                            M4_END_CE4();
-                            M4_PREP_DISPATCH();
-                            if (!ok) break;
+                            if (clamp_barrier) {
+                                // The dispatches fetch their arguments as part of their own stage: a barrier puts the
+                                // clamp before them, and the encoder goes on.
+                                [ce4 barrierAfterEncoderStages:MTLStageDispatch
+                                           beforeEncoderStages:MTLStageDispatch
+                                             visibilityOptions:MTL4VisibilityOptionDevice];
+                                M4_RESET_C();
+                            } else {
+                                // End and restart compute encoder so the indirect command processor
+                                // sees clamped arguments written to `scratch`.
+                                M4_END_CE4();
+                                M4_PREP_DISPATCH();
+                                if (!ok) break;
+                            }
                         }
                         off = clamped_at[k] ? clamped_at[k] : ~0ull;
                     }
