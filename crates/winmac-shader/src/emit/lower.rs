@@ -11383,6 +11383,7 @@ impl<'a> Lower<'a> {
         }
         self.s.m.terminate(a, Term::Ret);
         self.abort = Some(a);
+        self.s.loop_stop = Some(a);
         a
     }
 
