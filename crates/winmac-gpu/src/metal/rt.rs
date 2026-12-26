@@ -49,6 +49,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
 
+mod rt_stream;
+
 use super::bridge::RtDesc;
 use super::stream::{RT_BOTTOM_HEAD, RT_GEOMETRY, RT_POSITIONS_HEAD, RT_REFIT, RtGeometry, RtPass};
 use super::{Handle, Metal, Stream};
@@ -451,7 +453,8 @@ pub(crate) enum Kept {
 }
 
 /// The Metal structures by name: the title address the console's structure is built at.
-static MAP: RwLock<BTreeMap<u64, Arc<Built>>> = RwLock::new(BTreeMap::new());
+// mac (`WINMAC_METAL_RT_STREAM_OPT`): the tree stays for ranges; lookups take its hash mirror when the switch is on.
+static MAP: RwLock<rt_stream::RtMap<Arc<Built>>> = RwLock::new(rt_stream::RtMap::new());
 /// Bumped on every mutation to [`MAP`] so per-thread lookup caches invalidate without locking.
 static MAP_GEN: AtomicU64 = AtomicU64::new(1);
 /// Bumped only when a top-level (`Built::top`) entry in [`MAP`] changes.
@@ -516,11 +519,11 @@ thread_local! {
     static LIVE_CACHE: RefCell<LiveCache> = RefCell::new(LiveCache::new());
 }
 
-fn map() -> std::sync::RwLockWriteGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map() -> std::sync::RwLockWriteGuard<'static, rt_stream::RtMap<Arc<Built>>> {
     MAP.write().unwrap_or_else(|e| e.into_inner())
 }
 
-fn map_read() -> std::sync::RwLockReadGuard<'static, BTreeMap<u64, Arc<Built>>> {
+fn map_read() -> std::sync::RwLockReadGuard<'static, rt_stream::RtMap<Arc<Built>>> {
     MAP.read().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -629,7 +632,7 @@ pub(crate) fn block(at: u64, size: u64) {
 fn end_range(from: u64, to: u64) -> u64 {
     let gone: Vec<Arc<Built>> = {
         let mut m = map();
-        let names: Vec<u64> = m.range(from..to).map(|(&a, _)| a).collect();
+        let names: Vec<u64> = m.range_keys(from, to);
         let removed: Vec<Arc<Built>> = names.into_iter().filter_map(|a| m.remove(&a)).collect();
         if !removed.is_empty() {
             MAP_GEN.fetch_add(1, Ordering::Release);
@@ -1553,7 +1556,8 @@ pub(crate) fn record(list: usize, jobs: Vec<Job>, rehydrate: bool, asks: Vec<(u6
     let mut jobs = Some(jobs);
     let mut written = Vec::new();
     let done = crate::list::metal::structures(list as crate::object::This, |stream| {
-        let mut kept = record_jobs(m, stream, jobs.take().unwrap_or_default(), rehydrate);
+        let asked: Vec<u64> = asks.iter().map(|&(name, _)| name).collect();
+        let mut kept = record_jobs_with_asks(m, stream, jobs.take().unwrap_or_default(), rehydrate, &asked);
         kept.extend(answer(stream, &asks, &mut written));
         kept
     });
@@ -1733,6 +1737,12 @@ fn query_missing(descs: &mut [RtDesc], query: impl FnOnce(&mut [RtDesc]) -> bool
 /// commands name. Inside `memory::collecting`, the title memory the builds read is pinned
 /// with the stream.
 pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool) -> Vec<Kept> {
+    record_jobs_with_asks(m, stream, jobs, rehydrate, &[])
+}
+
+/// [`record_jobs`] with the names this call asks for a compacted size (`WINMAC_METAL_RT_STREAM_OPT`):
+/// a build named there gets its size slot written even where it does not allow compaction.
+fn record_jobs_with_asks(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydrate: bool, asked: &[u64]) -> Vec<Kept> {
     let mut kept = Vec::new();
     // Title memory that is no longer mapped when the list is submitted resolves to this
     // buffer (`memory::resolve`); the library builds a geometry that names it with no
@@ -2044,7 +2054,13 @@ pub(crate) fn record_jobs(m: &Metal, stream: &mut Stream, jobs: Vec<Job>, rehydr
             }
             // Stage 3: a full build that allows compaction (D3D12's flag 2) has its compacted size written.
             // (`WINMAC_METAL_RT=only`: every full build, as the title may ask the size of any.)
-            let compacted = if !refit && ((job.flags & 2 != 0 && compact_on()) || crate::mac_switches::metal_rt_only()) { SizeSlot::take() } else { None };
+            // mac (`WINMAC_METAL_RT_STREAM_OPT`): with the switch, a size is written where the build allows
+            // compaction or this call asks for it; without it, exactly the rule before (`rt_stream`).
+            let compacted = if rt_stream::needs_compacted_size(refit, job.flags, compact_on(), crate::mac_switches::metal_rt_only(), rt_stream::on(), asked.contains(&job.dest)) {
+                SizeSlot::take()
+            } else {
+                None
+            };
             if let (Some(slot), Some(sizes)) = (&compacted, sizes()) {
                 pending_sizes.push((object.handle, (sizes.buffer.handle(), slot.0)));
             }
