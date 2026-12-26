@@ -15,7 +15,7 @@ typedef uint64_t u64;
 static int textures[64];
 static struct twin_place at(int texture, u64 level, u64 slice)
 {
-    return (struct twin_place){ &textures[texture], level, slice };
+    return (struct twin_place){ .texture = &textures[texture], .level = level, .slice = slice };
 }
 static struct twin_copy copy(u64 mode, struct twin_place from, struct twin_place to, u64 w, u64 h)
 {
@@ -55,6 +55,21 @@ int main(void)
     assert(!twin_run_add(&r, copy(0, at(2, 0, 0), at(0, 0, 2), 1024, 1024)));
     assert(!twin_run_add(&r, copy(0, at(0, 0, 1), at(3, 0, 0), 1024, 1024)));
     assert(!twin_run_add(&r, copy(0, at(4, 0, 0), at(1, 0, 3), 1024, 1024)));
+    // Textures on the same bytes of a heap: the last copy has to win. Beside each other they are as any two.
+    {
+        static int heap;
+        struct twin_place a = at(10, 0, 0), b = at(11, 0, 0), next = at(12, 0, 0);
+        a.heap = b.heap = next.heap = &heap;
+        a.end = 4096; b.begin = 2048; b.end = 6144; next.begin = 6144; next.end = 8192;
+        static struct twin_run p;
+        assert(twin_run_add(&p, copy(0, at(13, 0, 0), a, 64, 64)));
+        assert(!twin_run_add(&p, copy(0, at(14, 0, 0), b, 64, 64)));
+        assert(twin_run_add(&p, copy(0, at(14, 0, 0), next, 64, 64)));
+        assert(!twin_run_add(&p, copy(0, b, at(15, 0, 0), 64, 64)));
+        struct twin_place more = a;
+        more.slice = 1;
+        assert(twin_run_add(&p, copy(0, at(13, 0, 1), more, 64, 64)) && p.n == 3);
+    }
     // The other direction too, and what is no copy.
     assert(!twin_run_add(&r, copy(1, at(5, 0, 0), at(6, 0, 0), 64, 64)));
     assert(!twin_run_add(&r, copy(6, at(5, 0, 0), at(6, 0, 0), 64, 64)));

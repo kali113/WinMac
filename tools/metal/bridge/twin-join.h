@@ -16,8 +16,9 @@
 // Words of a K_SYNC_DEPTH command with its header: mode, source, target, width, height.
 #define TWIN_JOIN_WORDS 6u
 
-// One level and slice of a texture that is no view.
-struct twin_place { const void *texture; u64 level, slice; };
+// One level and slice of a texture that is no view. One placed in a heap (WINMAC_METAL_ALIAS_SHARE) has its bytes there:
+// another texture may lie on the same.
+struct twin_place { const void *texture; u64 level, slice; const void *heap; u64 begin, end; };
 
 struct twin_copy {
     u64 mode;                    // as K_SYNC_DEPTH: even into the depth texture (4: its stencil), odd out of it
@@ -40,6 +41,11 @@ static inline int twin_same_place(const struct twin_place *a, const struct twin_
     return a->texture == b->texture && a->level == b->level && a->slice == b->slice;
 }
 
+static inline int twin_shared_bytes(const struct twin_place *a, const struct twin_place *b)
+{
+    return a->heap && a->heap == b->heap && a->texture != b->texture && a->begin < b->end && b->begin < a->end;
+}
+
 // Takes `c` into the group if it can run beside every copy in it: 1 if it did. The first always can.
 static inline int twin_run_add(struct twin_run *run, struct twin_copy c)
 {
@@ -52,6 +58,7 @@ static inline int twin_run_add(struct twin_run *run, struct twin_copy c)
         if (twin_into_depth(o->mode) != into) return 0;
         if (twin_same_place(&o->to, &c.from) || twin_same_place(&o->from, &c.to)) return 0;
         if (twin_same_place(&o->to, &c.to) && (!into || (o->mode == 4) == (c.mode == 4))) return 0;
+        if (twin_shared_bytes(&o->to, &c.to) || twin_shared_bytes(&o->to, &c.from) || twin_shared_bytes(&o->from, &c.to)) return 0;
     }
     c.pitch = c.bytes = c.offset = 0;
     if (into) {
@@ -116,7 +123,14 @@ static struct twin_place twin_place_of(__unsafe_unretained id<MTLTexture> t)
         slice += t.parentRelativeSlice;
         t = t.parentTexture;
     }
-    return (struct twin_place){ (__bridge const void *)t, level, slice };
+    struct twin_place place = { .texture = (__bridge const void *)t, .level = level, .slice = slice };
+    __unsafe_unretained id<MTLHeap> heap = t.heap;
+    if (heap) {
+        place.heap = (__bridge const void *)heap;
+        place.begin = t.heapOffset;
+        place.end = place.begin + t.allocatedSize;
+    }
+    return place;
 }
 
 // Reads the K_SYNC_DEPTH commands from word `at` on into `run`; `kind` is K_SYNC_DEPTH's number.
