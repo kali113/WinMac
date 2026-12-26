@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -43,7 +44,48 @@ final class Session: ObservableObject {
         // Bring the Wine prefixes' saves and controls into the saves folder before the Controls page reads them.
         if savesShared { SavesFolder.run(root: root, ["prepare"], environment: launchEnvironment) }
         savesFolder = SavesFolder.current(environment: launchEnvironment)
+        readF10()
     }
+
+    // MARK: Choices made in the game
+
+    /// What is saved with F10 (settings.ini), without the entries at default.
+    @Published private(set) var f10: [String: String] = [:]
+    /// What `clearF10` took out, for Undo.
+    @Published private(set) var f10Cleared: [String: String] = [:]
+
+    /// Only the shared saves folder is looked at: elsewhere the app does not know which file the game reads.
+    private var f10File: URL? { savesShared ? F10.file(in: savesFolder) : nil }
+
+    func readF10() {
+        let now = f10File.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.map(F10.read) ?? [:]
+        if now != f10 { f10 = now }
+    }
+
+    /// Puts these choices back to default, so that the settings of the app count. Every other line of the file stays.
+    func clearF10(_ list: [F10Win]) {
+        let old = f10.filter { entry in list.contains { $0.key == entry.key } }
+        if writeF10(old.mapValues { _ in "default" }) { f10Cleared.merge(old) { _, new in new } }
+    }
+
+    func undoF10() { if writeF10(f10Cleared) { f10Cleared = [:] } }
+    func forgetF10() { f10Cleared = [:] }
+
+    private func writeF10(_ values: [String: String]) -> Bool {
+        // The game keeps its own copy of the choices while it runs.
+        guard !running, let file = f10File?.resolvingSymlinksInPath() else { return false }
+        do {
+            try F10.setting(String(contentsOf: file, encoding: .utf8), values).write(to: file, atomically: true, encoding: .utf8)
+        } catch {
+            self.error = "The choices saved in the game could not be changed.\n\n" + error.localizedDescription
+            return false
+        }
+        readF10()
+        return true
+    }
+
+    /// The saved choices that the game takes in place of these settings.
+    func f10Wins(over other: Settings? = nil) -> [F10Win] { F10.wins(f10, over: other ?? settings, in: .app) }
 
     @Published var savesFolder = SavesFolder.current()
     private var launchEnvironment: [String: String] { settings.process(root: root).environment ?? [:] }
@@ -76,6 +118,8 @@ final class Session: ObservableObject {
             error = "Your saves stay where they were.\n\n" + problem
         }
         savesFolder = SavesFolder.current(environment: launchEnvironment)
+        f10Cleared = [:]
+        readF10()
     }
 
     var checks: [(String, Bool)] {
@@ -236,6 +280,7 @@ final class Session: ObservableObject {
                     self.timer?.invalidate()
                     self.refresh()
                     self.running = false
+                    self.readF10()
                     self.task = nil
                     self.settingUp = false
                     if self.benchmarking {

@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A small, strict JSON reader for scene files: a scene comes from the internet, so everything it may hold is bounded.
 

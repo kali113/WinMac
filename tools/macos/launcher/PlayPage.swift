@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import GameController
 import SwiftUI
 
@@ -5,6 +6,9 @@ struct PlayPage: View {
     @ObservedObject var s: Session
     let open: (Page) -> Void
     @AppStorage("shaderAdviceSeen") private var adviceSeen = false
+    @AppStorage("hdrAdviceSeen") private var hdrSeen = false
+    @State private var hdrAdvice = false
+    @State private var hdrScreen = false
     @State private var advice = false
     @State private var kept: String?
     @State private var apps: [OpenApp] = []
@@ -18,7 +22,12 @@ struct PlayPage: View {
 
     var body: some View {
         PageBody {
-            hero
+            hero.alert(HDRAdvice.title, isPresented: $hdrAdvice) {
+                Button("Turn on HDR") { answerHDR(true, thenPlay: true) }
+                Button("Play without HDR") { answerHDR(false, thenPlay: true) }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(HDRAdvice.text + "\n\n" + HDRAdvice.later) }
+            if wantsHDR { hdrCard }
             goals
             HStack(alignment: .top, spacing: 14) {
                 checks
@@ -40,6 +49,7 @@ struct PlayPage: View {
 
     private func look() async {
         count()
+        hdrScreen = NSScreen.screens.contains { $0.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 }
         let list = OpenApps.running()
         apps = await Task.detached { OpenApps.large(list) }.value
     }
@@ -54,8 +64,39 @@ struct PlayPage: View {
         else if s.needsSetup { open(.setup) }
         else if s.settings.exe.isEmpty { s.choose("exe") }
         else if let issue = s.settings.problem(root: root) { s.error = issue }
+        else if wantsHDR { hdrAdvice = true }
         else if adviceSeen { s.start() }
         else { advice = true }
+    }
+
+    /// HDR is offered until the player has answered, or has chosen about HDR in Settings or in the game.
+    private var wantsHDR: Bool {
+        !hdrSeen && !s.running && !s.needsSetup && !s.settings.exe.isEmpty
+            && HDRAdvice.wanted(s.settings, f10: s.f10, chips: Catalogue.app.chips, family: MacHardware.familyNumber, screen: hdrScreen)
+    }
+
+    private func answerHDR(_ on: Bool, thenPlay: Bool = false) {
+        hdrSeen = true
+        if on { s.settings.choose("WINMAC_HDR", "1") }
+        // The next question can only show once this one has closed.
+        if thenPlay { DispatchQueue.main.async { play() } }
+    }
+
+    private var hdrCard: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "sun.max.fill").font(.title2).foregroundStyle(mint).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(HDRAdvice.title).font(.headline)
+                Text(HDRAdvice.text).wraps()
+                Text(HDRAdvice.later).font(.callout).foregroundStyle(.secondary).wraps()
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 8) {
+                Button("Turn on HDR") { answerHDR(true) }.buttonStyle(.borderedProminent).tint(mint)
+                Button("No, thanks") { answerHDR(false) }.buttonStyle(.link)
+            }.fixedSize()
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var hero: some View {
@@ -122,6 +163,7 @@ struct PlayPage: View {
                     Text("on top of \(current.name): \(Self.names(own.others))").font(.callout).lineLimit(1).truncationMode(.tail)
                 }.help(own.others.map(\.name).joined(separator: ", "))
             }
+            F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
             Text(kept ?? pick.why).font(.callout).foregroundStyle(.secondary).wraps()
         }
     }

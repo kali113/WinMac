@@ -2,8 +2,7 @@
 //! preferred base `0x140000000`; the image's BLAKE3 hash is checked): whether the player is at the wheel of a car,
 //! boat or bike, whether the weapon wheel is up, and a direct 1:1 mouse camera.
 //!
-//! Ported (reduced) from earlier GPL-3.0-or-later projects (see NOTICE), which ported them from
-//! Darner (GPL-3.0, TrustNo1).
+//! Ported (reduced) from earlier GPL-3.0-or-later projects (see NOTICE).
 //!
 //! On any other build nothing is read or hooked: the keys act as on foot and the mouse drives the right stick.
 //! It also sees whether the map is open and can keep a vehicle's camera from re-centring.

@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Benchmark scenes: a route that a file describes and the engine plays, the same way every time.
 //!
