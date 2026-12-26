@@ -528,6 +528,26 @@ fn native_f16_lowers_clamped_and_fast_minmax_ops() {
     );
 }
 
+/// The zero rule of a legacy multiply takes a compare and a select, only by an infinity the program makes itself.
+#[test]
+fn a_legacy_multiply_tests_only_beside_a_made_infinity() {
+    let fast = Mac { fast_legacy_mul: true, fast_math: true, ..Mac::default() };
+    let count = |op: u32, first: &[u32]| {
+        let body: Vec<u32> = first.iter().copied().chain([vop2(op, 0, vg(3), 2)]).collect();
+        lowered(&body, fast).shape.instructions
+    };
+    let more = |first: &[u32]| count(V_MUL_LEGACY_F32, first) - count(0x08, first);
+    let vop1 = |op: u32, src: u32| 0x7E00_0000 | 3 << 17 | op << 9 | src;
+    // v3 = v1, rcp(v1), rsq(v1), log2(v1), rcp(0.5)
+    assert_eq!(more(&[vop1(0x01, vg(1))]), 0);
+    assert_eq!(more(&[vop1(0x2A, vg(1))]), 2);
+    assert_eq!(more(&[vop1(0x2E, vg(1))]), 2);
+    assert_eq!(more(&[vop1(0x27, vg(1))]), 2);
+    assert_eq!(more(&[vop1(0x2A, HALF)]), 0);
+    // v3 = max(v1, 0.5), v3 = rcp(v3)
+    assert_eq!(more(&[vop2(0x10, 3, HALF, 1), vop1(0x2A, vg(3))]), 0);
+}
+
 #[test]
 fn native_f16_unary_fast_legacy_mul_and_dxil_fast_math() {
     // v_sqrt_f16 v0, v1 (VOP1 opcode 0x55 -> VOP3 0x1D5): approximate transcendental stays off
@@ -582,25 +602,21 @@ fn dxil_fast_math_simplifies_emulated_lowerings() {
     let strict = Mac { native_f16: true, f16_host: true, ..Mac::default() };
     // v_cvt_f32_u32 v0, v1 (VOP1 opcode 0x06)
     let cvt_u32 = [0x7E00_0D01u32];
-    // v_fract_f32 v0, v1 (VOP1 opcode 0x20)
-    let fract_f32 = [0x7E00_4101u32];
     // v_sin_f32 v0, v1 (VOP1 opcode 0x35)
     let sin_f32 = [0x7E00_6B01u32];
     // v_cvt_flr_i32_f32 v0, v1 (VOP1 opcode 0x0D)
     let cvt_flr = [0x7E00_1B01u32];
     // v_cvt_rpi_i32_f32 v0, v1 (VOP1 opcode 0x0C)
     let cvt_rpi = [0x7E00_1901u32];
-    // v_cvt_pkrtz_f16_f32 v0, v1, v2 (VOP2 opcode 0x2F)
-    let pkrtz = [vop2(0x2F, 0, vg(1), 2)];
+    // Not v_cvt_pkrtz_f16_f32: keeping a finite value finite costs what the shorter form saves (f16_host_tests).
+    // Nor v_fract_f32: the shorter form reached 1.
     // v_add_f32 v0, v1, v2 mul:2 (VOP3 opcode 0x103, omod=1 in bits 59..60 -> word1 bit 27)
     let add_omod: [u32; 2] = [0xD503_0000, 0x101 | (0x102 << 9) | (1 << 27)];
     for (label, words) in [
         ("v_cvt_f32_u32", &cvt_u32[..]),
-        ("v_fract_f32", &fract_f32[..]),
         ("v_sin_f32", &sin_f32[..]),
         ("v_cvt_flr_i32_f32", &cvt_flr[..]),
         ("v_cvt_rpi_i32_f32", &cvt_rpi[..]),
-        ("v_cvt_pkrtz_f16_f32", &pkrtz[..]),
         ("v_add_f32 mul:2", &add_omod[..]),
     ] {
         let base = lowered(words, strict);

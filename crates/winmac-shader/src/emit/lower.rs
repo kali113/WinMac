@@ -3268,13 +3268,15 @@ impl<'a> Lower<'a> {
     fn f16_toward_zero(&mut self, f: V) -> V {
         let c = self.cur;
         if self.x.mac.dxil_fast_math {
-            if self.native16() {
+            let h = if self.native16() {
                 self.s.flags |= flags::NATIVE16;
                 let ht = self.s.m.half();
                 let h = self.s.m.cast(c, Cast::FpTrunc, f, ht);
-                return self.bits_of(h);
-            }
-            return self.f32_to_f16(c, f);
+                self.bits_of(h)
+            } else {
+                self.f32_to_f16(c, f)
+            };
+            return self.finite_half(f, h);
         }
         let h = self.f32_to_f16(c, f);
         let back = self.f16_to_f32(c, h);
@@ -3364,7 +3366,9 @@ impl<'a> Lower<'a> {
     /// compare (whose result would depend on the host's denormal mode).
     fn legacy_mul(&mut self, a: V, b: V) -> V {
         if self.x.mac.fast_legacy_mul {
-            return self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let m = self.s.m.bin(self.cur, Bin::Mul, a, b);
+            let zero = self.s.m.f32(0);
+            return self.legacy_zero(a, b, zero, m);
         }
         if let Some(r) = self.legacy_mul_known(a, b) {
             return r;
@@ -7253,7 +7257,8 @@ impl<'a> Lower<'a> {
                     }
                     _ => {
                         if self.x.mac.fast_legacy_mul {
-                            self.fmad(a, bb, acc)
+                            let r = self.fmad(a, bb, acc);
+                            self.legacy_zero(a, bb, acc, r)
                         } else {
                             let m = self.legacy_mul(a, bb);
                             self.s.m.bin(c, Bin::Add, m, acc)
@@ -7343,9 +7348,10 @@ impl<'a> Lower<'a> {
                 let a = f(self, 0)?;
                 let bb = if self.same_sources(inst) { a } else { f(self, 1)? };
                 let cc = f(self, 2)?;
-                let r = if (name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul)
-                    || (name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math)
-                {
+                let r = if name == "v_mad_legacy_f32" && self.x.mac.fast_legacy_mul {
+                    let r = self.fmad(a, bb, cc);
+                    self.legacy_zero(a, bb, cc, r)
+                } else if name != "v_mad_legacy_f32" && self.x.mac.dxil_fast_math {
                     self.fmad(a, bb, cc)
                 } else {
                     let m = if name == "v_mad_legacy_f32" {
