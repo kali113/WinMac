@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [xcode-27, macos-26]
-        ref: [perf/direct-textures]
+        ref: [perf/depth-and-discards]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     name: ${{ matrix.ref }} on ${{ matrix.os }}

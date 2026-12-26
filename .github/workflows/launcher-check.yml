@@ -1,0 +1,26 @@
+# Builds and tests the launcher of a branch of this fork. On a branch of its own, never part of a pull request.
+name: Launcher check
+on:
+  push:
+    branches: [ci/mac-direct-textures]
+    paths: ['.github/workflows/launcher-check.yml']
+permissions:
+  contents: read
+concurrency:
+  group: launcher-check-dt
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [perf/unpacked-store]
+    name: launcher of ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
