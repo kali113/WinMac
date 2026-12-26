@@ -1,4 +1,5 @@
 #!/bin/sh
+# WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 # Checks the Metal library the native shader preparation loads:
 #   tools/macos/native-bridge.sh .../target/<bridge>/arm64-unix/winmac_metal.dylib
 # A bridge folder holds the library twice, for Wine (x86_64-unix or aarch64-unix, winmac_metal.so) and for the native
