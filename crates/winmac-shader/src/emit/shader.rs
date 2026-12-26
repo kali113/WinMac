@@ -2,7 +2,7 @@
 //! the `dx.op` declarations it calls, its signatures and bound resources,
 //! and the metadata and container that wrap it up (SM 6.6, validator 1.6).
 
-use super::bitcode::{Attr, Md, Module, Ty, V, opt, pred};
+use super::bitcode::{Attr, Md, Module, Ty, V, mesh_memory, opt, pred};
 use super::container::{self, Binding, Psv, SigElement};
 use crate::native::HwStage;
 
@@ -53,6 +53,62 @@ impl Drop for FirstReadsScope {
 /// What became of the first reads in the last program this thread finished with the switch on.
 pub(crate) fn last_first_reads() -> Option<super::FirstReads> {
     FIRST_READS.get().1
+}
+
+thread_local! {
+    /// Whether [`Shader::new`] makes programs that complete rectangle lists themselves, while a [`RectScope`] says so,
+    /// and why the last one could not (mac).
+    static RECTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RECTS_WHY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the vertex programs this thread makes complete rectangle lists themselves (`emit::Options::rect_corners`)
+/// until it is dropped (mac).
+pub(crate) struct RectScope(bool);
+
+impl RectScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RectScope(RECTS.replace(on))
+    }
+}
+
+impl Drop for RectScope {
+    fn drop(&mut self) {
+        RECTS.set(self.0);
+    }
+}
+
+/// Why the last vertex program this thread made under a [`RectScope`] does not complete rectangle lists, since the
+/// last call (mac).
+pub fn rect_corners_why() -> Option<&'static str> {
+    RECTS_WHY.take()
+}
+
+thread_local! {
+    /// Whether [`Shader::finish`] makes compute programs of mesh programs, while a [`MeshScope`] says so, and why the
+    /// last one could not be (mac).
+    static MESHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MESHES_WHY: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the mesh programs this thread makes write to memory (`emit::Options::mesh_memory`) until it is dropped (mac).
+pub(crate) struct MeshScope(bool);
+
+impl MeshScope {
+    pub(crate) fn new(on: bool) -> Self {
+        MeshScope(MESHES.replace(on))
+    }
+}
+
+impl Drop for MeshScope {
+    fn drop(&mut self) {
+        MESHES.set(self.0);
+    }
+}
+
+/// Why the last mesh program this thread made under a [`MeshScope`] is still one, since the last call (mac).
+pub fn mesh_memory_why() -> Option<&'static str> {
+    MESHES_WHY.take()
 }
 
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
@@ -128,6 +184,11 @@ pub const NULL_BUFFER_VIEW: u32 = HEAP_VIEWS - 2;
 /// view (pointing at the empty top level), used when a heap-indexed ray
 /// query computes an out-of-bounds heap index.
 pub const NULL_STRUCTURE_VIEW: u32 = HEAP_VIEWS - 4;
+/// The register of the vertices of a mesh program run as compute work (`emit::mesh_memory`): `u3` (a raw root UAV)
+/// where they are written, `t3` where they are read, in [`MEMORY_SPACE`].
+pub const MESH_VERTICES: u32 = 3;
+/// The register of its indices: `u4` in [`MEMORY_SPACE`].
+pub const MESH_INDICES: u32 = 4;
 /// The view-mark table's register: `t2` (a raw root SRV) in
 /// [`MEMORY_SPACE`] (`emit`, "Write marks").
 pub const VIEW_MARKS: u32 = 2;
@@ -313,6 +374,12 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// A vertex program completes rectangle lists itself where it can (mac, [`RectScope`]).
+    pub rect_corners: bool,
+    /// A mesh program is made a compute program that writes to memory where it can be (mac, [`MeshScope`]), and the
+    /// registers of the buffers it has for that (`true`: written).
+    pub mesh_memory: bool,
+    mesh_buffers: Vec<(u32, bool)>,
 }
 
 impl Shader {
@@ -380,6 +447,9 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            rect_corners: RECTS.get(),
+            mesh_memory: MESHES.get(),
+            mesh_buffers: Vec::new(),
         }
     }
 
@@ -792,6 +862,72 @@ impl Shader {
         h
     }
 
+    /// `emit::Options::rect_corners` (mac): a vertex program completes rectangle lists itself, or stays as it is.
+    fn complete_rectangles(&mut self) {
+        if !self.rect_corners || self.pixel || self.gs.is_some() || self.mesh.is_some() || self.threads.is_some() {
+            return;
+        }
+        let vertex = self.inputs.iter().position(|e| e.kind == 1);
+        let position = self.outputs.iter().position(|e| e.kind == 3);
+        #[cfg(test)]
+        let before = super::rect_corners_tests::before(&self.m, vertex);
+        let made = match (vertex, position) {
+            (None, _) => Err("it never asks which vertex it is"),
+            (_, None) => Err("it writes no position"),
+            (Some(vertex), Some(position)) => self.m.complete_rectangles(vertex, position),
+        };
+        #[cfg(test)]
+        super::rect_corners_tests::after(&self.m, vertex, &self.outputs, &before, made.is_ok());
+        RECTS_WHY.set(made.err());
+    }
+
+    /// The handle of a buffer of [`emit::mesh_memory`](super::mesh_memory), made in the entry block.
+    pub fn mesh_memory_handle(&mut self, register: u32, written: bool) -> V {
+        self.mesh_buffers.push((register, written));
+        self.memory_space_handle(register, written)
+    }
+
+    /// `emit::Options::mesh_memory` (mac): a mesh program becomes a compute program, or stays as it is.
+    fn mesh_to_memory(&mut self) {
+        let (Some(mesh), Some(threads)) = (self.mesh.filter(|_| self.mesh_memory), self.threads) else { return };
+        #[cfg(test)]
+        let before = super::mesh_memory_tests::before(&self.m, threads[0]);
+        let (places, vertex_bytes) = super::mesh_memory::places(&self.outputs);
+        let elements = places.into_iter().map(|(id, at)| (id as i64, at)).collect();
+        let made = if !self.prims.is_empty() {
+            Err("its primitives have values of their own")
+        } else if mesh.topology != 2 || threads[1..] != [1, 1] {
+            Err("it draws no triangles, or its group is no line")
+        } else {
+            self.m.writes_own_slots(&elements)
+        };
+        if made.is_ok() {
+            let (entry, own) = (self.entry, self.m.body_len(self.entry));
+            let zero = self.m.i32(0);
+            let slots = mesh_memory::Slots {
+                vertices: self.mesh_memory_handle(MESH_VERTICES, true),
+                indices: self.mesh_memory_handle(MESH_INDICES, true),
+                group: self.op(entry, "groupId.i32", Attr::ReadNone, self.t.i32, 94, &[zero]),
+                each: threads[0],
+                primitives: mesh.max_primitives,
+                vertex_bytes,
+                elements,
+            };
+            if threads[0] > mesh.max_primitives {
+                self.m.cull_every_slot(entry, &slots);
+            }
+            self.m.move_to_front(entry, own);
+            self.m.mesh_to_memory(&slots);
+        }
+        #[cfg(test)]
+        super::mesh_memory_tests::after(&self.m, threads[0], mesh, &self.outputs, &before, made.is_ok());
+        if made.is_ok() {
+            self.mesh = None;
+            self.outputs.clear();
+        }
+        MESHES_WHY.set(made.err());
+    }
+
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
@@ -818,6 +954,10 @@ impl Shader {
         if first_reads {
             FIRST_READS.set((true, Some(self.m.first_reads())));
         }
+        #[cfg(test)]
+        let check = check.filter(|_| !self.rect_corners && !self.mesh_memory);
+        self.complete_rectangles();
+        self.mesh_to_memory();
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
         let uses = self.m.uses();
@@ -833,8 +973,10 @@ impl Shader {
         // UAVs outside pixel and compute programs (the write and read marks
         // of vertex, geometry and mesh programs), as DXC counts them: UAV
         // ranges declared below, not UAVs indexed from the heap.
+        // (Again, because a mesh program that writes to memory became one.)
+        let compute = self.threads.is_some() && self.mesh.is_none() && self.gs.is_none();
         let declared_uavs =
-            !self.root_uavs.is_empty() || self.memory_dirty.is_some() || self.view_writes.is_some();
+            !self.root_uavs.is_empty() || self.memory_dirty.is_some() || self.view_writes.is_some() || self.mesh_buffers.iter().any(|b| b.1);
         if declared_uavs && !self.pixel && !compute {
             self.flags |= flags::UAVS_EVERY_STAGE;
         }
@@ -855,6 +997,7 @@ impl Shader {
             || self.view_addresses.is_some()
             || self.view_marks.is_some()
             || self.view_writes.is_some()
+            || !self.mesh_buffers.is_empty()
         {
             let empty = self.m.md_str("");
             let mut cbvs = None;
@@ -914,6 +1057,7 @@ impl Shader {
                 || self.memory.is_some()
                 || self.view_addresses.is_some()
                 || self.view_marks.is_some()
+                || self.mesh_buffers.iter().any(|b| !b.1)
             {
                 let ty = self
                     .m
@@ -936,6 +1080,7 @@ impl Shader {
                     .chain(self.memory.map(|_| (MEMORY_SPACE, 0, 11)))
                     .chain(self.view_addresses.map(|_| (MEMORY_SPACE, 1, 11)))
                     .chain(self.view_marks.map(|_| (MEMORY_SPACE, VIEW_MARKS, 11)))
+                    .chain(self.mesh_buffers.iter().filter(|b| !b.1).map(|b| (MEMORY_SPACE, b.0, 11)))
                     .collect();
                 for (n, (space, slot, kind)) in all.into_iter().enumerate() {
                     let ops = vec![
@@ -977,6 +1122,7 @@ impl Shader {
                     .map(|&(slot, _, coh)| (ROOT_CBV_SPACE, u32::from(slot), coh))
                     .chain(self.memory_dirty.map(|_| (MEMORY_SPACE, 0, false)))
                     .chain(self.view_writes.map(|_| (MEMORY_SPACE, VIEW_WRITES, false)))
+                    .chain(self.mesh_buffers.iter().filter(|b| b.1).map(|b| (MEMORY_SPACE, b.0, false)))
                     .collect();
                 for (n, (space, slot, coh)) in all.into_iter().enumerate() {
                     let ops = vec![

@@ -803,6 +803,412 @@ fn rectangle_lists_draw_through_the_geometry_emulation() {
     }
 }
 
+/// `WINMAC_METAL_RECT_DIRECT`: rectangle lists drawn as triangles by a vertex program that completes them itself give
+/// the picture they give through the geometry emulation, drawn directly and by indirect records (one that ends within
+/// a rectangle, one that starts at the fifth). The vertex program is a console's: rectangle r = vertex / 3 in cell
+/// (r % 4, r / 4) of a 64x64 target, 8x8 pixels, with corners at the right angle, along x and along y.
+#[cfg(winmac_dxc_metal)]
+#[test]
+fn rectangle_lists_draw_the_same_as_triangles() {
+    use winmac_shader::dxbc::Container;
+    use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    use winmac_shader::emit::{Options, emit_with, rect_corners_why, rectangle_gs};
+    use winmac_shader::native::{HwStage, NativeProgram, StageIo};
+    use winmac_shader::{io, ir, resource, structure};
+    let name = "rectangle_lists_draw_the_same_as_triangles";
+    let Some(m) = bridge(name) else { return };
+    let vop1 = |op: u32, dst: u32, src: u32| 0x7E00_0000 | dst << 17 | op << 9 | src;
+    let vop2 = |op: u32, dst: u32, a: u32, b: u32| op << 25 | dst << 17 | b << 9 | a;
+    let (v, k) = (|n: u32| 256 + n, |n: u32| 128 + n);
+    let (add, sub, shr, shl, and) = (37, 38, 22, 26, 27);
+    let (add_floats, mul) = (3, 8);
+    let (to_float, to_whole) = (6, 7);
+    #[rustfmt::skip]
+    let words = [
+        vop1(to_float, 1, v(0)), vop2(mul, 1, 0xFF, 1), 0.3334f32.to_bits(),
+        vop1(to_whole, 1, v(1)), // v1: the rectangle, a third of the vertex
+        vop2(shl, 2, k(1), 1),
+        vop2(add, 2, v(2), 1), // v2: three times that
+        vop2(sub, 2, v(0), 2), // v2: the corner
+        vop2(and, 3, k(3), 1), // the column
+        vop2(shr, 4, k(2), 1), // the row
+        vop2(and, 5, k(1), 2), // along x
+        vop2(shr, 6, k(1), 2), // along y
+        vop1(to_float, 3, v(3)), vop1(to_float, 4, v(4)), vop1(to_float, 5, v(5)), vop1(to_float, 6, v(6)),
+        vop2(mul, 3, 0xF0, 3), vop2(mul, 4, 0xF0, 4), // halves
+        vop2(mul, 5, 0xFF, 5), 0.25f32.to_bits(), vop2(mul, 6, 0xFF, 6), 0.25f32.to_bits(),
+        vop2(add_floats, 3, v(3), 5), vop2(add_floats, 4, v(4), 6),
+        vop2(add_floats, 3, 0xFF, 3), (-0.875f32).to_bits(), vop2(add_floats, 4, 0xFF, 4), (-0.875f32).to_bits(),
+        vop1(1, 5, k(0)), vop1(1, 6, 0xF2),
+        0xF800_08CF, 0x0605_0403, 0xBF81_0000,
+    ];
+    let native = NativeProgram {
+        stage: HwStage::Vs,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Vs { inputs: vec![], outputs: vec![] },
+        code: words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    };
+    let container = Container::parse(DRAW_RECT).unwrap();
+    let program = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+    let flow = structure::structure(&program).unwrap();
+    let resources = resource::track(&program, &native.layout, native.stage, Some(&flow)).unwrap();
+    let inputs = io::raise(&program, &native).unwrap();
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let [vertex, direct] = [false, true].map(|rect_corners| {
+        let options = Options { rect_corners, ..Default::default() };
+        let shader = emit_with(&container, &native, &program, &flow, &inputs, &resources, options).unwrap();
+        assert_eq!(rect_corners_why(), None);
+        with_root_signature(&shader.dxil, &layout.for_stage(Visibility::Vertex).serialize()).unwrap()
+    });
+    assert_ne!(vertex, direct);
+    let geometry = rectangle_gs(&vertex).expect("the rectangle geometry shader");
+    let pixel = with_root_signature(DRAW_PS, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    // One, one, add: a corner drawn twice shows.
+    targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
+    let programs = [crate::metal::Program::Geometry { vertex: &vertex, geometry: &geometry }, crate::metal::Program::Vertex(&direct)];
+    let mut pipelines = Vec::new();
+    for program in programs {
+        match m.render_pipeline(program, Some(&pixel), &targets, &[]) {
+            Ok(p) => pipelines.push(p),
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        }
+    }
+    let memory = Memory::new(1 << 16);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    memory.words()[..8].copy_from_slice(&[13, 1, 0, 0, 12, 1, 12, 0]);
+    let colour = [0.25f32, 0.125, 0.375, 0.25];
+    let arguments: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+    let picture = |direct: bool, indirect: bool| {
+        let pipeline = &pipelines[usize::from(direct)];
+        let target = m
+            .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
+            .expect("target");
+        let mut s = Stream::default();
+        let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+        s.pass(&[(attachment, [0.0; 4])], None, None, (64, 64), 1, 1);
+        s.render_pipeline(pipeline.handle, 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, 64.0, 64.0, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, 64, 64]]);
+        s.args(if direct { stream::RenderStage::Vertex } else { stream::RenderStage::Object }, (0, 0), &[]);
+        s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+        match (direct, indirect) {
+            (false, false) => s.draw_geometry(pipeline.threads, None, 24, 1, 0, 0, 0),
+            (true, false) => s.draw(3, 0, crate::pipeline::rect_direct::vertices(24, 0).unwrap(), 1, 0),
+            (_, true) => {
+                let what = if direct { stream::Indirect::Rectangles } else { stream::Indirect::Geometry { sizes: pipeline.threads, indices: None } };
+                s.indirect(what, (w.handle, 0), 16, 2, None, 1 << 20);
+            }
+        }
+        s.end_pass();
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        m.texture_region(target.handle, false, (64, 64), pixels.as_mut_ptr(), 256);
+        m.release(target.handle);
+        pixels
+    };
+    for indirect in [false, true] {
+        let [by_geometry, by_triangles] = [false, true].map(|direct| picture(direct, indirect));
+        let covered = by_geometry.chunks(4).filter(|p| p[3] != 0).count();
+        assert!(indirect || covered == 8 * 64, "{covered} pixels of eight rectangles");
+        let wrong = by_geometry.chunks(4).zip(by_triangles.chunks(4)).filter(|(a, b)| a != b).count();
+        assert_eq!(wrong, 0, "indirect {indirect}: {wrong} of 4096 pixels differ");
+    }
+    for h in [w.handle, pipelines[0].handle, pipelines[1].handle] {
+        m.release(h);
+    }
+}
+
+/// A mesh program that writes to memory is another translation of the same one, so the shader cache keeps both.
+#[test]
+fn the_shader_cache_keys_on_mesh_memory() {
+    let mesh = winmac_shader::emit::Options::default();
+    let memory = winmac_shader::emit::Options { mesh_memory: true, ..mesh };
+    assert_ne!(crate::shader_cache::translation_build(mesh), crate::shader_cache::translation_build(memory));
+}
+
+/// A console mesh program whose group g draws a strip of 30 triangles in cell (g % 4, g / 4) of a 64x64 target, with a
+/// depth and a w of their own at every corner, and what draws it both ways: as the mesh program it is, and as compute
+/// work with a vertex program that reads it back (`winmac_shader::emit::MeshMemory`).
+#[cfg(winmac_dxc_metal)]
+struct MeshBothWays {
+    mesh: RenderPipeline,
+    write: ComputePipeline,
+    read: RenderPipeline,
+    record: winmac_shader::emit::MeshMemory,
+}
+
+#[cfg(winmac_dxc_metal)]
+fn mesh_both_ways(m: &Metal, name: &str) -> Option<MeshBothWays> {
+    use winmac_shader::dxbc::Container;
+    use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    use winmac_shader::emit::{MEMORY_SPACE, MESH_INDICES, MESH_VERTICES, MeshMemory, Options, emit_with, mesh_memory_vs, mesh_memory_why};
+    use winmac_shader::native::{HwStage, MeshIo, NativeProgram, StageIo};
+    use winmac_shader::{io, ir, resource, structure};
+    const LANES: u32 = 32;
+    let vop1 = |op: u32, dst: u32, src: u32| 0x7E00_0000 | dst << 17 | op << 9 | src;
+    let vop2 = |op: u32, dst: u32, a: u32, b: u32| op << 25 | dst << 17 | b << 9 | a;
+    let (v, k) = (|n: u32| 256 + n, |n: u32| 128 + n);
+    let (add, shr, shl, and, or) = (37, 22, 26, 27, 28);
+    let (add_floats, mul) = (3, 8);
+    let (to_float, literal) = (6, 0xFF);
+    #[rustfmt::skip]
+    let words = [
+        vop1(2, 0, v(5)), // s0: 32 times the group, from the first lane
+        0xD765_0001, 0x0001_00C1, // v1: the lane
+        vop1(1, 2, 0), vop2(shr, 2, k(5), 2), // v2: the group in every lane
+        vop2(shr, 3, k(1), 1), vop2(and, 4, k(1), 1), vop2(and, 6, k(3), 2), vop2(shr, 7, k(2), 2),
+        vop1(to_float, 3, v(3)), vop1(to_float, 4, v(4)), vop1(to_float, 6, v(6)), vop1(to_float, 7, v(7)),
+        vop1(to_float, 8, v(1)), vop1(to_float, 9, v(2)),
+        // x: the lane's half times 0.025, half the cell's column, and the edge.
+        vop2(mul, 3, literal, 3), 0.025f32.to_bits(), vop2(mul, 6, 0xF0, 6), vop2(add_floats, 3, v(3), 6),
+        vop2(add_floats, 3, literal, 3), (-0.9375f32).to_bits(),
+        // y: 0.375 for odd lanes, half the cell's row, and the edge.
+        vop2(mul, 4, literal, 4), 0.375f32.to_bits(), vop2(mul, 7, 0xF0, 7), vop2(add_floats, 4, v(4), 7),
+        vop2(add_floats, 4, literal, 4), (-0.9375f32).to_bits(),
+        // z: 0.2, 0.011 a lane and 0.0007 a group; w: 1 and 0.037 a lane; and all times w.
+        vop2(mul, 10, literal, 8), 0.011f32.to_bits(), vop2(mul, 9, literal, 9), 0.0007f32.to_bits(),
+        vop2(add_floats, 10, v(10), 9), vop2(add_floats, 10, literal, 10), 0.2f32.to_bits(),
+        vop2(mul, 11, literal, 8), 0.037f32.to_bits(), vop2(add_floats, 11, 0xF2, 11),
+        vop2(mul, 3, v(3), 11), vop2(mul, 4, v(4), 11), vop2(mul, 10, v(10), 11),
+        // Triangle n, n + 1, n + 2, culled for the last two lanes: n + 2 has bit 5 then.
+        vop2(add, 12, k(1), 1), vop2(shl, 12, k(10), 12), vop2(add, 13, k(2), 1), vop2(shl, 14, k(20), 13),
+        vop2(shr, 13, k(5), 13), vop2(shl, 13, k(31), 13),
+        vop2(or, 12, v(12), 14), vop2(or, 12, v(12), 13), vop2(or, 12, v(12), 1),
+        0xF800_0941, 0x0000_000C, // exp prim v12 done
+        0xF800_08CF, 0x0B0A_0403, // exp pos0 v3, v4, v10, v11 done
+        0xBF81_0000,
+    ];
+    let native = NativeProgram {
+        stage: HwStage::Ms,
+        wave64: false,
+        vgprs: 16,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Ms(MeshIo {
+            outputs: vec![],
+            clip_cntl: 0,
+            threads: LANES,
+            max_vertices: LANES,
+            max_primitives: LANES,
+            topology: 2,
+            lds_bytes: 0,
+        }),
+        code: words.into_iter().flat_map(u32::to_le_bytes).collect(),
+    };
+    let container = Container::parse(DRAW_MS).unwrap();
+    let program = ir::build(&native.patched_code(), native.wave64, native.vgprs).unwrap();
+    let flow = structure::structure(&program).unwrap();
+    let resources = resource::track(&program, &native.layout, native.stage, Some(&flow)).unwrap();
+    let inputs = io::raise(&program, &native).unwrap();
+    let [mesh, write] = [false, true].map(|mesh_memory| {
+        let options = Options { mesh_memory, ..Default::default() };
+        let shader = emit_with(&container, &native, &program, &flow, &inputs, &resources, options).unwrap();
+        assert_eq!(mesh_memory_why(), None);
+        shader.dxil
+    });
+    let record = MeshMemory::of(&mesh).unwrap();
+    assert_eq!(record, MeshMemory { vertex_bytes: 16, slots: LANES });
+    let layout = |params: &[(ParamKind, u32, u32)], visibility| {
+        RootLayout {
+            params: params.iter().map(|&(kind, register, space)| Param { kind, register, space, visibility }).collect(),
+            samplers: Vec::new(),
+            flags: RootLayout::flags_for(false),
+        }
+        .serialize()
+    };
+    let read = with_root_signature(&mesh_memory_vs(&mesh).unwrap(), &layout(&[(ParamKind::Srv, MESH_VERTICES, MEMORY_SPACE)], Visibility::Vertex)).unwrap();
+    let write = with_root_signature(
+        &write,
+        &layout(&[(ParamKind::Uav, MESH_VERTICES, MEMORY_SPACE), (ParamKind::Uav, MESH_INDICES, MEMORY_SPACE)], Visibility::All),
+    )
+    .unwrap();
+    let mesh = with_root_signature(&mesh, &layout(&[], Visibility::Mesh)).unwrap();
+    let pixel = with_root_signature(DRAW_PS, &layout(&[(ParamKind::Constants { dwords: 4 }, 0, 0)], Visibility::Pixel)).unwrap();
+    let mut targets = RenderTargets { samples: 1, topology: 3, depth: format::mtl::DEPTH32_FLOAT, ..Default::default() };
+    const RGBA8_UNORM: u64 = 70;
+    targets.colors[0] = RGBA8_UNORM;
+    // One, one, add: a triangle drawn twice shows.
+    targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
+    let made = || -> Result<MeshBothWays, String> {
+        Ok(MeshBothWays {
+            mesh: m.render_pipeline(crate::metal::Program::Mesh(&mesh), Some(&pixel), &targets, &[])?,
+            write: m.compute_pipeline(&write)?,
+            read: m.render_pipeline(crate::metal::Program::Vertex(&read), Some(&pixel), &targets, &[])?,
+            record,
+        })
+    };
+    match made() {
+        Ok(made) => Some(made),
+        Err(e) if e.contains("WINMAC_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            None
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    }
+}
+
+#[cfg(winmac_dxc_metal)]
+impl MeshBothWays {
+    /// The dispatch that writes `groups` to `memory` (the vertices, then the indices), which goes before the pass.
+    fn write(&self, s: &mut Stream, memory: &Wrapped, groups: u32) {
+        let indices = memory.gpu + self.record.bytes(groups)[0];
+        let arguments: Vec<u8> = [memory.gpu, indices].iter().flat_map(|a| a.to_le_bytes()).collect();
+        s.dispatch(self.write.handle, self.write.threads, (0, 0), &arguments, [groups, 1, 1]);
+        s.barrier();
+    }
+
+    /// Draws `groups` in the open pass, from `memory` or (without) by the mesh program.
+    fn draw(&self, s: &mut Stream, memory: Option<&Wrapped>, groups: u32, depth: Handle, size: u32) {
+        s.render_pipeline(if memory.is_some() { self.read.handle } else { self.mesh.handle }, depth);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, size as f32, size as f32, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, size, size]]);
+        let colour: Vec<u8> = [0.25f32, 0.125, 0.375, 0.25].iter().flat_map(|c| c.to_le_bytes()).collect();
+        s.args(stream::RenderStage::Fragment, (0, 0), &colour);
+        match memory {
+            Some(memory) => {
+                s.args(stream::RenderStage::Vertex, (0, 0), &memory.gpu.to_le_bytes());
+                let at = (memory.handle, self.record.bytes(groups)[0]);
+                s.draw_indexed(3, self.record.indices(groups) as u32, true, at, 1, 0, 0);
+            }
+            None => {
+                s.args(stream::RenderStage::Mesh, (0, 0), &[]);
+                s.draw_mesh([groups, 1, 1], self.mesh.threads);
+            }
+        }
+    }
+
+    fn release(self, m: &Metal) {
+        for h in [self.mesh.handle, self.write.handle, self.read.handle] {
+            m.release(h);
+        }
+    }
+}
+
+/// Meshes drawn from memory give the picture the mesh program gives, and the same depth to the last bit: what one way
+/// draws passes a depth test for equality against the other. A title that draws depth first and colours after needs
+/// that wherever the two passes do not go the same way.
+#[cfg(winmac_dxc_metal)]
+#[test]
+fn meshes_draw_the_same_from_memory() {
+    let name = "meshes_draw_the_same_from_memory";
+    let Some(m) = bridge(name) else { return };
+    let Some(both) = mesh_both_ways(m, name) else { return };
+    const GROUPS: u32 = 16;
+    let memory = Memory::new(1 << 16);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let writes = m.depth_state(crate::metal::DepthArgs { compare: 7, write: 1, ..Default::default() }).expect("depth state");
+    let equal = m.depth_state(crate::metal::DepthArgs { compare: 2, ..Default::default() }).expect("depth state");
+    let target = |format, storage| {
+        m.texture(TextureArgs { kind: 2, format, width: 64, height: 64, usage: 1 | 4, storage, ..Default::default() }).expect("target").handle
+    };
+    let picture = |first: bool, second: bool| {
+        let (depth, targets) = (target(format::mtl::DEPTH32_FLOAT, 2), [target(70, 0), target(70, 0)]);
+        let mut s = Stream::default();
+        both.write(&mut s, &w, GROUPS);
+        for (n, (from_memory, state)) in [(first, writes), (second, equal)].into_iter().enumerate() {
+            let on = |texture, load| stream::Attachment { texture, load, ..Default::default() };
+            s.pass(&[(on(targets[n], 1), [0.0; 4])], Some((on(depth, u8::from(n == 0)), 1.0)), None, (64, 64), 1, 1);
+            both.draw(&mut s, from_memory.then_some(&w), GROUPS, state, 64);
+            s.end_pass();
+        }
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let pixels = targets.map(|t| {
+            let mut pixels = vec![0u8; 64 * 64 * 4];
+            m.texture_region(t, false, (64, 64), pixels.as_mut_ptr(), 256);
+            pixels
+        });
+        for h in [targets[0], targets[1], depth] {
+            m.release(h);
+        }
+        pixels
+    };
+    let [mesh, again] = picture(false, false);
+    assert!(mesh == again, "the mesh program does not repeat its own depth");
+    let covered = mesh.chunks(4).filter(|p| p[3] != 0).count();
+    assert!((1500..64 * 64).contains(&covered), "{covered} pixels of sixteen strips");
+    assert!(mesh.chunks(4).all(|p| p[3] == 0 || p[3].abs_diff(64) <= 1), "a pixel drawn twice");
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    for (first, second) in [(true, true), (false, true), (true, false)] {
+        let [one, two] = picture(first, second);
+        assert_eq!(differ(&one, &mesh), 0, "pixels of the first pass, from memory: {first}");
+        assert_eq!(differ(&two, &mesh), 0, "pixels at another depth, from memory first: {first}, then: {second}");
+    }
+    for h in [w.handle, writes, equal] {
+        m.release(h);
+    }
+    both.release(m);
+}
+
+/// What a pass of many small meshes costs both ways: 20,000 groups of 32 lanes, all but the first 16 past the target's
+/// edge, so that the work is the vertices' and not the pixels'. GPU time of a whole submission each, the middle of 21.
+#[cfg(winmac_dxc_metal)]
+#[test]
+#[ignore = "a timing"]
+fn mesh_from_memory_cost() {
+    let name = "mesh_from_memory_cost";
+    let Some(m) = bridge(name) else { return };
+    let Some(both) = mesh_both_ways(m, name) else { return };
+    const GROUPS: u32 = 20_000;
+    const SIZE: u32 = 1024;
+    let bytes = both.record.bytes(GROUPS).iter().sum::<u64>() as usize;
+    let memory = Memory::new(bytes.next_multiple_of(1 << 16));
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let writes = m.depth_state(crate::metal::DepthArgs { compare: 7, write: 1, ..Default::default() }).expect("depth state");
+    let target = |format| {
+        m.texture(TextureArgs { kind: 2, format, width: SIZE.into(), height: SIZE.into(), usage: 1 | 4, storage: 2, ..Default::default() }).expect("target").handle
+    };
+    let (colour, depth) = (target(70), target(format::mtl::DEPTH32_FLOAT));
+    let mut times = [Vec::new(), Vec::new()];
+    for round in 0..48 {
+        // Taking turns, so that a clock that changes changes both.
+        let from_memory = round % 2 == 1;
+        let mut s = Stream::default();
+        if from_memory {
+            both.write(&mut s, &w, GROUPS);
+        }
+        let on = |texture| stream::Attachment { texture, load: 1, ..Default::default() };
+        s.pass(&[(on(colour), [0.0; 4])], Some((on(depth), 1.0)), None, (SIZE, SIZE), 1, 1);
+        both.draw(&mut s, from_memory.then_some(&w), GROUPS, writes, SIZE);
+        s.end_pass();
+        let before = GPU_NS.load(Ordering::Relaxed);
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        if round >= 6 {
+            times[usize::from(from_memory)].push(GPU_NS.load(Ordering::Relaxed) - before);
+        }
+    }
+    let [mesh, from_memory] = times.map(|mut t| {
+        t.sort_unstable();
+        Duration::from_nanos(t[t.len() / 2])
+    });
+    eprintln!("{GROUPS} meshes of 32 vertices: by the mesh program {mesh:?}, from memory {from_memory:?} (GPU, with the dispatch)");
+    for h in [w.handle, writes, colour, depth] {
+        m.release(h);
+    }
+    both.release(m);
+}
+
 #[cfg(winmac_dxc_metal)]
 const PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-pages.dxil"));
 

@@ -855,6 +855,25 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And a vertex program's second translation, which completes rectangle lists itself (mac,
+    // `WINMAC_METAL_RECT_DIRECT=1`, `crate::pipeline::rect_direct`); the first one's key stays.
+    let key = if options.rect_corners {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"rect corners 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And a mesh program that writes to memory (mac, `winmac_shader::emit::MeshMemory`).
+    let key = if options.mesh_memory {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh memory 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the marks left out or left to the host (mac, prep115:
     // `WINMAC_READ_MARKS=0|host|verify`, `WINMAC_WRITE_MARKS=0`); both
     // in the shader, as before, nothing.
@@ -988,6 +1007,10 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         no_write_marks: !crate::marks::write_marks(),
         host_read_marks: crate::marks::host_on(),
         read_marks_verify: crate::marks::read_marks() == crate::marks::ReadMarks::Verify,
+        // Only for a rectangle list's second vertex program (`crate::pipeline::rect_direct`).
+        rect_corners: false,
+        // No draw takes its meshes from memory yet (`winmac_shader::emit::MeshMemory`).
+        mesh_memory: false,
     }
 }
 

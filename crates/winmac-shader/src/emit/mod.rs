@@ -86,7 +86,8 @@
 //! * **Rectangle lists** ([`rectangle_gs`]): a geometry shader made from a
 //!   vertex shader's outputs completes each rectangle with its fourth
 //!   corner opposite the right angle ([`right_angle`]), as the console's
-//!   hardware does.
+//!   hardware does. With [`Options::rect_corners`] the vertex program does
+//!   it itself and is drawn as a triangle list (`bitcode::rect_corners`).
 //! * **Non-provoking vertex values**: a pixel program's reads of
 //!   P10 and P20 (`v_interp_mov_f32`) are flat inputs of their own
 //!   ([`VERTEX_DELTAS`]), which a geometry shader made from the vertex
@@ -334,6 +335,12 @@ mod mask_flag_tests;
 mod mask_join_tests;
 mod deltas;
 mod rect;
+#[cfg(test)]
+mod rect_corners_tests;
+mod mesh_memory;
+#[cfg(test)]
+mod mesh_memory_tests;
+pub use mesh_memory::{MeshMemory, mesh_memory_vs};
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
 pub use rect::{CONSERVATIVE_MARGIN, Culled, conservative_gs, only_flat_inputs, rectangle_gs, right_angle};
@@ -392,7 +399,7 @@ pub use shader::{
     ATOMIC_LOCKS_GAVE_UP_AT, HEAP_SAMPLERS, HEAP_VIEWS, MEMORY_SPACE, NULL_BUFFER_VIEW,
     NULL_STRUCTURE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
     VIEW_READS, VIEW_READS_VERIFY, VIEW_SIGNED, VIEW_STRIDE_BITS, VIEW_STRIDES, VIEW_WRITE_BITS,
-    VIEW_WRITES, VIEW_WRITES_BYTES,
+    VIEW_WRITES, VIEW_WRITES_BYTES, MESH_INDICES, MESH_VERTICES, mesh_memory_why, rect_corners_why,
 };
 
 /// Mac (prep115, [`Options::host_read_marks`]): most programs a read mark's
@@ -1207,6 +1214,15 @@ pub struct Options {
     /// [`VIEW_READS_VERIFY`], so the host can count reads it did not work
     /// out. The shader cache keys on it.
     pub read_marks_verify: bool,
+    /// A vertex program completes the console's rectangle lists itself: drawn as a triangle list of six vertices for
+    /// every three of the title's, it gives the two triangles [`rectangle_gs`] makes of its outputs
+    /// (`bitcode/rect_corners.rs`). A program this cannot be done to is translated as without
+    /// ([`rect_corners_why`]). The shader cache keys on it. Mac.
+    pub rect_corners: bool,
+    /// A mesh program becomes a compute program that writes its vertices and primitives to memory, for
+    /// [`mesh_memory_vs`] to read (the `mesh_memory` module). One this cannot be done to is translated as without
+    /// ([`mesh_memory_why`]). No draw uses it yet. Mac.
+    pub mesh_memory: bool,
 }
 
 /// The clean-up passes [`Options::shader_clean`] can ask for, by bit (mac;
@@ -1704,6 +1720,8 @@ fn emit_pruned(
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
     let _first_reads = shader::FirstReadsScope::new(options.first_reads);
+    let _rects = shader::RectScope::new(options.rect_corners);
+    let _meshes = shader::MeshScope::new(options.mesh_memory);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a

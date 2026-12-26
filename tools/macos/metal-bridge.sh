@@ -4416,9 +4416,9 @@ enum {
     K_VERTEX_BUFFERS = 22, // count, then per buffer: the title's slot, buffer, offset, stride
     K_INDIRECT = 21, // ExecuteIndirect of one argument: kind (0 draw, 1 indexed draw, 2 dispatch, 3 mesh
                      // dispatch), records buffer, offset, stride, most records, count buffer (0: none),
-                     // offset, the most groups in x; then a draw's primitive, an indexed draw's primitive,
-                     // index type (0 16-bit, 1 32-bit), index buffer and offset, a dispatch's pipeline,
-                     // resource heap, sampler heap, tlab address, tlab bytes, threads x y z, a mesh
+                     // offset, the most groups in x; then a draw's primitive (and 1: rectangles by
+                     // triangles, clamp-source.h), an indexed draw's primitive, index type (0 16-bit,
+                     // 1 32-bit), index buffer and offset, a dispatch's pipeline, resource heap, sampler heap, tlab address, tlab bytes, threads x y z, a mesh
                      // dispatch's threads x y z (16 operands in all)
     K_SYNC_DEPTH = 23, // mode (0 u16->d, 1 d->u16, 2 u32->d, 3 d->u32, 4 u8->s, 5 s->u8), src tex, dst tex, w, h
     K_AMBIENT = 24, // pass (0 keep..6 hold), uav tex, srv tex, sky tex, gx, gy, gz, const_ptr, const_len
@@ -7468,7 +7468,7 @@ static NTSTATUS submit(void *p)
                                         .records = (uint32_t)c[4],
                                         .counted = c[5] != 0,
                                         .widest = (uint32_t)c[7],
-                                        .vertices = (uint32_t)(c[0] >= 4 ? c[8] : 0),
+                                        .vertices = clamp_vertices(c),
                                         ._pad = 0,
                                     };
                                     clamped_at[k] = out_off;

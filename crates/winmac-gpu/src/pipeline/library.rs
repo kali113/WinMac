@@ -641,6 +641,7 @@ fn metal_prebuilt_tag() -> String {
         "WINMAC_UNFENCED_READS",
         "WINMAC_CONSERVATIVE_GRID",
         "WINMAC_CONSERVATIVE_GRID_LAYERS",
+        "WINMAC_METAL_RECT_DIRECT",
     ] {
         h.update(&[0]);
         if let Ok(v) = std::env::var(var) {
