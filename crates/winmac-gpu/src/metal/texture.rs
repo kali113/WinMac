@@ -738,7 +738,11 @@ pub(crate) fn evict_unused(frame: u64) {
     evict_stale_pool();
     evict_remade();
     super::poolheap::frame(frame);
-    crate::idle_memory::tick(frame);
+    // What was last used at or before this frame is idle (`WINMAC_IDLE_TEXTURE_MEMORY`; none: off).
+    let idle = crate::idle_memory::tick(frame);
+    if let Some(idle) = idle {
+        trim_idle_staging(frame, idle);
+    }
     const UNUSED_HIGH: u64 = 256 << 20;
     const UNUSED_LOW: u64 = 64 << 20;
     const TOTAL_HIGH: u64 = 3 << 30;
@@ -2986,6 +2990,26 @@ fn trim_staging_pools(frame: u64) {
     }
 }
 
+/// mac (`WINMAC_IDLE_TEXTURE_MEMORY`): free staging chunks last used at or
+/// before frame `idle` go, a few a pass, down to a few kept ready. The pools
+/// hand out the chunk that came back last, so those at the front are the ones
+/// a burst left over.
+fn trim_idle_staging(frame: u64, idle: u64) {
+    const KEEP_CHUNKS: usize = 2;
+    const KEEP_SMALL: usize = 32;
+    const CHUNKS_PER_PASS: usize = 2;
+    const SMALL_PER_PASS: usize = 16;
+    let min_idle = frame.saturating_sub(idle);
+    for (pool, keep, most) in [(&FREE_CHUNKS, KEEP_CHUNKS, CHUNKS_PER_PASS), (&FREE_SMALL, KEEP_SMALL, SMALL_PER_PASS)] {
+        let gone = drain_idle_front(&mut pool.lock().unwrap_or_else(|e| e.into_inner()), frame, keep, min_idle, most);
+        for raw in gone {
+            crate::idle_memory::add(crate::idle_memory::CHUNKS, 1);
+            crate::idle_memory::add(crate::idle_memory::CHUNK_BYTES, raw.len as u64);
+            release_raw_chunk(raw);
+        }
+    }
+}
+
 /// The free pool chunks of `len` bytes return to, and its size limit.
 fn pool(len: usize) -> Option<(&'static Mutex<VecDeque<(RawChunk, u64)>>, usize)> {
     match len {
@@ -4969,6 +4993,25 @@ mod tests {
         assert_eq!(pool.len(), 2);
         assert!(drain_idle_front(&mut pool, 400, 2, 60, 2).is_empty());
         assert_eq!(pool.iter().map(|&(id, _)| id).collect::<Vec<_>>(), vec![5, 6]);
+    }
+
+    #[test]
+    fn an_idle_trim_leaves_chunks_used_since_and_a_few_ready() {
+        // Chunks that came back at frames 10, 20, ... 100; idle: frame 60 and before.
+        let mut pool: VecDeque<(u32, u64)> = (1..=10).map(|n| (n, u64::from(n) * 10)).collect();
+        let (frame, idle) = (100, 60);
+        let mut gone = Vec::new();
+        for _ in 0..10 {
+            let went = drain_idle_front(&mut pool, frame, 2, frame - idle, 2);
+            assert!(went.len() <= 2);
+            gone.extend(went);
+        }
+        assert_eq!(gone, [1, 2, 3, 4, 5, 6]);
+        // All idle: two stay ready.
+        for _ in 0..10 {
+            drain_idle_front(&mut pool, 1000, 2, 1000 - 900, 2);
+        }
+        assert_eq!(pool.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 10]);
     }
 
     #[test]
