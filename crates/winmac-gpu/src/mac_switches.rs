@@ -1332,8 +1332,8 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 /// 2 constants and identities, 4 one instruction for one value, 8 what a
 /// branch taken says, 16 one read for one place within a block, 32 one read for one place of the host's
 /// own tables wherever an earlier one reaches, 64 old register values nothing reads, 128 meetings of a thread
-/// group at a barrier that nothing needs, 1024 checks of group-shared memory's bounds that always hold: this
-/// one runs only when named). Off by
+/// group at a barrier that nothing needs; only when named, 1024 checks of group-shared memory's bounds that
+/// always hold, and 2048 the value a loop was left with instead of the choice it was left by). Off by
 /// default. Exact: fewer instructions, the same results. It changes every
 /// translation, so the first run with it translates every program again.
 pub(crate) fn shader_clean() -> u32 {
@@ -1360,7 +1360,8 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => v.parse().ok(),
     });
-    mask.map_or(all, |m: u32| m & (all | TABLE_READS | winmac_shader::emit::clean::RANGE))
+    let named = TABLE_READS | winmac_shader::emit::clean::RANGE | winmac_shader::emit::clean::SETTLED;
+    mask.map_or(all, |m: u32| m & (all | named))
 }
 
 /// The clean-up pass that is not among [`winmac_shader::emit::clean::ALL`] and runs only when named: one read for one
@@ -1383,10 +1384,11 @@ mod shader_clean_tests {
         assert_eq!(shader_clean_passes(Some("1"), Some("0x1")), 1);
         // Every pass there is, with the one that runs only when named.
         assert_eq!(all & super::TABLE_READS, 0);
-        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all | super::TABLE_READS | winmac_shader::emit::clean::RANGE);
+        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all | super::TABLE_READS | winmac_shader::emit::clean::RANGE | winmac_shader::emit::clean::SETTLED);
         assert_eq!(shader_clean_passes(Some("1"), Some("63")), 63);
         assert_eq!(shader_clean_passes(Some("1"), Some("1247")), 1247);
         assert_eq!(all & winmac_shader::emit::clean::RANGE, 0, "it runs only when named");
+        assert_eq!(shader_clean_passes(Some("1"), Some("2271")), all | winmac_shader::emit::clean::SETTLED);
         assert_eq!(shader_clean_passes(Some("1"), Some("0")), 0);
     }
 }
