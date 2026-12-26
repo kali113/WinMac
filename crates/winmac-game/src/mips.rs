@@ -282,8 +282,8 @@ const MIPS: Mips = Mips {
     // push rsi; sub rsp, 40h.
     release: Function { rva: 0x4FB_0460, entry: &[0x56, 0x48, 0x83, 0xEC, 0x40], rip_relative: &[] },
     // Each: push rsi; sub rsp, 20h; or sub rsp, 28h and the test of the
-    // view's address (cmp qword [rip+disp], 0: never run again, so its
-    // displacement needs no fixing).
+    // view's address (cmp qword [rip+disp], 0; a detour of one finds its
+    // displacement by decoding, so it is not said here).
     fills: [
         ViewFill {
             // tex_cpu_view_fill_rgba8_256x128_q
