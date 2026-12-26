@@ -8,7 +8,6 @@ mtl4-cmd | Metal 4 is unavailable on this GPU/OS | no Metal 4
 mtl4-fx | Metal 4 is unavailable on this GPU/OS | no Metal 4
 fg-settle-hud | Metal 4 is unavailable on this GPU/OS | no Metal 4
 clamp-barrier | Metal 4 is unavailable on this GPU/OS | no Metal 4
-view-pool | Device does not support Metal 4 | no Metal 4
 sampler-lod-bias | device does not support residency sets | no residency sets
 frame-pace | Assertion failed: \(queue && set\) | no Metal queue with residency sets
 pipeline-stats | this macOS version does not give the figures | the virtual chip gives no register figures
