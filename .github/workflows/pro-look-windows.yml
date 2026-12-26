@@ -1,0 +1,35 @@
+# The graphics crate's own tests, on GitHub's Windows machines: they are free at once, and these tests build on no Mac.
+# On a branch of its own, never in a pull request. Copy this file, ci/gpu-tests.sh and ci/windows-known.txt; change REF.
+name: PS5 Pro look, Windows
+on:
+  push:
+    branches: [ci/mac-pro-look]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  REF: check/pro-look-others
+  CARGO_TERM_COLOR: never
+jobs:
+  tests:
+    name: Graphics tests
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.REF }}
+          path: winmac
+          persist-credentials: false
+      - run: rustup toolchain install
+        working-directory: winmac
+      - name: Only what plain main doesn't have counts
+        shell: bash
+        working-directory: winmac
+        run: bash ../check/ci/gpu-tests.sh
