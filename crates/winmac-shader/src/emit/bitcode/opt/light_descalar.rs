@@ -916,7 +916,8 @@ mod tests {
             edges[0].0 = union;
             check::ssa(&m).unwrap();
             let run = |m: &Module| -> Vec<Did> {
-                (0..24).map(|seed| Group::run(m, seed, [32, 1, 1], false)).collect()
+                // (What it did, not how much work that was.)
+                (0..24).map(|seed| Did { ran: 0, reads: 0, ..Group::run(m, seed, [32, 1, 1], false) }).collect()
             };
             let before = run(&m);
             assert!(before.iter().all(|d| d.fault.is_none() && !d.cut));

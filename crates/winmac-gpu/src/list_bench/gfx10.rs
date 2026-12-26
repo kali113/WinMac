@@ -127,6 +127,17 @@ impl Asm {
         self.0
             .push(ZERO << 24 | srsrc >> 2 << 16 | vdata << 8 | vaddr);
     }
+    /// Adds the first dword of the buffers whose views are in the slots `slots` (32 bytes each) of the table at the
+    /// SGPR pair `table` to VGPR `sum`; takes SGPRs `at` to `at + 4`.
+    fn sum_buffers(&mut self, slots: std::ops::Range<u32>, table: u32, at: u32, sum: u32) {
+        for k in slots {
+            self.smem(2, at, table, 32 * k); // s_load_dwordx4
+            self.wait_scalar();
+            self.smem(8, at + 4, at, 0); // s_buffer_load_dword
+            self.wait_scalar();
+            self.add(v(sum), at + 4, sum);
+        }
+    }
     /// A 64-bit address in SGPRs `pair`, `pair + 1` of the descriptor table
     /// whose 32-bit address is in `table` (tables live in the low 4 GiB of
     /// the heap's space: the high half is 0).
@@ -141,7 +152,10 @@ impl Asm {
 /// normal v7-v9, texture coordinates v10-v11. Outputs: the world position
 /// (param0), the world normal (param1), the coordinates (param2), the clip
 /// position (pos0).
-fn vertex() -> Vec<u32> {
+///
+/// `extra` more buffer views, read from the draw's table from its second slot on: one dword of each, added up (0:
+/// the buffers hold zeros) into the normal.
+fn vertex(extra: u32) -> Vec<u32> {
     let mut a = Asm::default();
     a.table(2, 0);
     a.smem(2, 8, 2, 0); // s_load_dwordx4 s[8:11], s[2:3], 0
@@ -151,6 +165,8 @@ fn vertex() -> Vec<u32> {
     a.smem(0xc, 16, 8, 0); // s_buffer_load_dwordx16 s[16:31]: view-projection rows
     a.smem(0xc, 32, 12, 0); // s_buffer_load_dwordx16 s[32:47]: world rows
     a.wait_scalar();
+    a.vop1(1, v(22), ZERO);
+    a.sum_buffers(1..1 + extra, 4, 48, 22);
     // World position v12-v14: row r . (position, 1).
     for r in 0..3 {
         let (d, row) = (v(12 + r), 32 + 4 * r);
@@ -165,6 +181,9 @@ fn vertex() -> Vec<u32> {
         a.mul(d, row, 7);
         a.fmac(d, row + 1, 8);
         a.fmac(d, row + 2, 9);
+    }
+    if extra != 0 {
+        a.add(v(15), v(22), 15);
     }
     // Clip position v18-v21: view-projection row r . (world, 1).
     for r in 0..4 {
@@ -187,7 +206,10 @@ fn vertex() -> Vec<u32> {
 /// primitive's attribute location. The perspective-centre
 /// barycentrics arrive in v0-v1. Colour = texture x (ambient + n.l x
 /// light) x albedo + specular x (n.h)^shininess x light + emitted.
-fn pixel() -> Vec<u32> {
+///
+/// More views read from the draw's table: buffers in `buffers` (one dword of each), textures in `textures` (sampled at
+/// the coordinates), added to the red.
+fn pixel(buffers: std::ops::Range<u32>, textures: std::ops::Range<u32>) -> Vec<u32> {
     let mut a = Asm::default();
     // The primitive's attribute location arrives after the user data;
     // interpolation reads it from M0.
@@ -261,6 +283,18 @@ fn pixel() -> Vec<u32> {
         a.mul(v(24), 24 + c, 24); // x light
         a.add(v(d), v(d), 24);
         a.add(v(d), 40 + c, d); // + emitted
+    }
+    if !buffers.is_empty() || !textures.is_empty() {
+        a.vop1(1, v(25), ZERO);
+        a.sum_buffers(buffers, 60, 68, 25);
+        for k in textures {
+            a.smem(3, 80, 60, 32 * k); // s_load_dwordx8 s[80:87]
+            a.wait_scalar();
+            a.image(0x20, 26, 8, 80, 56);
+            a.wait_vector();
+            a.add(v(25), v(26), 25);
+        }
+        a.add(v(21), v(25), 21);
     }
     a.vop1(1, v(24), F1);
     a.export(0, 0xF, true, true, [21, 22, 23, 24]);
@@ -482,7 +516,15 @@ fn interpolants() -> [Element; 4] {
     ]
 }
 
-pub(super) fn vertex_container() -> Vec<u8> {
+/// The views a shader reads from the draw's table besides its constants: buffers (type 0) in `buffers`, textures in
+/// `textures`, as `used` records; the first free shader resource register is `register`.
+fn table_views(buffers: std::ops::Range<u32>, textures: std::ops::Range<u32>, register: u32) -> Vec<(u8, u8, u8, u32, u32, u8)> {
+    let views = buffers.map(|k| (k, 4)).chain(textures.map(|k| (k, 8)));
+    views.zip(register..).map(|((k, dwords), r)| (0, 1, 1, 8 * k, r, dwords)).collect()
+}
+
+/// `extra`: more buffer views in the draw's table ([`vertex`]).
+pub(super) fn vertex_container(extra: u32) -> Vec<u8> {
     let mut data = vec![0u8; 0x190];
     // Inputs: usage (6 generic), row, mask, first VGPR, highest channel.
     let inputs: [[u8; 5]; 3] = [[6, 0, 7, 4, 2], [6, 1, 7, 7, 2], [6, 2, 3, 10, 1]];
@@ -501,18 +543,19 @@ pub(super) fn vertex_container() -> Vec<u8> {
     put(&mut data, 0x188, &3u32.to_le_bytes());
     let p = Program {
         stage: VS,
-        code: vertex(),
+        code: vertex(extra),
         vgprs: 24,
-        sgprs: 48,
+        sgprs: 56,
         layout: vec![(0, 0), (1, 1)],
-        used: vec![(2, 0, 0, 0, 0, 4), (2, 1, 1, 0, 1, 4)],
+        used: [vec![(2, 0, 0, 0, 0, 4), (2, 1, 1, 0, 1, 4)], table_views(1..1 + extra, 0..0, 0)].concat(),
         stage_data: data,
     };
     let (isg, osg) = vertex_signatures();
     container(1, &p, &[(b"ISG1", isg), (b"OSG1", osg)])
 }
 
-pub(super) fn pixel_container() -> Vec<u8> {
+/// `buffers`, `textures`: more views in the draw's table ([`pixel`]).
+pub(super) fn pixel_container(buffers: std::ops::Range<u32>, textures: std::ops::Range<u32>) -> Vec<u8> {
     let mut data = vec![0u8; 0x14c + 8 * (4 + 400)];
     // Inputs: usage, row, mask, attribute, default, second row, slot, flags.
     for n in 0..3u8 {
@@ -531,16 +574,15 @@ pub(super) fn pixel_container() -> Vec<u8> {
     }
     let p = Program {
         stage: PS,
-        code: pixel(),
+        code: pixel(buffers.clone(), textures.clone()),
         vgprs: 32,
-        sgprs: 66,
+        sgprs: 88,
         layout: vec![(0, 0), (1, 1), (2, 2), (3, 3)],
-        used: vec![
-            (2, 0, 0, 0, 0, 4),
-            (2, 1, 1, 0, 1, 4),
-            (0, 2, 2, 0, 0, 8),
-            (1, 3, 3, 0, 0, 4),
-        ],
+        used: [
+            vec![(2, 0, 0, 0, 0, 4), (2, 1, 1, 0, 1, 4), (0, 2, 2, 0, 0, 8), (1, 3, 3, 0, 0, 4)],
+            table_views(buffers, textures, 1),
+        ]
+        .concat(),
         stage_data: data,
     };
     let isg = signature(&interpolants(), true);

@@ -2975,6 +2975,12 @@ pub(crate) fn keep_all_mips(t: &MetalTexture) {
 }
 
 impl MetalTexture {
+    /// How many heap slots show it, and how many show each of its first levels (the fourth: that or a later one).
+    #[cfg(test)]
+    pub(crate) fn slots_showing(&self) -> (usize, [u32; 4]) {
+        (self.live_slots.load(Ordering::Relaxed), self.slot_levels.each_ref().map(|n| n.load(Ordering::Relaxed)))
+    }
+
     /// Out of `TEXTURES`: a kept entry of a view of it is not used again.
     pub(crate) fn is_evicted(&self) -> bool {
         self.evicted.load(Ordering::Acquire)

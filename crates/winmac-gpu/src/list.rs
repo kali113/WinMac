@@ -2007,6 +2007,19 @@ fn count_draw() {
     TITLE_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// mac: [`count_draw`] and [`count_dispatch`] of all a list recorded.
+#[cfg(windows)]
+fn count_recorded(draws: u64, dispatches: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if draws != 0 {
+        DRAWS.fetch_add(draws, Relaxed);
+        TITLE_DRAWS.fetch_add(draws, Relaxed);
+    }
+    if dispatches != 0 {
+        DISPATCHES.fetch_add(dispatches, Relaxed);
+    }
+}
+
 /// mac: a draw recorded into `list`, for `WINMAC_MASK_COUNT=1`
 /// (`crate::mask_count`).
 #[cfg(windows)]

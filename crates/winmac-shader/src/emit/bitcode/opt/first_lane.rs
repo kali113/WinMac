@@ -362,7 +362,8 @@ mod tests {
     }
 
     fn runs(m: &Module, size: [u32; 3]) -> Vec<Did> {
-        (0..6).map(|seed| Group::run(m, seed, size, false)).collect()
+        // (What it did, not how much work that was.)
+        (0..6).map(|seed| Did { ran: 0, reads: 0, ..Group::run(m, seed, size, false) }).collect()
     }
 
     #[test]
