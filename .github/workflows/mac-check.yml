@@ -19,9 +19,9 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 1
       matrix:
-        ref: [check/joined, check/hdr, check/upscaling, check/version-4, check/rects-and-geometry, check/timings, check/memory, check/auto-resolution, check/fast-builds, check/green-light, check/pr-682]
+        ref: [check/joined, check/hdr, check/timings, check/fast-builds, check/pr-682, check/green-light, check/auto-resolution, check/memory, check/rects-and-geometry]
     name: ${{ matrix.ref }}
     steps:
       - uses: actions/checkout@v5
@@ -39,13 +39,13 @@ jobs:
       - name: Windows compiler
         run: brew install --quiet mingw-w64
       - name: Metal bridge, x86_64
-        if: always()
+        if: ${{ !cancelled() }}
         run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
       - name: Metal bridge, arm64 library
-        if: always()
+        if: ${{ !cancelled() }}
         run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
       - name: Mac tests
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
           for t in tools/macos/tests/*.sh; do

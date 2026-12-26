@@ -51,7 +51,7 @@ jobs:
 
   show:
     needs: build
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: xcode-27
     timeout-minutes: 20
     strategy:
@@ -85,6 +85,6 @@ jobs:
           ./drive ${{ matrix.name }} shots 2>&1 | tee shots/result.txt
       # The pictures go into the log as text, so that this check needs no right to write anywhere.
       - name: Pictures
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           for f in shots/*.png; do echo "PICTURE $(basename "$f")"; base64 -b 4000 -i "$f"; echo "END"; done
