@@ -360,6 +360,8 @@ mod water;
 pub use view_end::{view_ends_for, with_view_ends};
 pub use water::{fog_fix_for, water_fixes_for, with_water_fixes};
 pub use lower::reads_cube_array;
+mod full_reflections;
+pub use full_reflections::{full_reflections_for, with_full_reflections};
 #[cfg(all(test, target_os = "macos"))]
 mod msc_tests;
 #[cfg(test)]
@@ -1452,6 +1454,9 @@ fn prepare_for(container: &[u8], thread_counts: bool, more: resource::MoreLoops)
     postfx::apply(&mut native);
     // The water's fixes [`with_water_fixes`] asks for, likewise.
     water::apply(&mut native);
+    // The reflections' programs for the full render size, if [`with_full_reflections`] asks, after
+    // the water's (which know their programs by the code as stored).
+    full_reflections::apply(&mut native);
     // Structurisation first: tracing per-lane descriptors needs it (its
     // failure is reported after the earlier stages').
     let (mut p, mut st) = crate::range::build(&native.patched_code(), native.wave64, native.vgprs)?;

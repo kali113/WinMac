@@ -140,6 +140,7 @@ struct OptionRow: View {
     private var hint: String {
         switch option.id {
         case "RAYS": s.settings.lightingHint
+        case "WINMAC_CONSOLE": s.settings.consoleHint
         case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
         default: option.hint
@@ -207,7 +208,7 @@ struct OptionPicker: View {
         return Picker(option.name, selection: Binding(get: { s.settings.values[option.id] }, set: { set($0) })) {
             Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
                  : option.id == "WINMAC_PROMPTS" ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
-            ForEach(isUpscaler ? s.settings.upscalerChoices : option.choices, id: \.0) { value, label in
+            ForEach(isUpscaler ? s.settings.upscalerChoices : option.id == "WINMAC_CONSOLE" ? s.settings.consoleChoices : option.choices, id: \.0) { value, label in
                 Text(option.id == wineRuntime.id
                      ? s.settings.runtimeLabel(value, label, arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch)
                      : s.settings.upscalerLabel(value, label, fsrInstalled: fsr, reducedGrid: grid))
@@ -238,6 +239,7 @@ private struct Explanation: View {
     private var live: String? {
         switch option?.id {
         case "RAYS": s.settings.lightingHint
+        case "WINMAC_CONSOLE": s.settings.consoleHint
         case upscaler.id: s.settings.upscalerHint(fsrInstalled: s.fsrInstalled)
         case wineRuntime.id: s.settings.runtimeHint(arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch, outdated: s.arm64Outdated)
         default: option.flatMap { $0.hint.isEmpty ? nil : $0.hint }

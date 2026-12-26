@@ -173,6 +173,14 @@ if { [ "${WINMAC_SET:-}" = m4max-seriesx ] || [ "${WINMAC_APPLE9_MAX:-0}" = 1 ];
     esac
 fi
 d WINMAC_METAL_TEX_MIP_DROP 0
+# WINMAC_PRO_LOOK=1 turns the title's own picture settings up further than a console does, on top of Series X.
+if [ "${WINMAC_PRO_LOOK:-0}" = 1 ]; then
+    d WINMAC_CONSOLE series-x
+    ram=$(sysctl -n hw.memsize 2>/dev/null) || ram=
+    if [ -n "$ram" ] && [ "$((ram >> 30))" -lt 24 ]; then
+        echo "WinMac: the PS5 Pro look (WINMAC_PRO_LOOK) is meant for Macs with 24 GB of memory or more" >&2
+    fi
+fi
 cd "$REPO" || exit 1
 # WINMAC_CONSOLE=series-x plays the Series X profile (more memory and GPU load; not measured on 24 GB).
 exec bash tools/macos/play-main-mac.sh "$exe" --console "${WINMAC_CONSOLE:-series-s}" "$@"

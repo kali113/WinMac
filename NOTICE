@@ -17,6 +17,12 @@ projects, combined and changed for Apple Silicon Macs from 2026 onward. The
 copyright of their authors in the parts that come from them is kept; this
 release carries no change to their licence.
 
+The reflections at the full render size (apps/winmac/src/gi_ultra.rs and
+crates/winmac-shader/src/emit/full_reflections.rs) are adapted from work there
+by aqu1nex, Nerr, zeldapkmn, MarkPorohnja, PoolBoyVI and freyandere.
+The list of settings of the PS5 Pro look (crates/winmac-hle/src/pro_look.rs)
+is adapted from skuzadev's.
+
 Adapted code
 ------------
 - In crates/winmac-shader/src/emit/bitcode/opt/:
@@ -30,6 +36,7 @@ Adapted code
   and, written anew after it:
     crates/winmac-gpu/src/copy_direct.rs
     crates/winmac-hle/src/modules/clock_direct.rs
+    crates/winmac-hle/src/modules/math_direct.rs
   adapted from HybridMac (GPL-3.0-or-later), Copyright (C) 2026 bobaknabe, and
   changed for WinMac in December 2026. Under that project's additional term
   (GPL version 3, section 7 b):

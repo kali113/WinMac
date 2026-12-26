@@ -595,6 +595,27 @@ struct LauncherTests {
         // Going back to Series S, also with the arrow beside the menu, gives up a size that only Series X has.
         sx.choose("3840x2160", for: "WINMAC_OUTPUT"); precondition(sx.values["WINMAC_OUTPUT"] == "3840x2160")
         sx.choose(nil, for: "WINMAC_CONSOLE"); precondition(sx.values["WINMAC_OUTPUT"] == nil && sx.values["WINMAC_CONSOLE"] == nil)
+        // The PS5 Pro look is Series X and its switch, offered from 24 GB of memory up. Leaving it puts everything back.
+        let look = Settings.proLook
+        for offered in [true, false] {
+            Settings.proLook = offered
+            var pro = Settings()
+            pro.values["WINMAC_OUTPUT"] = "2560x1440"
+            let before = pro.environment
+            pro.values["WINMAC_CONSOLE"] = "ps5-pro"
+            precondition(pro.supportsOutput("2560x1440"))
+            precondition(pro.consoleChoices.contains { $0.0 == "ps5-pro" } == offered && pro.consoleChoices.contains { $0.0 == "series-x" })
+            precondition(pro.consoleHint.contains("not faster") == offered)
+            precondition(pro.environment["WINMAC_CONSOLE"] == "series-x" && pro.environment["WINMAC_PRO_LOOK"] == (offered ? "1" : nil))
+            pro.extra = ["WINMAC_PRO_LOOK": "0", "WINMAC_TITLE_SET": "water_quality=1"]
+            precondition(pro.environment["WINMAC_PRO_LOOK"] == "0" && pro.environment["WINMAC_TITLE_SET"] == "water_quality=1", "the player's own switches win")
+            pro.extra = [:]
+            pro.values["WINMAC_CONSOLE"] = "series-x"
+            precondition(pro.environment["WINMAC_CONSOLE"] == "series-x" && pro.environment["WINMAC_PRO_LOOK"] == nil)
+            pro.values["WINMAC_CONSOLE"] = nil
+            precondition(pro.environment == before)
+        }
+        Settings.proLook = look
         let percentages = renderQuality.choices.map(\.0).filter { $0.hasSuffix("%") }
         precondition(percentages == (44...66).reversed().filter { $0 != 58 }.map { "\($0)%" })
         for override in ["quality", "44%", "50%", "57%", "60%", "66%"] {

@@ -1172,7 +1172,8 @@ fn code_edits(container: &[u8]) -> Option<Vec<CodeEdit>> {
     let hash = blake3::hash(container).to_hex();
     let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
     let edit = |old: &[u32], new: &[u32], places| CodeEdit { old: bytes(old), new: bytes(new), places };
-    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE)) {
+    // Not beside reflections at the full size: every pixel owns a ray then, and that program gets its corrections instead.
+    if let Some(times) = glass.filter(|_| hash.starts_with(GLASS_RESOLVE) && !crate::full_reflections::on()) {
         return Some(falloff_words(times).iter().map(|(old, new, places)| edit(old, new, *places)).collect());
     }
     let of_program = RAIN_LAYER.iter().filter(|(h, ..)| rain && hash.starts_with(h));
@@ -1268,15 +1269,30 @@ pub(crate) fn host_shader_with(
     let fog = fog_fix_on() && winmac_shader::emit::fog_fix_for(&blake3::hash(container).to_hex()[..16]);
     // The makeup blur's reads stop at their view's end (`winmac_shader::emit::with_view_ends`), likewise.
     let bounded = makeup_fix_on() && winmac_shader::emit::view_ends_for(&blake3::hash(container).to_hex()[..16]);
+    // The reflections' programs made for the full render size as well, under a key of their own (below).
+    let full = crate::full_reflections::on()
+        && winmac_shader::emit::full_reflections_for(&blake3::hash(container).to_hex()[..16]);
     let translate = |c: &[u8]| {
         // The water's and the fog classifier's fixes wrap every translation of this program (below).
         let translate = |opts: winmac_shader::emit::Options| {
             winmac_shader::native::CODE_EDITS.set(edits.clone().unwrap_or_default());
-            let made = winmac_shader::emit::with_postfx_strips(strips, || {
-                winmac_shader::emit::with_water_fixes(water || fog, || {
-                    winmac_shader::emit::with_view_ends(bounded, || winmac_shader::emit::translate_with(c, opts))
+            let make = |full| {
+                winmac_shader::emit::with_postfx_strips(strips, || {
+                    winmac_shader::emit::with_water_fixes(water || fog, || {
+                        winmac_shader::emit::with_view_ends(bounded, || {
+                            winmac_shader::emit::with_full_reflections(full, || winmac_shader::emit::translate_with(c, opts))
+                        })
+                    })
                 })
-            });
+            };
+            let made = match make(full) {
+                // Better the program as it is, with its faults at the full size, than none.
+                Err(why) if full => {
+                    tracing::warn!(hash = %&blake3::hash(c).to_hex()[..16], %why, "WINMAC_FULL_REFLECTIONS: this program is translated as it is");
+                    make(false)
+                }
+                made => made,
+            };
             winmac_shader::native::CODE_EDITS.set(Vec::new());
             if edits.is_some() {
                 tracing::info!(hash = %&blake3::hash(c).to_hex()[..16], changed = winmac_shader::native::CODE_EDITED.take(), "a program changed for WINMAC_RAIN_LAYER or WINMAC_GLASS_SMOOTH translated");
@@ -1386,6 +1402,15 @@ pub(crate) fn host_shader_with(
         *h.finalize().as_bytes()
     });
     let build = ended.as_ref().unwrap_or(build);
+    // A program made for reflections at the full render size: its own key over that one.
+    let filled = full.then(|| {
+        tracing::info!(hash = %&blake3::hash(container).to_hex()[..16], "full size reflections in this program");
+        let mut h = blake3::Hasher::new();
+        h.update(build);
+        h.update(b"full reflections 1");
+        *h.finalize().as_bytes()
+    });
+    let build = filled.as_ref().unwrap_or(build);
     match CACHE.get() {
         Some(cache) => cached(cache, build, container, translate),
         None => (translate(container), false),

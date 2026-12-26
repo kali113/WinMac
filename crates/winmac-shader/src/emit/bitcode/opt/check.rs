@@ -102,6 +102,8 @@ pub(crate) struct Report {
     pub cut: bool,
     /// The bitcode's length and hash, to find the report of a container.
     pub bitcode: (usize, u64),
+    /// The buffer stores the first input's run made.
+    pub stores: usize,
 }
 
 thread_local! {
@@ -275,6 +277,9 @@ pub(crate) fn after(m: &Module, before: Before, bitcode: &[u8], strict: bool) {
     for (n, (&seed, (want, cut))) in SEEDS.iter().zip(&before.runs).enumerate() {
         let (got, cut_after) = run_in(m, seed, before.ids, before.own, &|_, _| None);
         report.cut |= *cut || cut_after;
+        if n == 0 {
+            report.stores = got.iter().filter(|e| e.0.starts_with("dx.op.rawBufferStore") || e.0.starts_with("dx.op.bufferStore")).count();
+        }
         // (More blocks on the way, and a run ends earlier in the program.)
         let n = if before.own && (*cut || cut_after) { want.len().min(got.len()) } else { usize::MAX };
         let (want, got) = (&want[..n.min(want.len())], &got[..n.min(got.len())]);
