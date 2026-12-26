@@ -29,6 +29,32 @@ impl Drop for CleanScope {
     }
 }
 
+thread_local! {
+    /// Whether [`Shader::finish`] puts a compute program's first reads of the textures it writes through read-only
+    /// views, while a [`FirstReadsScope`] says so (mac), and what it found in the last one.
+    static FIRST_READS: std::cell::Cell<(bool, Option<super::FirstReads>)> = const { std::cell::Cell::new((false, None)) };
+}
+
+/// `emit::Options::first_reads` for the programs this thread finishes until it is dropped (mac).
+pub(crate) struct FirstReadsScope(bool);
+
+impl FirstReadsScope {
+    pub(crate) fn new(on: bool) -> Self {
+        FirstReadsScope(FIRST_READS.replace((on, None)).0)
+    }
+}
+
+impl Drop for FirstReadsScope {
+    fn drop(&mut self) {
+        FIRST_READS.set((self.0, FIRST_READS.get().1));
+    }
+}
+
+/// What became of the first reads in the last program this thread finished with the switch on.
+pub(crate) fn last_first_reads() -> Option<super::FirstReads> {
+    FIRST_READS.get().1
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -783,6 +809,15 @@ impl Shader {
         if passes != 0 {
             self.m.optimise(passes);
         }
+        // Mac (`Options::first_reads`): after them, so that what they leave out keeps no read.
+        let compute = self.threads.is_some() && self.mesh.is_none() && self.gs.is_none();
+        let first_reads = compute && FIRST_READS.get().0;
+        // (`check` compares what the passes above left.)
+        #[cfg(test)]
+        let first_reads = first_reads && check.is_none();
+        if first_reads {
+            FIRST_READS.set((true, Some(self.m.first_reads())));
+        }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
         let uses = self.m.uses();
@@ -798,7 +833,6 @@ impl Shader {
         // UAVs outside pixel and compute programs (the write and read marks
         // of vertex, geometry and mesh programs), as DXC counts them: UAV
         // ranges declared below, not UAVs indexed from the heap.
-        let compute = self.threads.is_some() && self.mesh.is_none() && self.gs.is_none();
         let declared_uavs =
             !self.root_uavs.is_empty() || self.memory_dirty.is_some() || self.view_writes.is_some();
         if declared_uavs && !self.pixel && !compute {
