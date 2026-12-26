@@ -128,7 +128,7 @@ pub(super) fn zipped(sources: &[u32], inputs: &[u32], outputs: &[u32]) -> Vec<(u
 }
 
 pub(super) fn paired(counts: &[u32]) -> Vec<u32> {
-    counts.chunks_exact(2).map(|pair| pair[0] + pair[1]).collect()
+    counts.as_chunks::<2>().0.iter().map(|[a, b]| a + b).collect()
 }
 
 pub(super) fn twins(counts: &[u32]) -> Vec<u32> {
@@ -246,18 +246,19 @@ pub(super) fn halved(mut parts: Vec<u16>) -> u16 {
 
 pub(super) fn doubled(mut parts: Vec<u16>) -> u16 {
     while parts.len() > 1 {
-        parts = parts.chunks_exact(2).map(|pair| add(pair[0], pair[1])).collect();
+        parts = parts.as_chunks::<2>().0.iter().map(|&[a, b]| add(a, b)).collect();
     }
     parts[0]
 }
 
 pub(super) fn halves(bytes: &[u8]) -> Vec<u16> {
-    bytes.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect()
+    bytes.as_chunks::<2>().0.iter().map(|&half| u16::from_le_bytes(half)).collect()
 }
 
 pub(super) fn ids(weights: &[u16], at: u32, count: u32) -> Vec<usize> {
     let at = at as usize / 2;
-    weights[at..at + count as usize * 2].chunks_exact(2).map(|b| usize::from(b[0]) | usize::from(b[1]) << 16).collect()
+    let halves = weights[at..at + count as usize * 2].as_chunks::<2>().0;
+    halves.iter().map(|&[low, high]| usize::from(low) | (usize::from(high) << 16)).collect()
 }
 
 pub(super) fn product(vector: &[u16], weights: &[u16], outputs: usize, near: bool) -> Vec<u16> {

@@ -189,7 +189,8 @@ fn kernels(plan: &Plan, weights: &[u8], inputs: &[u16]) -> Vec<u16> {
             if q * 4 >= expand_inputs {
                 return 0;
             }
-            quad(four(expand_source, expand_inputs, q), std::array::from_fn(|i| matrix(expand_weights, true, expand_inputs, 0, local, q * 4 + i)))
+            let from = std::array::from_fn(|i| matrix(expand_weights, true, expand_inputs, 0, local, q * 4 + i));
+            quad(four(expand_source, expand_inputs, q), from)
         };
         let t: [u16; 8] = std::array::from_fn(|c| add(skip(c), skip(c + 8)));
         let direct = add(add(add(t[0], t[4]), add(t[2], t[6])), add(add(t[1], t[5]), add(t[3], t[7])));
@@ -352,7 +353,8 @@ fn every_changed_bit_of_a_kind_or_level_is_refused() {
             for bit in 0..32 {
                 let mut program = character.program().to_vec();
                 program[at + bit / 8] ^= 1 << (bit % 8);
-                assert!(plan::recognise(&program, character.scratch_halves(), character.weights.len() as u64).is_none(), "{step:?} bit {bit}");
+                let weights = character.weights.len() as u64;
+                assert!(plan::recognise(&program, character.scratch_halves(), weights).is_none(), "{step:?} bit {bit}");
             }
             at += step.words(0).len() * 4;
         }
@@ -579,7 +581,8 @@ fn garbled_memory_never_gets_a_plan_that_leaves_its_buffers() {
         let bytes: Vec<u8> = (0..words).map(|_| random.next() as u8).collect();
         assert!(plan::recognise(&bytes, random.below(1 << 20), random.next()).is_none());
         let small = |random: &mut Random| random.below(40) as u16;
-        let mut table: Vec<u16> = (0..words).map(|_| if random.below(3) == 0 { random.next() as u16 } else { small(&mut random) }).collect();
+        let mut table: Vec<u16> =
+            (0..words).map(|_| if random.below(3) == 0 { random.next() as u16 } else { small(&mut random) }).collect();
         if words > 8 {
             table[2] = 64;
         }

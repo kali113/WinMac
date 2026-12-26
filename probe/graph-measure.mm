@@ -152,7 +152,7 @@ int main(int, char **argv)
             }
             for (int way = 0; way < 4; way++) {
                 gpu[way] = middle(g[way]); cpu[way] = middle(c[way]);
-                printf("%d character%s, %-50s GPU %.3f ms, CPU to encode %.4f ms\n", jobs, jobs > 1 ? "s," : ", ", NAMES[way], gpu[way], cpu[way]);
+                printf("%d character%s %-50s GPU %.3f ms, CPU to encode %.4f ms\n", jobs, jobs > 1 ? "s:" : ": ", NAMES[way], gpu[way], cpu[way]);
             }
         }
         printf("wrong results: %d\n", bad);

@@ -106,7 +106,7 @@ pub(crate) enum Step {
 }
 
 fn scratch(half: u32) -> u32 {
-    half / 8 << 7 | SCRATCH
+    ((half / 8) << 7) | SCRATCH
 }
 
 fn units(field: u32) -> u32 {
@@ -121,7 +121,7 @@ impl Step {
             Self::Clear { count } => (CLEAR, vec![SCRATCH, SCRATCH, count]),
             Self::Gather { target, source, ids, count: n, last } => {
                 let target = if last { RESULT } else { scratch(target) };
-                let ids = ids / 16 << 7 | WEIGHTS;
+                let ids = ((ids / 16) << 7) | WEIGHTS;
                 (GATHER, vec![target, scratch(source), ids, 2, 1, n, 0, 0, 0, 1, n, 0, 0, 0, 0, 2, 1, n, 0, 0, 0, 1, n, 1])
             }
             Self::Slice { target, source, width: w, start: s, count: n } => {
@@ -130,7 +130,7 @@ impl Step {
                 (SLICE, fields)
             }
             Self::Product { target, source, weights, inputs: i, outputs: o, near } => {
-                let mut fields = vec![scratch(target), scratch(source), weights / 16 << 7 | WEIGHTS, 1, i, o, 2];
+                let mut fields = vec![scratch(target), scratch(source), ((weights / 16) << 7) | WEIGHTS, 1, i, o, 2];
                 fields.resize(23, 0);
                 if near {
                     fields.extend([1, 0, 0, 0, 0, i, o, 0, 0, 0, i, 1, 0, 0, 0]);
@@ -188,7 +188,7 @@ impl Step {
 }
 
 fn words_of(bytes: &[u8]) -> Vec<u32> {
-    bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+    bytes.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word)).collect()
 }
 
 /// The program's steps, if it is word for word the known kind of program and ends there.
@@ -433,7 +433,9 @@ impl Network {
         for part in 0..PARTS {
             let inputs = self.products[ENCODE + part].inputs as usize;
             let slice = gathered.get(from..from + inputs)?;
-            if !from.is_multiple_of(4) || inputs > SKIP_INPUTS_MOST || !self.takes(ENCODE + part, slice) || !self.takes(SKIP + part, slice) {
+            // The trunk holds the inputs in order, and the wide kernel loads them four at a time.
+            let loads = from.is_multiple_of(4) && inputs <= SKIP_INPUTS_MOST;
+            if !loads || !self.takes(ENCODE + part, slice) || !self.takes(SKIP + part, slice) {
                 return Some(false);
             }
             from += inputs;
@@ -932,6 +934,6 @@ pub(crate) fn plan(network: &Network, features: &Features, input_ids: &[u8], out
 pub(crate) fn feature_table(program: &[u8]) -> Option<usize> {
     let words = words_of(program.get(..28)?);
     let table = words[4];
-    let want = [u32::from(FEATURES), RESULT, 0, WEIGHTS, units(table) << 7 | WEIGHTS, SCRATCH];
+    let want = [u32::from(FEATURES), RESULT, 0, WEIGHTS, (units(table) << 7) | WEIGHTS, SCRATCH];
     (words[..6] == want && words[6] & 0xff == 0).then(|| units(table) as usize * 8)
 }
