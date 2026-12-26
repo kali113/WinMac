@@ -1,0 +1,29 @@
+# A build check for branches of this fork, on a branch of its own, never part of a pull request.
+name: Twin copy test
+on:
+  push:
+    branches: [ci/mac-direct-textures]
+    paths: ['.github/workflows/twin-test.yml']
+permissions:
+  contents: read
+concurrency:
+  group: twin-test
+  cancel-in-progress: true
+jobs:
+  twin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    name: test on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: perf/depth-and-discards
+          persist-credentials: false
+      - run: git log -1 --format=%h; sw_vers
+      - run: sh tools/macos/tests/twin-join-metal.sh
+      - if: ${{ !cancelled() }}
+        run: sh tools/macos/tests/twin-join.sh; sh tools/macos/tests/pass-merge.sh
