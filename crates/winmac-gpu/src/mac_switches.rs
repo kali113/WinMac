@@ -207,6 +207,22 @@ pub(crate) fn lds_rounds() -> bool {
     })
 }
 
+/// Whether the group barriers that order the LDS of a compute group of one
+/// console wave stand at as few places as keep what the program computes
+/// (`winmac_shader::emit::lower::lds_waits`,
+/// `winmac_shader::emit::Options::lds_waits`): only with
+/// `WINMAC_LDS_WAITS=1`.
+pub(crate) fn lds_waits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_LDS_WAITS").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_LDS_WAITS=1: programs that count in group memory wait for all their threads at fewer places");
+        }
+        on
+    })
+}
+
 /// Whether a wave64 compute program of more than 32 threads that
 /// loads a UAV after a UAV store with no group barrier between gets group
 /// barriers where every lane of the group runs together

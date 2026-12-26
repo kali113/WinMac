@@ -53,6 +53,8 @@ pub mod wide;
 mod patch;
 pub mod prepare;
 pub(crate) mod publish;
+#[cfg(any(windows, test))]
+mod whole_pages;
 pub mod resolve;
 #[cfg(windows)]
 mod stacks;
@@ -87,6 +89,16 @@ pub use insertq::translate_insertq;
 #[cfg(windows)]
 pub mod title_loops;
 pub mod scene;
+#[cfg(windows)]
+pub mod wait_events;
+#[cfg(windows)]
+pub mod texture_records;
+#[cfg(windows)]
+pub mod stale_jobs;
+#[cfg(windows)]
+pub mod empty_reads;
+#[cfg(windows)]
+pub mod first_level;
 #[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]

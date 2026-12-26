@@ -653,6 +653,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And fewer barriers around LDS (`WINMAC_LDS_WAITS=1`); off, nothing.
+    let key = if options.lds_waits {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lds waits 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And descriptor dwords read as data (`WINMAC_DESCRIPTOR_AS_DATA=1`):
     // a program it translates is refused without it. Off, nothing.
     let key = if options.descriptor_as_data {
@@ -1072,6 +1081,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         ray_own_lanes: crate::mac_switches::ray_own_lanes(),
         bvh_branch: crate::mac_switches::bvh_branch(),
         lds_rounds: crate::mac_switches::lds_rounds(),
+        lds_waits: crate::mac_switches::lds_waits(),
         descriptor_as_data: descriptor_as_data(),
         halves_whole_wave: crate::mac_switches::whole_wave(),
         // Per program (`host_shader_with`, `WINMAC_HALVES_WHOLE_WAVE_LDS`).
@@ -2073,6 +2083,16 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(two));
         assert_ne!(translation_build(one), translation_build(two));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { bvh_branch: 0, ..off }));
+    }
+
+    /// `WINMAC_LDS_WAITS` changes the translation, so the cache keys on it;
+    /// off, the key is the one without it.
+    #[test]
+    fn the_cache_keys_on_lds_waits() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { lds_waits: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { lds_waits: false, ..off }));
     }
 
     /// `WINMAC_DESCRIPTOR_AS_DATA` changes the translation, so the cache
