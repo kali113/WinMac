@@ -1,16 +1,15 @@
-# A build check for branches of this fork. It is on a branch of its own and never part of a pull request.
-name: Mac check
+# A build check for one branch of this fork. It is on a branch of its own and never part of a pull request.
+name: Others check
 
 on:
   push:
-    branches: [ci/mac-check]
-    paths: ['.github/workflows/mac-check.yml']
+    branches: [ci/others-check]
 
 permissions:
   contents: read
 
 concurrency:
-  group: mac-check
+  group: others-check
   cancel-in-progress: true
 
 jobs:
@@ -19,9 +18,8 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
-        ref: [check/joined]
+        ref: [test/joined, test/joined-others]
     name: ${{ matrix.ref }}
     steps:
       - uses: actions/checkout@v5
@@ -30,12 +28,8 @@ jobs:
           persist-credentials: false
       - name: Machine
         run: |
-          sw_vers
-          uname -m
-          xcodebuild -version
-          echo "SDK $(xcrun --sdk macosx --show-sdk-version)"
-          system_profiler SPDisplaysDataType | grep -iE 'chipset|metal|cores' || true
-          xcrun -f metal || true
+          sw_vers; uname -m; xcodebuild -version
+          git log -1 --format='%H %s'
       - name: Windows compiler
         run: brew install --quiet mingw-w64
       - name: Metal bridge, x86_64
@@ -58,3 +52,15 @@ jobs:
             echo "$r $n $(( $(date +%s) - s ))s"
             case "$r" in FAIL*) echo "::group::$n"; tail -n 25 "$log"; echo "::endgroup::" ;; esac
           done
+
+  launcher:
+    runs-on: macos-15
+    timeout-minutes: 30
+    name: launcher
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: test/joined-others
+          persist-credentials: false
+      - name: Build and test the app as a release
+        run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
