@@ -195,6 +195,19 @@ static void mtl4_fx_init(void)
     }
 }
 
+// Nil when the upscale does not take the inline Metal 4 scaler (mtl4-cmd-submit.h). Also called off the submit thread.
+static id mtl4_make_temporal_scaler(struct mfx_temporal_key key)
+{
+    if (@available(macOS 26.0, *)) {
+#ifdef WINMAC_HAVE_FSR4
+        if (fsr4_requested()) return nil;
+#endif
+        if (!mtl4_fx_enabled() || ![MTLFXTemporalScalerDescriptor supportsMetal4FX:device]) return nil;
+        return [mfx_descriptor(key) newTemporalScalerWithDevice:device compiler:(id<MTL4Compiler>)mtl4_fx_compiler];
+    }
+    return nil;
+}
+
 static id mtl4_get_temporal_scaler(
     struct mfx_temporal_key want, NSMutableArray **cb_retain, int *just_created) API_AVAILABLE(macos(26.0))
 {
@@ -210,17 +223,18 @@ static id mtl4_get_temporal_scaler(
         mfx4_temporal = nil;
     }
     MTLFXTemporalScalerDescriptor *md = mfx_descriptor(want);
-    id<MTL4FXTemporalScaler> s4 = [md newTemporalScalerWithDevice:device compiler:(id<MTL4Compiler>)mtl4_fx_compiler];
+    u64 began = now_ns();
+    id<MTL4FXTemporalScaler> s4 = mfx_take_prewarmed(want, 1) ?: [md newTemporalScalerWithDevice:device compiler:(id<MTL4Compiler>)mtl4_fx_compiler];
     if (s4) {
         mfx4_temporal = s4;
         mfx4_temporal_k = want;
         if (just_created) *just_created = 1;
         mfx_remember(want);
-        fprintf(stderr, "winmac_metal: MetalFX 4 temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu)\n",
+        fprintf(stderr, "winmac_metal: MetalFX 4 temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu) in %.0f ms\n",
                 (unsigned long)want.in_w, (unsigned long)want.in_h,
                 (unsigned long)want.out_w, (unsigned long)want.out_h,
                 (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt,
-                (unsigned long)want.motion_fmt, (unsigned long)want.reactive_fmt);
+                (unsigned long)want.motion_fmt, (unsigned long)want.reactive_fmt, (double)(now_ns() - began) / 1e6);
     } else {
         fprintf(stderr, "winmac_metal: MetalFX 4 temporal scaler unsupported for %lux%lu -> %lux%lu; falling back\n",
                 (unsigned long)want.in_w, (unsigned long)want.in_h,
@@ -1525,6 +1539,7 @@ static BOOL present_mtl4_body(
 #else
 
 static int mtl4_fx_enabled(void) { return 0; }
+static id mtl4_make_temporal_scaler(struct mfx_temporal_key key) { (void)key; return nil; }
 static void mtl4_fx_init(void) {}
 static void mtl4_fg_project_release(void) {}
 static BOOL present_mtl4_body(
