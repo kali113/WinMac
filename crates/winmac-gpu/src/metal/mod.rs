@@ -1297,6 +1297,15 @@ impl Metal {
                     "metal view cache: slots a frame written from a kept entry, and slots that made theirs"
                 );
             }
+            // Batches of changed textures a frame, by who prepared them (`WINMAC_UPLOAD_HERE_KB`).
+            let [here, shared] = texture::here::take();
+            if here + shared != 0 {
+                tracing::info!(
+                    here = format_args!("{:.2}", here as f64 / frames),
+                    shared = format_args!("{:.2}", shared as f64 / frames),
+                    "texture upload batches a frame: prepared on the thread that asked, and shared out to helpers"
+                );
+            }
             // Frames with the fast checks, zero pages found by comparison and upload plans skipped
             // a report (`WINMAC_METAL_CLEAN_VERIFY`; nothing without it).
             if texture::clean_verify_set() {

@@ -16,6 +16,7 @@
 //! misses (untracked memory) is not uploaded.
 
 mod assist;
+pub(crate) mod here;
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -1398,7 +1399,7 @@ pub(crate) fn refresh_untried(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     if work.is_empty() {
         return Vec::new();
     }
-    if work.len() >= 2 {
+    if !here::stays(&work) {
         let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
         let mut buckets: Vec<Vec<&DirtyWork>> = (0..workers).map(|_| Vec::new()).collect();
         for (i, dw) in work.iter().enumerate() {
@@ -1604,7 +1605,7 @@ pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     // zero `watch` locks held.
     let stagings: Vec<Staging> = if work.is_empty() {
         Vec::new()
-    } else if work.len() >= 2 {
+    } else if !here::stays(&work) {
         let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
         // LPT greedy bin-packing by estimated pixel count so large streamed
         // textures balance across workers instead of stacking on one core.
