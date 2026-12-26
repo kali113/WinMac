@@ -28,6 +28,9 @@ pub(crate) mod reports;
 pub(crate) mod slots;
 // mac: views named whole in their records (`WINMAC_VIEW_INLINE`).
 mod inline;
+// mac: the shader-visible heaps' ranges without a lock (`WINMAC_VIEW_QUICK`).
+#[cfg(any(windows, test))]
+mod spans;
 
 const HEAP_IIDS: [Iid; 4] = [
     guid(
@@ -271,6 +274,10 @@ fn heap_at(heaps: &[Registration], handle: u64) -> Option<usize> {
 /// so `Heap::drop` cannot free the heap concurrently.
 #[cfg(windows)]
 fn mirror(handle: u64) {
+    // mac (`WINMAC_VIEW_QUICK`): a slot in no heap, as nearly every one is, without the lock. Off: as before.
+    if spans::on() && !spans::HEAPS.may_hold(handle) {
+        return;
+    }
     #[cfg(feature = "diagnostics")]
     let waited = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::MirrorWaitUs);
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -970,6 +977,9 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         unregister_heap(&mut heaps, at);
+        if spans::on() {
+            spans::HEAPS.set(&heaps);
+        }
         // mac: its slots are told no more (`WINMAC_HEAP_REPORTS`).
         reports::let_go(self.start);
         // Nothing can find the heap by now. The table's lock is taken
@@ -1477,7 +1487,14 @@ fn record_as(handle: u64, view: View, inline: crate::mac_switches::ViewInline) {
     {
         // SAFETY: the handle is a descriptor slot, at least 16 bytes.
         unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) };
-        meter(NAMED_WHOLE, 1);
+        // mac (`WINMAC_VIEW_QUICK`): counted by the thread, added up every 256th; off: one as before.
+        #[cfg(windows)]
+        let named = if spans::on() { spans::counted() } else { 1 };
+        #[cfg(not(windows))]
+        let named = 1;
+        if named != 0 {
+            meter(NAMED_WHOLE, named);
+        }
         #[cfg(windows)]
         mirror(handle);
         return;
@@ -2071,6 +2088,9 @@ pub(crate) extern "system" fn create_heap(
     if visible && result == crate::object::S_OK {
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         register_heap(&mut heaps, (start, start + size), at);
+        if spans::on() {
+            spans::HEAPS.set(&heaps);
+        }
     }
     result
 }
