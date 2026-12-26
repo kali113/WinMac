@@ -1,0 +1,48 @@
+# The app of the ready-made test version: does it build, do its tests pass, and what does it look like?
+name: Ready-made test app
+
+on:
+  push:
+    branches: [ci/ready-made-app]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ready-made-app
+  cancel-in-progress: true
+
+jobs:
+  app:
+    # The Mac that WinMac's own releases are built on.
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: test/ready-made
+          persist-credentials: false
+      - name: Build and test
+        run: tools/macos/tester/app.sh "$RUNNER_TEMP/build"
+      - name: Pictures of it
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p shots
+          open "WinMac Test.app"; sleep 12
+          osascript -e 'tell application "System Events" to tell process "WinMac" to set frontmost to true' || true
+          screencapture -x shots/1-setup.png || true
+          pkill -x WinMac; sleep 2
+          # The Tests page with a test chosen, as after the setup: only its look, no engine is there.
+          defaults write com.kali113.winmac.test chosenTest cooler
+          mkdir -p target/wine-cx/bin target/wine-cx/lib/external/D3DMetal.framework target/metal/x86_64-windows
+          touch target/wine-cx/bin/wine target/metal/x86_64-windows/winmac_metal.dll
+          open "WinMac Test.app"; sleep 10
+          screencapture -x shots/2-tests.png || true
+          defaults read com.kali113.winmac.test | head -20 || true
+          ls -la ~/Library/Application\ Support/ | grep -i winmac || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures
+          path: shots
+          retention-days: 7
