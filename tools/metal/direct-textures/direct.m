@@ -177,7 +177,7 @@ int main(void) { @autoreleasepool {
         if (c->own <= c->console) {
             turn(c, rows, 0, console, 1);
             memcpy(bytes + AT, console, c->console);
-            memcpy(before + AT, console, c->console);
+            memcpy(before, bytes, step);
             memcpy(console, bytes + AT, c->console);
             turn(c, console, 1, bytes + AT, 2);
             a = describe(c, 4);
