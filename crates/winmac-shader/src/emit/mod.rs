@@ -263,6 +263,12 @@
 //!   console never exports them).
 
 mod bitcode;
+pub use bitcode::first_reads::FirstReads;
+/// A made-up program for tests of [`Options::first_reads`] on a device.
+#[doc(hidden)]
+pub mod first_reads_program;
+#[cfg(test)]
+mod first_reads_lower_tests;
 #[cfg(test)]
 mod census_tests;
 #[cfg(test)]
@@ -1166,6 +1172,11 @@ pub struct Options {
     /// on floating-point DXIL binary ops (`WINMAC_DXIL_FAST_MATH=1`). Off by default;
     /// the shader cache keys on it. Mac.
     pub dxil_fast_math: bool,
+    /// A compute program's reads of a texture that it also writes go through a read-only view of it where the program
+    /// has not written it yet: the converter then puts no fence before them (`bitcode::first_reads`;
+    /// `WINMAC_UNFENCED_READS`). The same values, or the read stays as it was. Only for the native backend, whose heap
+    /// has the same entry for both views. Set per program by the caller. The shader cache keys on it. Mac.
+    pub first_reads: bool,
     pub reflection_limit: Option<u32>,
     /// With [`Options::view_marks`]: no read marks (module notes, "Read
     /// marks"); write marks as before. The host then never learns which
@@ -1647,6 +1658,12 @@ pub(crate) fn note_half_read(why: &'static str) {
     HALF_READS.with(|r| r.borrow_mut().push(why));
 }
 
+/// How many reads the last program translated on this thread with [`Options::first_reads`] makes through read-only
+/// views, and why it does not make the others so (for the log).
+pub fn last_first_reads() -> Option<FirstReads> {
+    shader::last_first_reads()
+}
+
 /// What the last translation on this thread did about the two 32-lane
 /// halves of a console wave64: which form was kept (`walk`, `lockstep`, or
 /// `form`: the program as it stands) and, for `form`, how many reads across
@@ -1686,6 +1703,7 @@ fn emit_pruned(
     // Mac (`Options::shader_clean`): the modules made from here on get the
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
+    let _first_reads = shader::FirstReadsScope::new(options.first_reads);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
