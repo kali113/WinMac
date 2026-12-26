@@ -187,11 +187,25 @@ extern "C" fn ffxQuery(_: *mut *mut c_void, desc: *mut Header) -> u32 {
                 let q = &*desc.cast::<Phase>();
                 if q.out.is_null() || q.render == 0 || q.display == 0 { return PARAMETER; }
                 *q.out = jitter_phases(q.render, q.display, mode());
+                // Not known: whether the title goes by this number or by a table of its own (then a log lacks this line).
+                once!(
+                    info,
+                    render = q.render,
+                    display = q.display,
+                    phases = *q.out,
+                    "the title asks how many jitter steps the upscaler wants"
+                );
             }
             0x1_0005 => {
                 let q = &*desc.cast::<Jitter>();
                 if q.x.is_null() || q.y.is_null() { return PARAMETER; }
                 let (jx, jy) = jitter_offset(q.index, q.phases, mode());
+                once!(
+                    info,
+                    index = q.index,
+                    phases = q.phases,
+                    "the title asks where a jitter step lies, of this many"
+                );
                 *q.x = jx;
                 *q.y = jy;
             }
