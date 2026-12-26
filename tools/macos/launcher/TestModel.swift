@@ -33,7 +33,12 @@ struct GameTest: Decodable, Identifiable, Equatable {
     var processorAfter: Int?
     /// Patterns of log lines that belong to the result. The last few of each run are taken.
     var lines: [String]?
+    /// A script that says first whether this Mac can answer. It needs Apple's command line tools.
+    var check: String?
+    /// What tools/macos/score-compute.py is asked about the log. The same tools.
+    var score: [String]?
 
+    var needsTools: Bool { check != nil || score != nil }
     var plan: [Int] { order ?? (runs.count == 2 ? [0, 1, 1, 0] : Array(runs.indices)) }
     var switches: Set<String> { runs.reduce(into: Set<String>()) { $0.formUnion($1.set.keys) } }
     var label: String { (number.map { "\($0). " } ?? "") + title }
@@ -196,6 +201,8 @@ struct GameUse: Codable, Equatable {
     /// Of one core, over the part of the run that the frame rate is taken from.
     var processor: Double?
 
+    init(memoryGB: Double) { (mostGB, endGB) = (memoryGB, memoryGB) }
+
     init?(_ looks: [GameLook]) {
         guard let last = looks.last else { return nil }
         mostGB = looks.map(\.memoryGB).max() ?? 0
@@ -240,6 +247,7 @@ struct TestRunResult: Codable, Identifiable, Equatable {
     var problem: String?
     var lines: [String] = []
     var processor: String?
+    var score: String?
     /// The settings of the run, already without paths.
     var switches: [String: String] = [:]
 }
@@ -247,7 +255,7 @@ struct TestRunResult: Codable, Identifiable, Equatable {
 /// Takes out of a text what says who somebody is or where their files are.
 struct Cleaner {
     var names: [String]
-    private static let path = #"([A-Za-z]:[\\/]|\\\\|~/|/(Users|Volumes|private|var|tmp|Applications|Library|opt|System|usr|home)/)"#
+    private static let path = #"((?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|~/|/(Users|Volumes|private|var|tmp|Applications|Library|opt|System|usr|home)/)"#
 
     /// The names that must not be in a file: the user's, the account's and the Mac's.
     static var mine: Cleaner {
@@ -338,8 +346,10 @@ struct TestReport {
         let more = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if !more.isEmpty { out += ["", "also: " + cleaner.words(more)] }
         for (i, r) in ordered.enumerated() {
-            guard let p = r.processor else { continue }
-            out += ["", "processor time, run \(i + 1): \(r.name)"] + p.split(separator: "\n", omittingEmptySubsequences: false).map { cleaner.line(String($0)) }
+            for (title, part) in [("graphics time by program", r.score), ("processor time", r.processor)] {
+                guard let part else { continue }
+                out += ["", "\(title), run \(i + 1): \(r.name)"] + part.split(separator: "\n", omittingEmptySubsequences: false).prefix(200).map { cleaner.line(String($0)) }
+            }
         }
         return out.joined(separator: "\n") + "\n"
     }

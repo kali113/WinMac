@@ -141,7 +141,7 @@ final class Session: ObservableObject {
     private var testDone: ((URL?, Int32) -> Void)?
 
     /// Apple's Python comes with the command line tools; without them its path only offers to install them.
-    private func hasPython() -> Bool {
+    func hasPython() -> Bool {
         let tools = Process()
         tools.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         tools.arguments = ["-p"]
@@ -150,7 +150,7 @@ final class Session: ObservableObject {
         guard (try? tools.run()) != nil else { return false }
         tools.waitUntilExit()
         guard tools.terminationStatus == 0 else {
-            error = "Benchmarks need Apple’s command line tools, for the Python in them. Run xcode-select --install in Terminal, then try again."
+            error = "This needs Apple’s command line tools, for the Python in them. Run xcode-select --install in Terminal, then try again."
             return false
         }
         return true

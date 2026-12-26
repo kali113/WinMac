@@ -182,6 +182,7 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
             | "tools/macos/tests/CommunityTests.swift"
             | "tools/macos/tests/CatalogueTests.swift"
             | "tools/macos/tests/EngineTests.swift"
+            | "tools/macos/tests/TesterTests.swift"
             | "tools/macos/tests/BenchmarkTests.swift"
             | "tools/macos/launcher/Info.plist"
     ) || (path.starts_with("tools/macos/launcher/") && ext.as_deref() == Some("swift"));

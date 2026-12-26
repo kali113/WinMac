@@ -137,7 +137,37 @@ final class TestsModel: ObservableObject {
         message = nil
         scene = nil
         left = []
-        begin(test, step: step, s: s)
+        if test.needsTools, !s.hasPython() { return }
+        guard let check = test.check, !passed.contains(test.id) else { return begin(test, step: step, s: s) }
+        checking = true
+        Task {
+            let good = await Task.detached { Self.output("/bin/sh", [root.appendingPathComponent(check).path]).code == 0 }.value
+            checking = false
+            guard good else {
+                message = "This Mac can’t answer this test, so the game was not started. Please pick another one."
+                return
+            }
+            passed.insert(test.id)
+            begin(test, step: step, s: s)
+        }
+    }
+    private var passed: Set<String> = []
+    @Published private(set) var checking = false
+
+    private nonisolated static func output(_ program: String, _ arguments: [String]) -> (text: String, code: Int32) {
+        let p = Process()
+        let pipe = Pipe()
+        p.executableURL = URL(fileURLWithPath: program)
+        p.arguments = arguments
+        p.currentDirectoryURL = root
+        p.environment = Settings.baseEnvironment
+        p.standardInput = FileHandle.nullDevice
+        p.standardOutput = pipe
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return ("", -1) }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (String(decoding: data, as: UTF8.self), p.terminationStatus)
     }
 
     /// Lets a scene play every run of the plan, one after another.
@@ -208,6 +238,10 @@ final class TestsModel: ObservableObject {
             if code != 0 { r.problem = "the game ended with code \(code)" }
         }
         r.lines = TestReport.lines(of: text, patterns: test.lines ?? [])
+        if let score = test.score, let log {
+            let said = Self.output("/usr/bin/python3", [root.appendingPathComponent("tools/macos/score-compute.py").path] + score + [log.path])
+            if said.code == 0 { r.score = said.text }
+        }
         let gone = scene != nil && r.numbers == nil && s.benchmarkStopped
         if !gone {
             results.append(r)
@@ -335,6 +369,7 @@ struct TestsPage: View {
         let done = model.results(of: test)
         return Panel(spacing: 10) {
             Text("Runs").font(.headline)
+            if model.checking { HStack { ProgressView().controlSize(.small); Text("Looking whether this Mac can answer…") } }
             ForEach(Array(test.plan.enumerated()), id: \.offset) { i, run in
                 HStack(spacing: 12) {
                     Text("\(i + 1). \(test.runs[run].name)").fontWeight(.medium)
@@ -343,7 +378,7 @@ struct TestsPage: View {
                         ProgressView().controlSize(.small)
                         Text("Playing").foregroundStyle(.secondary)
                     } else {
-                        Button(i == done.count ? "Play this next" : "Play") { model.play(test, step: i, with: s) }.disabled(!ready)
+                        Button(i == done.count ? "Play this next" : "Play") { model.play(test, step: i, with: s) }.disabled(!ready || model.checking)
                     }
                 }.help(TestReport.shown(test.runs[run].set))
             }

@@ -1,0 +1,78 @@
+WinMac Test: Petre's test version of WinMac
+===========================================
+
+This is not a release by sahib453. It's WinMac with about 40 changes that need
+testers. They are all switched off until you start a test. Most of them have
+never run in the game, so something may look wrong or crash.
+
+It stands next to your normal WinMac and leaves it alone. It has its own app,
+its own folder and its own copy of your saves. It doesn't update itself.
+
+
+WHAT YOU NEED
+
+  - A Mac with Apple Silicon, macOS 15 or later and 16 GB of memory
+  - 10 GB of free space
+  - Your own copy of the game
+  - Apple's Game Porting Toolkit (.dmg) in your Downloads folder. If you have
+    set up WinMac before, you may still have it. If not, get it from
+    https://developer.apple.com/games/game-porting-toolkit/ (a free Apple
+    Account is enough). Don't open it.
+
+
+START
+
+  1. Unpack the ZIP and open "WinMac Test". Its icon says TEST.
+     If macOS doesn't let you: open System Settings, Privacy & Security, scroll
+     down and click "Open Anyway". Apple hasn't checked this app, so only do
+     this if you trust where you got it.
+     If the app then says that macOS runs a temporary copy, it shows one line
+     to paste into Terminal.
+  2. On the Setup page, click "Install the engine". It takes a few minutes and
+     adds the files from Apple's .dmg. You need no Homebrew and no Xcode.
+  3. If you have WinMac already, your game is chosen for you. If not, choose
+     your game's folder.
+  4. Start the game once with Play. The first start prepares the shaders, and
+     that takes 10 minutes or more. When the counter shows nothing left, quit.
+
+
+TEST
+
+  1. Open the Tests page and pick one test. One is plenty.
+  2. Click "Play this next" and do what the page says. Then quit the game, and
+     play the next run. Some tests have four runs: off, on, on, off.
+  3. Write down what you saw.
+  4. Click "Save result file" and send that file. The app sends nothing itself.
+
+Each run gets its own switches. When it ends they are gone, so Play starts the
+game as it always was.
+
+The file is plain text, so have a look at it first. It holds your Mac's model,
+the macOS version, the test, the numbers and your answers. It has no names, no
+folders, no saves and no game files.
+
+
+GOOD TO KNOW
+
+  - Your saves are copied once, at the first start. What you play here never
+    goes back into your normal WinMac.
+  - It runs with Rosetta 2. ARM64 Wine and FSR 4 are not part of it, so MetalFX
+    does the upscaling in every run.
+  - A few tests use Apple's command line tools. The app says so when it needs
+    them.
+  - Don't run your normal WinMac at the same time.
+
+
+REMOVE IT
+
+  Put this folder in the Trash. The copied saves and the results are in
+  ~/Library/Application Support/WinMac Test, which you can delete too.
+
+
+LICENCE
+
+  WinMac is free software under the GPL, version 3 or later. This folder holds
+  the whole source of what is in it. See LICENSE and NOTICE, and
+  target/engine/SOURCES.txt after the install for Wine and the other parts.
+  Source: https://github.com/kali113/WinMac (branch test/ready-made)
+  The original: https://github.com/sahib453/WinMac

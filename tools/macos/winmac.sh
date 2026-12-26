@@ -31,15 +31,8 @@ TARGET=x86_64-pc-windows-gnullvm
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 if [ -z "${WINE:-}" ]; then
     if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then
-        [ "${WINMAC_TEST_ARM64:-0}" = 1 ] || { echo "The test version runs with Rosetta 2 only. Leave out WINMAC_WINE_ARM64." >&2; exit 1; }
-        for cand in "$ROOT/target/wine-arm64/bin/wine" "$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine"; do
-            [ -x "$cand" ] && { WINE="$cand"; break; }
-        done
-        if [ -z "${WINE:-}" ]; then
-            echo "WINMAC_WINE_ARM64=1 requested, but native ARM64 Wine is not installed." >&2
-            echo "Run tools/macos/setup-arm64.sh first, or unset WINMAC_WINE_ARM64 to run with Rosetta 2." >&2
-            exit 1
-        fi
+        echo "The test version runs with Rosetta 2 only. Leave out WINMAC_WINE_ARM64." >&2
+        exit 1
     else
         WINE="$ROOT/target/wine-cx/bin/wine"
         # The test version never borrows the Wine of another WinMac on this Mac.

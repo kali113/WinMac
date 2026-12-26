@@ -11,7 +11,8 @@ root="$work/check out"
 mkdir -p "$root/tools/macos"
 cp "$repo/tools/macos/saves-folder.sh" "$root/tools/macos/"
 export HOME="$work/home"
-support="$HOME/Library/Application Support/WinMac"
+support="$HOME/Library/Application Support/WinMac Test"
+normal="$HOME/Library/Application Support/WinMac"
 run() { sh "$root/tools/macos/saves-folder.sh" "$@" 2>>"$work/log"; }
 
 data() { echo "$root/target/$1/drive_c/users/$2/AppData/Local/winmac/data"; }
@@ -92,4 +93,24 @@ mkdir -p "$work/locked"; chmod 500 "$work/locked"
 run set "$work/locked/x" >/dev/null 2>&1 && fail "set into an unwritable folder succeeded"
 [ "$(run path)" = "$folder" ] || fail "a failed set changed the folder"
 chmod 700 "$work/locked"
+
+# 8. The test version's first start copies a normal WinMac's saves, wherever they were moved to, and never writes there.
+sums() { (cd "$1" && find . -type f -exec cksum {} + | sort); }
+for place in "$normal/Saves" "$work/Elsewhere/My Saves"; do
+    rm -rf "$support" "$normal" "$root/target"
+    mkdir -p "$normal"
+    [ "$place" = "$normal/Saves" ] || printf '%s\n' "$place" > "$normal/saves-folder"
+    save "$place" slot1 normal-progress 202612240000
+    printf 'upscaler = temporal\n' > "$place/7952987A/settings.ini"
+    sums "$normal" > "$work/before"; sums "$place" >> "$work/before"
+    [ "$(run prepare)" = "$support/Saves" ] || fail "the test version uses the normal folder"
+    [ "$(cat "$support/Saves/7952987A/saves/0009/slot1/0")" = normal-progress ] || fail "the normal saves were not copied"
+    save "$support/Saves" slot1 played-in-the-test 202612250000
+    save "$place" slot2 played-normally 202612260000
+    sums "$normal" > "$work/before"; sums "$place" >> "$work/before"
+    run prepare >/dev/null
+    [ "$(cat "$support/Saves/7952987A/saves/0009/slot1/0")" = played-in-the-test ] || fail "the normal saves came in twice"
+    sums "$normal" > "$work/after"; sums "$place" >> "$work/after"
+    cmp -s "$work/before" "$work/after" || fail "the normal WinMac's saves were touched"
+done
 echo "saves folder: ok"
