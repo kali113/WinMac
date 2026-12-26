@@ -174,6 +174,7 @@ fn lower(native: &NativeProgram) -> Result<HostShader, ShaderError> {
         heap_writes: lowered.heap_writes,
         view_marks: lowered.view_marks,
         host_reads: Default::default(),
+        reach: None,
     })
 }
 

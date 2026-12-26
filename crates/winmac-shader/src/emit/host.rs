@@ -963,6 +963,7 @@ fn fmad_probe() -> Result<HostShader, crate::ShaderError> {
         heap_writes: lowered.heap_writes,
         view_marks: lowered.view_marks,
         host_reads: Default::default(),
+        reach: None,
     })
 }
 
@@ -1064,6 +1065,7 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         heap_writes: false,
         view_marks: false,
         host_reads: Default::default(),
+        reach: None,
     }
 }
 

@@ -128,6 +128,8 @@ pub(crate) struct Mac {
     /// the early depth-stencil flag (`emit::Options::early_depth`; the
     /// module notes).
     pub early_depth: bool,
+    /// A compute program's reach is worked out (`emit::Options::reach`).
+    pub reach: bool,
     /// Under atomic locks, helper lanes of a pixel program stay out of the
     /// lock loop (`emit::Options::atomic_lock_helpers`; the module notes,
     /// "Lock writers").
@@ -675,5 +677,16 @@ impl Lower<'_> {
             m = self.binary(36, m, x);
         }
         m
+    }
+}
+
+impl super::Lower<'_> {
+    /// What a compute program touches (`emit::Options::reach`), as lowering left it: before anything is taken out.
+    pub(super) fn reach(&self, user: &[crate::emit::UserData]) -> Option<crate::reach::Reach> {
+        let threads = self.s.threads.filter(|_| self.x.native.stage == crate::native::HwStage::Cs)?;
+        // Tests: every compute program they make is held against its reach.
+        #[cfg(test)]
+        crate::emit::bitcode::reach::check::hold(&self.s.m, &self.s.m.reach(threads, user), user);
+        self.x.mac.reach.then(|| self.s.m.reach(threads, user))
     }
 }

@@ -18,6 +18,7 @@ const S_ENDPGM: u32 = 0xBF81_0000;
 const S_WAITCNT_LGKM: u32 = 0xBF8C_C07F;
 const EXEC: u8 = 126;
 const ORDER: Mac = Mac {
+    reach: false,
     native_metal: false,
     early_depth: false,
     lock_helpers: false,
@@ -706,6 +707,7 @@ mod gpu {
             heap_writes: l.heap_writes,
             view_marks: l.view_marks,
             host_reads: Default::default(),
+            reach: None,
         };
         let views = [
             View::Texture(1, 1, &[[0.0; 4]]),
