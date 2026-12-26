@@ -1,0 +1,44 @@
+# A build check for a branch of this fork. It is on a branch of its own and never part of a pull request.
+name: Lane branches
+on:
+  push:
+    branches: [ci/mac-lane-branches]
+permissions:
+  contents: read
+concurrency:
+  group: lane-branches
+  cancel-in-progress: true
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [perf/lane-branches, check/lane-branches]
+        mask: ["0", "8415"]
+        exclude: [{ref: check/lane-branches, mask: "8415"}]
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Asset policy and the list of switches
+        run: cargo xtask policy && cargo test -q -p xtask --locked
+      - name: Shader tests
+        env:
+          WINMAC_SHADER_CLEAN_TESTS: ${{ matrix.mask }}
+        run: cargo test -q -p winmac-shader --lib --locked
+      - name: The switch, the programs and the cache key
+        run: cargo test -p winmac-gpu --lib --locked lane_branches
+  app:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: perf/lane-branches
+          persist-credentials: false
+      - name: Build and test the app as a release
+        run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
