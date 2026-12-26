@@ -1,4 +1,4 @@
-# Does Metal hand out the compiler's figures here? On a branch of its own, never part of a pull request.
+# The new graphics programs on a Metal device. On a branch of its own, never part of a pull request.
 name: Probe
 
 on:
@@ -9,17 +9,34 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: probe
+  cancel-in-progress: true
+
 jobs:
-  stats:
+  ours:
     strategy:
       fail-fast: false
       matrix:
-        on: [macos-15, xcode-27]
+        on: [xcode-27, macos-15]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 10
-    name: figures on ${{ matrix.on }}
+    name: our programs on ${{ matrix.on }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/stats.m -o stats && ./stats
+      - uses: actions/checkout@v5
+        with:
+          ref: check/joined
+          path: joined
+          persist-credentials: false
+      - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/stats.m -o stats && ./stats | grep -E 'bit (1|18):|stat|Mac|device'
+        if: ${{ !cancelled() }}
+      - if: ${{ !cancelled() }}
+        run: |
+          b=joined/tools/metal/bridge
+          sed -n '/^static id<MTLRenderPipelineState> hdr_hud_pipeline/,/^}/p' $b/hdr-hud.h > probe/cut.inc
+          sed -n '/^static NSString \*const FG_SCENE_SOURCE/,/;$/p' $b/fg-scene.h >> probe/cut.inc
+          clang++ -std=c++17 -fobjc-arc -O1 -Iprobe -I$b -framework Foundation -framework Metal probe/ours.mm -o ours
+          MTL_DEBUG_LAYER=1 ./ours
