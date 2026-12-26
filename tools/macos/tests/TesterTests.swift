@@ -88,6 +88,9 @@ struct TesterTests {
         precondition(few.short && few.fps == 24 && few.seconds == 25)
         precondition(RunNumbers(log: "nothing here\n") == nil)
         precondition(TestReport.lines(of: "a\nwinmac_metal: wait census 1\nb\nwinmac_metal: wait census 2\n", patterns: ["wait census"]).count == 2)
+        let on = "x\nWINMAC_XMA_QUIET=1: decoders wake when needed\nqueue turn: a (WINMAC_QUEUE_TURN)\nqueue turn: b\n"
+        precondition(TestReport.lines(of: on, patterns: ["queue turn"], switches: ["WINMAC_XMA_QUIET", "WINMAC_QUEUE_TURN"])
+            == ["queue turn: a (WINMAC_QUEUE_TURN)", "WINMAC_XMA_QUIET=1: decoders wake when needed", "queue turn: b"])
     }
 
     static func game() {

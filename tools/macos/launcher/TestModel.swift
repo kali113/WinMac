@@ -378,12 +378,16 @@ struct TestReport {
         return "winmac-test-\(test.id)-\(f.string(from: results.map(\.date).max() ?? Date())).txt"
     }
 
-    /// The last lines of a log that a test asks for, at most eight for each pattern.
-    static func lines(of log: String, patterns: [String]) -> [String] {
-        guard !patterns.isEmpty else { return [] }
+    /// The first three lines that name each switch of the run, which say if it is on, and the last lines that the test asks
+    /// for, at most eight for each pattern. No line twice.
+    static func lines(of log: String, patterns: [String], switches: [String] = []) -> [String] {
+        guard !patterns.isEmpty || !switches.isEmpty else { return [] }
         let all = log.split(whereSeparator: \.isNewline).filter { !$0.isEmpty }
-        return patterns.flatMap { pattern in
-            all.lazy.reversed().filter { $0.range(of: pattern, options: .regularExpression) != nil }.prefix(8).reversed().map { RunNumbers.plain($0) }
-        }
+        var found: [Substring] = []
+        for name in switches.sorted() { found += all.lazy.filter { $0.contains(name) }.prefix(3) }
+        for pattern in patterns { found += all.lazy.reversed().filter { $0.range(of: pattern, options: .regularExpression) != nil }.prefix(8).reversed() }
+        var seen = Set<String>()
+        return found.map { RunNumbers.plain($0) }.filter { seen.insert($0).inserted }
+    }
     }
 }

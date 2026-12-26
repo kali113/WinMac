@@ -237,7 +237,7 @@ final class TestsModel: ObservableObject {
             r.numbers = RunNumbers(log: text)
             if code != 0 { r.problem = "the game ended with code \(code)" }
         }
-        r.lines = TestReport.lines(of: text, patterns: test.lines ?? [])
+        r.lines = TestReport.lines(of: text, patterns: test.lines ?? [], switches: Array(test.runs[r.run].set.keys))
         if let score = test.score, let log {
             let said = Self.output("/usr/bin/python3", [root.appendingPathComponent("tools/macos/score-compute.py").path] + score + [log.path])
             if said.code == 0 { r.score = said.text }
