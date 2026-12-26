@@ -397,6 +397,8 @@ pub(crate) struct Recording {
     /// The root views the last [`Recording::arguments`] put in its bytes.
     arg_fixes: ArgFixes,
     pipeline: usize,
+    /// Where the list is in a row of the wind's steps (`crate::wind_steps`).
+    wind_row: crate::wind_steps::Row,
     /// Graphics (0) and compute (1) root arguments.
     roots: [Vec<Root>; 2],
     /// The view and sampler heaps.
@@ -467,6 +469,7 @@ impl Default for Recording {
             current: Segment::default(),
             arg_fixes: ArgFixes::default(),
             pipeline: 0,
+            wind_row: Default::default(),
             roots: [Vec::new(), Vec::new()],
             heaps: [0; 2],
             heap_spans: [None; 2],
@@ -2126,9 +2129,12 @@ fn view_level_and_slice(words: &[u32; 7], depth: bool) -> (u32, u32) {
 static OUT_OF_RANGE_VIEWS: AtomicU64 = AtomicU64::new(0);
 
 fn attachment(r: &RtvRecord, depth: bool) -> Option<(Attachment, Arc<MetalTexture>, (u32, u32), u32, u64)> {
-    let t = crate::metal::texture::texture(r.resource)?;
+    let mut t = crate::metal::texture::texture(r.resource)?;
     let (_, words) = r.key();
     let (described, format) = (words[0] != 0, words[1]);
+    if described && format != 0 && !format::has_depth(t.format) {
+        t = crate::metal::texture::viewable(t, r.resource, format::target(crate::resource::pc_format(format)));
+    }
     // Probe level first so 3D depth-plane count uses that mip's depth.
     let (level_probe, _, _) = view_subresources(&words, depth, 1);
     let slices = if t.kind == crate::metal::texture::kind::THREE {
@@ -2828,6 +2834,12 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         }
         // A dispatch of no groups runs nothing: it ends no pass and takes no encoder.
         if groups.contains(&0) {
+            return;
+        }
+        // The wind's pressure smoothed fewer times (`WINMAC_WIND_STEPS`).
+        if let Some(keep) = crate::wind_steps::keep()
+            && r.wind_row.leaves_out(crate::pipeline::is_wind_step(r.pipeline as This), keep)
+        {
             return;
         }
         let Some(p) = crate::metal::metal()
@@ -4386,8 +4398,18 @@ impl Recording {
                 // D32_FLOAT): Metal copies no texels between two formats, but
                 // its blits move a depth-stencil texture's depth plane to and
                 // from a buffer, so bounce it through one.
-                if from.format != to.format && depth32_pair(from.format, to.format) && depth_plane_copy() {
-                    let row = u64::from(size[0]) * 4;
+                // So does a colour texture made without the usage for views of another format
+                // (`WINMAC_METAL_VIEW_USAGE`): made again with it, it would lose what is to be copied.
+                let texel = match (from_elem, to_elem) {
+                    (Some((a, 1)), Some((b, 1)))
+                        if a == b && plain(&from) && plain(&to) && from.samples == 1 && to.samples == 1 && from.cannot_view(to.format) =>
+                    {
+                        Some(a)
+                    }
+                    _ => (from.format != to.format && depth32_pair(from.format, to.format) && depth_plane_copy()).then_some(4),
+                };
+                if let Some(texel) = texel {
+                    let row = u64::from(size[0]) * texel;
                     let image = row * u64::from(size[1]);
                     let bytes = (image * u64::from(size[2])) as usize;
                     let Some(scratch) = crate::metal::metal().and_then(|m| m.blit_scratch(bytes)) else {
@@ -5080,7 +5102,7 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
 mod tests {
     use super::*;
     use super::super::CopyLocation;
-    use crate::resource::{PlacedFootprint, buffer_bytes, test_buffer, test_texture, texture_memory};
+    use crate::resource::{PlacedFootprint, buffer_bytes, test_buffer, test_texture, test_texture_with, texture_memory};
 
     #[test]
     fn rt_only_keeps_heap_ray_query_walks_and_drops_unreplaced_walks() {
@@ -5477,6 +5499,66 @@ mod tests {
         assert!(bytes[512..1536].iter().all(|&v| v == 0));
         assert!(bytes[1536..].iter().all(|&v| v == 0x5a));
         crate::metal::memory::unwrap(at as usize, 0);
+    }
+
+    /// `WINMAC_METAL_VIEW_USAGE=3` on a real GPU: a texture shaders write is made without pixel-format-view usage, a copy
+    /// to another format of its texel size takes its texels as they are, and a view in another format has it made
+    /// again with the usage. Run with the switch set; without it the texture has the usage and the copy is a view's.
+    #[test]
+    fn a_texture_made_without_the_view_flag_is_copied_and_viewed_in_another_format_on_metal() {
+        let name = "a_texture_made_without_the_view_flag_is_copied_and_viewed_in_another_format_on_metal";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        use crate::metal::texture::kind::TWO;
+        let plain = std::env::var("WINMAC_METAL_VIEW_USAGE").is_ok_and(|v| v == "3");
+        const UNORDERED: u32 = 4;
+        // R16G16_FLOAT and R32_FLOAT: texels of one size, neither with shader atomics.
+        let [a, b] = [34, 41].map(|dxgi| test_texture_with(16, 16, dxgi, 1, UNORDERED));
+        let from = crate::metal::texture::texture(a).expect("Metal texture");
+        assert_eq!(from.usage & 0x10 == 0, plain, "usage {:#x}", from.usage);
+        assert_eq!(from.cannot_view(format::mtl::R32_FLOAT), plain);
+        let out = m.new_buffer(65536).expect("readback");
+        let read = |handle: u64| {
+            let mut s = Stream::default();
+            s.download(handle, 0, 0, [0; 3], [16, 16, 1], out.handle, 0, 256, 256 * 16);
+            let serial = m.submit(&mut s).expect("submit");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+            // SAFETY: 16 rows of 256 bytes; the GPU is done.
+            let words = unsafe { std::slice::from_raw_parts(out.cpu as *const u32, 16 * 64) };
+            (0..16 * 16).map(|i| words[i / 16 * 64 + i % 16]).collect::<Vec<u32>>()
+        };
+        let fill = |view: u64, value: [f32; 2]| {
+            let mut s = Stream::default();
+            s.clear_uav(1, view, 0, 16 | (16 << 32), 1, [value[0].to_bits(), value[1].to_bits(), 0, 0]);
+            let serial = m.submit(&mut s).expect("submit");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        };
+        // 1.0 and -2.0 as halves, 0x3c00 and 0xc000.
+        fill(from.handle, [1.0, -2.0]);
+        assert!(read(from.handle).iter().all(|&t| t == 0xc000_3c00), "{:x?}", &read(from.handle)[..4]);
+
+        let mut r = Recording::default();
+        assert!(r.copy_region(&CopyLocation::whole(b), [0; 3], &CopyLocation::whole(a), None));
+        r.close();
+        for segment in &r.done {
+            let serial = m.submit_words(segment.stream.words()).expect("the stream decodes");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        }
+        let to = crate::metal::texture::texture(b).expect("Metal texture");
+        assert!(read(to.handle).iter().all(|&t| t == 0xc000_3c00), "the copy moves the texels as they are");
+        assert_eq!(crate::metal::texture::texture(a).unwrap().handle, from.handle, "a copy does not have its source made again");
+
+        let again = crate::metal::texture::texture_as(a, 41).expect("viewed as R32_FLOAT");
+        assert_ne!(again.usage & 0x10, 0);
+        assert_eq!(again.handle != from.handle, plain, "made again only where it had to be");
+        let view = again.view((format::mtl::R32_FLOAT, TWO, 0, 1, 0, 1, 0)).expect("a view in the other format");
+        fill(view.handle, [0.25, 0.0]);
+        assert!(read(again.handle).iter().all(|&t| t == 0.25f32.to_bits()), "the view writes the texture");
+        assert_eq!(crate::metal::texture::texture(a).unwrap().handle, again.handle, "and it stays");
+        assert_eq!(m.errors(), 0);
+        m.release(out.handle);
     }
 
     /// Verifies blit-based depth-twin sync (twin -> depth/stencil -> twin) for

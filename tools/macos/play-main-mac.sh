@@ -93,6 +93,9 @@ d WINMAC_HEAP_SYNC_FAST 1;       d WINMAC_EXPOSURE_REALTIME 1
 # Constant buffer views and placed views are named whole in their records, with no table lock (the lock cost about
 # 40 ms a frame with six threads creating views: 91.6 -> 45.9 ms on an M5 Pro 24 GB).
 d WINMAC_VIEW_INLINE all
+# Four programs share group memory between the halves of a wave and need waits a console wave does not: without them the
+# brightness grid gets random wrong values. Empty turns it off.
+d WINMAC_HALVES_LDS_ORDER 9809b8d965b04935,a2f1004f8d6d7aad,bdf438d5731d36cc,fd46520032208bed
 d WINMAC_HALVES_LDS_ROUNDS 1;     d WINMAC_PLACED_AT_ONCE keep
 d WINMAC_INPUT_LATCH 1;           d WINMAC_INPUT_REFOCUS 1
 # PC keyboard and mouse controls: click the window to capture the mouse for the camera, left / right click are the

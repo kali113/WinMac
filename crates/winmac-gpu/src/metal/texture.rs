@@ -182,6 +182,9 @@ pub(crate) struct MetalTexture {
     /// title released while its frame reset ran ([`frame_reset_begins`]);
     /// a look-up takes the mark off again.
     reset_orphan: AtomicBool,
+    /// The title asked for a view in another format, and it was made without pixel-format-view usage: the next
+    /// look-up makes it again with that usage ([`lacks`]).
+    wants_views: AtomicBool,
     /// mac (`WINMAC_METAL_ALIAS_SHARE`): the alias pool's heap it is
     /// placed in, held so that the heap lives as long as the texture, and
     /// which placement of the pool its place is of (`super::poolheap`);
@@ -1912,13 +1915,31 @@ pub(crate) fn texture_as_viewed(resource: This, dxgi: u32, level: Option<u32>) -
         return None;
     }
     if dxgi == 0 || wanted == mtl::INVALID || format::view_compatible(own, wanted) {
-        return texture_of(memory as usize, &desc, level);
+        let t = texture_of(memory as usize, &desc, level)?;
+        return if dxgi != 0 && t.ask_view(wanted) { texture_of(memory as usize, &desc, level) } else { Some(t) };
     }
     // As before: a view in a format of another class has the memory's own
     // texture made first.
     texture_of(memory as usize, &desc, None)?;
     desc.format = dxgi;
     texture_of(memory as usize, &desc, level)
+}
+
+/// `t`, the texture of `resource`, as one that can be viewed in Metal format `format`: itself, or one made again with
+/// pixel-format-view usage where `t` was made without it (`WINMAC_METAL_VIEW_USAGE`).
+pub(crate) fn viewable(t: Arc<MetalTexture>, resource: This, format: u64) -> Arc<MetalTexture> {
+    if t.ask_view(format) { texture(resource).unwrap_or(t) } else { t }
+}
+
+/// Whether the texture `t` must be made again for a resource that needs `needed` usage: it lacks some of it, or a view
+/// in another format was asked of it that it cannot give.
+fn lacks(needed: u64, t: &MetalTexture) -> bool {
+    needed & !t.usage != 0 || (t.usage & VIEWS == 0 && t.wants_views.load(Ordering::Relaxed))
+}
+
+/// The usage `t` is made again with at least: what it has, and pixel-format views once one was asked for.
+fn usage_wanted(t: &MetalTexture) -> u64 {
+    t.usage | if t.wants_views.load(Ordering::Relaxed) { VIEWS } else { 0 }
 }
 
 fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<Arc<MetalTexture>> {
@@ -1933,7 +1954,7 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
     let (mut more, mut first, mut start_gen) = {
         let s = table.0.read().unwrap_or_else(|e| e.into_inner());
         let found = s.map.get(&key);
-        if let Some(t) = found.filter(|t| needed & !t.usage == 0 && !of_old_pool(t)) {
+        if let Some(t) = found.filter(|t| !lacks(needed, t) && !of_old_pool(t)) {
             let fit = refit(t, want);
             if let Fit::Remake(wanted) = fit {
                 let t = t.clone();
@@ -1956,7 +1977,7 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
             return Some(t.clone());
         }
         match found.filter(|t| !of_old_pool(t)) {
-            Some(t) => (t.usage, false, s.forget_gen),
+            Some(t) => (usage_wanted(t), false, s.forget_gen),
             None => (0, true, s.forget_gen),
         }
     };
@@ -1986,7 +2007,7 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
                 stale_old = Some(old);
             }
             if let Some(t) = s.map.get(&key) {
-                if needed & !t.usage == 0 {
+                if !lacks(needed, t) {
                     // Another thread made it while we were building outside the lock.
                     if !matches!(refit(t, want), Fit::Keep) {
                         DEFERRED.with(|d| d.set(true));
@@ -2002,9 +2023,12 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
                         t.reset_orphan.store(false, Ordering::Relaxed);
                     }
                     existing_hit = Some(t.clone());
-                } else if t.usage != more && attempt + 1 < 4 {
-                    retry = Some((t.usage, false, s.forget_gen));
+                } else if usage_wanted(t) != more && attempt + 1 < 4 {
+                    retry = Some((usage_wanted(t), false, s.forget_gen));
                 } else {
+                    if t.wants_views.load(Ordering::Relaxed) && t.usage & VIEWS == 0 {
+                        learn_viewed(desc, t);
+                    }
                     // mac: one made without shader write that now needs it
                     // (`WINMAC_METAL_RT_COMPRESS`), counted and told at 1, 2, 4, ...
                     if rt_compress() && needed & !t.usage & 2 != 0 && t.usage & 4 != 0 {
@@ -2126,36 +2150,103 @@ fn usage_for(desc: &ResourceDesc) -> u64 {
     base | atomic_usage(raw, desc.sample_count.max(1), base)
 }
 
-/// mac, `WINMAC_METAL_VIEW_USAGE` (0 unless set; not measured on any Apple family yet): which textures are made
-/// without `MTLTextureUsagePixelFormatView`, a usage the GPU's compression of a texture's contents does not go
+/// `MTLTextureUsagePixelFormatView`.
+const VIEWS: u64 = 0x10;
+
+/// mac, `WINMAC_METAL_VIEW_USAGE` (0 unless set; no fps measured on any Apple family yet): which textures are made
+/// without `MTLTextureUsagePixelFormatView`, a usage the GPU's lossless compression of a colour texture does not go
 /// with. `1`: depth textures with no stencil. `2`: also render targets of a format with one reading (not a
-/// typeless one, not RGB9E5). Such a texture can only be viewed in its own format or its sRGB twin
-/// ([`MetalTexture::view`] refuses another view and counts it).
+/// typeless one, not RGB9E5). `3`: such render targets and also textures the title's shaders write, which Apple
+/// family 10 (M5) compresses too; depth keeps the usage, which costs it nothing there. Asked of Metal on an M5 Pro
+/// (`heapTextureSizeAndAlignWithDescriptor` against the same texture with `allowGPUOptimizedContents` off): colour
+/// textures have room for compression with read, target and write usage and none with this one or with shader atomics.
+///
+/// Such a texture can only be viewed in its own format or its sRGB twin. When the title asks for another
+/// ([`MetalTexture::ask_view`]) it is made again with the usage: what the GPU had drawn into it is lost once, and
+/// textures of its class made later have the usage from the start ([`learn_viewed`]).
+/// `WINMAC_METAL_VIEW_KEEP=<DXGI format>,...` gives it to these formats from the start.
 fn view_usage() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("WINMAC_METAL_VIEW_USAGE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(2);
+        let on = std::env::var("WINMAC_METAL_VIEW_USAGE").ok().and_then(|v| v.trim().parse::<u8>().ok()).unwrap_or(0).min(3);
         if on != 0 {
-            tracing::info!("WINMAC_METAL_VIEW_USAGE={on}: no pixel-format-view usage on depth textures without stencil (1) and typed render targets (2)");
+            let what = match on {
+                1 => "depth textures without stencil",
+                2 => "depth textures without stencil and typed render targets",
+                _ => "typed render targets and typed textures shaders write",
+            };
+            tracing::info!(keep = ?view_keep(), "WINMAC_METAL_VIEW_USAGE={on}: no pixel-format-view usage on {what}");
         }
         on
     })
 }
 
+/// `WINMAC_METAL_VIEW_KEEP`: DXGI formats whose textures keep pixel-format-view usage.
+fn view_keep() -> &'static [u32] {
+    static KEEP: OnceLock<Vec<u32>> = OnceLock::new();
+    KEEP.get_or_init(|| formats_of(&std::env::var("WINMAC_METAL_VIEW_KEEP").unwrap_or_default()))
+}
+
+fn formats_of(list: &str) -> Vec<u32> {
+    list.split(',').filter_map(|f| f.trim().parse().ok()).collect()
+}
+
 /// Whether a texture of `desc`, made in Metal format `raw`, gets no pixel-format-view usage at `level` of
 /// [`view_usage`].
 fn plain_views(desc: &ResourceDesc, raw: u64, level: u8) -> bool {
-    if level == 0 || desc.flags & UNORDERED != 0 {
+    if level == 0 || (level < 3 && desc.flags & UNORDERED != 0) {
         return false;
     }
     if desc.flags & DEPTH_FLAG != 0 {
-        return matches!(raw, mtl::DEPTH16_UNORM | mtl::DEPTH32_FLOAT);
+        return level < 3 && matches!(raw, mtl::DEPTH16_UNORM | mtl::DEPTH32_FLOAT);
     }
+    // R32_UINT stays viewable at 3: the title's shaders write other 32-bit formats through it, the bridge reads
+    // RGB9E5 from it, and with shader atomics it is not compressed anyway.
     level >= 2
-        && desc.flags & RENDER_TARGET != 0
-        && raw != mtl::RGB9E5_FLOAT
-        && raw != mtl::INVALID
+        && desc.flags & (RENDER_TARGET | UNORDERED) != 0
+        && !matches!(raw, mtl::RGB9E5_FLOAT | mtl::INVALID)
+        && (level < 3 || (raw != mtl::R32_UINT && (desc.flags & UNORDERED == 0 || atomic_usage(raw, desc.sample_count.max(1), 2) == 0)))
         && !typeless(crate::resource::pc_format(desc.format))
+}
+
+/// What textures are told apart by for [`learn_viewed`]: DXGI format, the flags that make a target, dimension.
+type ViewClass = (u32, u32, u32);
+
+fn view_class_of(desc: &ResourceDesc) -> ViewClass {
+    (desc.format, desc.flags & (RENDER_TARGET | DEPTH_FLAG | UNORDERED), desc.dimension as u32)
+}
+
+/// Classes a view of another format was asked of: textures of one made from then on have pixel-format-view usage.
+static VIEW_CLASSES: RwLock<Vec<ViewClass>> = RwLock::new(Vec::new());
+
+/// Notes that `t`, of `desc`, is made again for a view in another format.
+fn learn_viewed(desc: &ResourceDesc, t: &MetalTexture) {
+    static AGAIN: AtomicU64 = AtomicU64::new(0);
+    let class = view_class_of(desc);
+    let new = {
+        let mut seen = VIEW_CLASSES.write().unwrap_or_else(|e| e.into_inner());
+        let new = !seen.contains(&class);
+        if new {
+            seen.push(class);
+        }
+        new
+    };
+    let n = AGAIN.fetch_add(1, Ordering::Relaxed) + 1;
+    if new || n.is_power_of_two() {
+        tracing::info!(
+            n,
+            dxgi = desc.format,
+            flags = desc.flags,
+            width = t.width,
+            height = t.height,
+            "metal: a texture is made again with pixel-format-view usage, its contents lost once (WINMAC_METAL_VIEW_USAGE); WINMAC_METAL_VIEW_KEEP with this DXGI format avoids it"
+        );
+    }
+}
+
+/// Whether a texture of `desc` is made with pixel-format-view usage whatever [`plain_views`] says.
+fn views_kept(desc: &ResourceDesc) -> bool {
+    view_keep().contains(&desc.format) || VIEW_CLASSES.read().unwrap_or_else(|e| e.into_inner()).contains(&view_class_of(desc))
 }
 
 /// DXGI's typeless formats: a texture of one is read through views of its typed formats.
@@ -2230,6 +2321,9 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
         0
     };
     let mut usage = usage_for(desc) | more | upfront_write;
+    if usage & VIEWS == 0 && views_kept(desc) {
+        usage |= VIEWS;
+    }
     if !format::shader_writable(format) {
         usage &= !(2 | 0x20);
     } else {
@@ -2365,6 +2459,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         written: AtomicU64::new(u64::MAX),
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
+        wants_views: AtomicBool::new(false),
         pool,
     })
 }
@@ -3499,6 +3594,25 @@ fn sampled_sum(at: usize, len: usize) -> u64 {
 }
 
 impl MetalTexture {
+    /// Whether a view in `format` needs the pixel-format-view usage it was made without.
+    pub(crate) fn cannot_view(&self, format: u64) -> bool {
+        self.usage & VIEWS == 0 && format != self.format && !format::srgb_twins(self.format, format)
+    }
+
+    /// Notes that a view in `format` is wanted. True where it was made without the usage for that and is to be looked
+    /// up again, which makes it with it. Depth textures are left alone: their readings go through their own format.
+    fn ask_view(&self, format: u64) -> bool {
+        let again = self.cannot_view(format)
+            && !format::has_depth(self.format)
+            && !format::has_stencil(self.format)
+            && format::view_compatible(self.format, format)
+            && format::same_texel_size(self.format, format);
+        if again {
+            self.wants_views.store(true, Ordering::Relaxed);
+        }
+        again
+    }
+
     /// A view of it in `format` (a Metal pixel format) as `kind`, over
     /// levels `[level, level + levels)` and slices `[slice, slice + slices)`,
     /// with optional channel `swizzle` (0: identity); the texture itself when
@@ -3509,7 +3623,8 @@ impl MetalTexture {
         if !format::view_compatible(self.format, format) || !format::same_texel_size(self.format, format) {
             return None;
         }
-        if self.usage & 0x10 == 0 && format != self.format && !format::srgb_twins(self.format, format) {
+        if self.cannot_view(format) {
+            self.ask_view(format);
             let n = VIEW_REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
             if n.is_power_of_two() {
                 tracing::warn!(n, of = self.format, view = format, "metal: a view of another format of a texture made without pixel-format-view usage is refused (WINMAC_METAL_VIEW_USAGE)");
@@ -3660,6 +3775,7 @@ impl MetalTexture {
                         written: AtomicU64::new(u64::MAX),
                         evicted: AtomicBool::new(false),
                         reset_orphan: AtomicBool::new(false),
+                        wants_views: AtomicBool::new(false),
                         pool: None,
                     }));
                 }
@@ -4943,6 +5059,90 @@ mod tests {
         assert_eq!(usage_for(&mk(41, UNORDERED, 1)) & 0x20, 0, "R32_FLOAT UAV");
     }
 
+    fn target_desc(dxgi: u32, flags: u32) -> ResourceDesc {
+        // SAFETY: `ResourceDesc` is a `#[repr(C)]` struct of plain integer fields.
+        let mut desc: ResourceDesc = unsafe { std::mem::zeroed() };
+        desc.dimension = TEXTURE_2D;
+        desc.width = 64;
+        desc.height = 64;
+        desc.depth_or_array_size = 1;
+        desc.mip_levels = 1;
+        desc.format = dxgi;
+        desc.sample_count = 1;
+        desc.flags = flags;
+        desc
+    }
+
+    #[test]
+    fn view_usage_3_leaves_the_view_flag_off_typed_colour_targets_and_shader_written_textures() {
+        let plain = |dxgi, flags, level| {
+            let d = target_desc(dxgi, flags);
+            plain_views(&d, pixel(&d), level)
+        };
+        // RGBA16_FLOAT, R11G11B10_FLOAT, R16G16_FLOAT, R8_UNORM.
+        for dxgi in [10, 26, 34, 61] {
+            for flags in [RENDER_TARGET, UNORDERED, RENDER_TARGET | UNORDERED] {
+                assert!(plain(dxgi, flags, 3), "DXGI {dxgi} flags {flags}");
+                assert!(!plain(dxgi, flags, 0), "off: DXGI {dxgi}");
+            }
+            assert!(plain(dxgi, RENDER_TARGET, 2));
+            assert!(!plain(dxgi, UNORDERED, 2), "2 is as it was: no shader-written textures");
+            assert!(!plain(dxgi, 0, 3), "sampled textures are left alone");
+        }
+        for dxgi in [9, 27, 33, 39, 60] {
+            assert!(!plain(dxgi, RENDER_TARGET | UNORDERED, 3), "typeless DXGI {dxgi} is read through views");
+        }
+        assert!(!plain(42, RENDER_TARGET, 3), "R32_UINT stands for other formats");
+        assert!(!plain(17, UNORDERED, 3), "shader atomics are not compressed anyway");
+        assert!(plain(17, RENDER_TARGET, 3), "R32G32_UINT without atomics is");
+        assert!(!plain(67, RENDER_TARGET, 3), "RGB9E5 is made R32_UINT");
+        for level in [1, 2] {
+            assert!(plain(40, DEPTH_FLAG, level));
+        }
+        assert!(!plain(40, DEPTH_FLAG, 3), "depth is compressed with the flag");
+    }
+
+    #[test]
+    fn a_view_in_another_format_has_the_texture_made_again_with_the_view_flag() {
+        let mut t = Arc::into_inner(synthetic_twin_plane(mtl::RGBA8_UNORM, 64, 64)).unwrap();
+        assert!(!t.ask_view(mtl::R32_FLOAT), "it can give such a view");
+        t.usage = 7;
+        assert!(!lacks(7, &t));
+        assert!(lacks(7 | VIEWS, &t), "a resource there that needs the flag");
+        assert!(!t.ask_view(mtl::RGBA8_UNORM));
+        assert!(!t.ask_view(mtl::RGBA8_UNORM_SRGB), "Metal gives the sRGB twin without it");
+        assert!(!t.ask_view(mtl::RGBA16_FLOAT), "no view between texel sizes, flag or not");
+        assert!(!lacks(7, &t) && usage_wanted(&t) == 7);
+        assert!(t.view((mtl::R32_FLOAT, kind::TWO, 0, 1, 0, 1, 0)).is_none(), "never made without the flag");
+        assert!(lacks(7, &t) && usage_wanted(&t) == 7 | VIEWS);
+        t.usage = usage_wanted(&t);
+        assert!(!lacks(7, &t), "made again once, not over and over");
+        assert!(!t.ask_view(mtl::R32_FLOAT));
+    }
+
+    #[test]
+    fn depth_textures_are_not_made_again_for_a_view() {
+        let mut t = Arc::into_inner(synthetic_twin_plane(mtl::DEPTH32_FLOAT, 64, 64)).unwrap();
+        t.usage = 5;
+        assert!(t.view((mtl::R32_FLOAT, kind::TWO, 0, 1, 0, 1, 0)).is_none());
+        assert!(!lacks(5, &t));
+    }
+
+    #[test]
+    fn a_class_seen_through_another_format_keeps_the_view_flag_from_then_on() {
+        // A dimension no other test uses: the list is the process's.
+        let mut d = target_desc(10, UNORDERED);
+        d.dimension = TEXTURE_3D;
+        d.depth_or_array_size = 7;
+        assert!(!views_kept(&d));
+        learn_viewed(&d, &synthetic_twin_plane(mtl::RGBA16_FLOAT, 64, 64));
+        assert!(views_kept(&d));
+        d.flags = RENDER_TARGET;
+        assert!(!views_kept(&d), "another kind of the same format");
+        assert_eq!(formats_of("10, 26,x,"), [10, 26]);
+        assert!(formats_of("").is_empty());
+    }
+
     #[test]
     fn drain_idle_front_respects_warm_floor_idle_age_and_per_pass_cap() {
         let mut pool = VecDeque::from([(1u32, 100), (2, 110), (3, 120), (4, 150), (5, 190), (6, 200)]);
@@ -5095,6 +5295,7 @@ mod tests {
             written: AtomicU64::new(u64::MAX),
             evicted: AtomicBool::new(false),
             reset_orphan: AtomicBool::new(false),
+            wants_views: AtomicBool::new(false),
             pool: None,
         })
     }

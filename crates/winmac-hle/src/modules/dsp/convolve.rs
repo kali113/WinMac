@@ -98,9 +98,9 @@ fn fft_stages(re: &mut [f32; N], im: &mut [f32; N], stages: &[(Vec<f32>, Vec<f32
         unsafe { fft_stages_sse2(re, im, stages) };
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
     {
-        // SAFETY: NEON is baseline on aarch64.
+        // SAFETY: NEON is baseline on ARM64.
         unsafe { fft_stages_neon(re, im, stages) };
         return;
     }
@@ -218,7 +218,7 @@ unsafe fn fft_stages_avx2(re: &mut [f32; N], im: &mut [f32; N], stages: &[(Vec<f
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
 #[target_feature(enable = "neon")]
 unsafe fn fft_stages_neon(re: &mut [f32; N], im: &mut [f32; N], stages: &[(Vec<f32>, Vec<f32>)]) {
     use std::arch::aarch64::*;
@@ -287,9 +287,9 @@ fn accumulate(yr: &mut [f32], yi: &mut [f32], xr: &[f32], xi: &[f32], hr: &[f32]
         unsafe { accumulate_sse2(yr, yi, xr, xi, hr, hi) };
         return;
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
     {
-        // SAFETY: NEON is baseline on aarch64; all slices have length B = 1024.
+        // SAFETY: NEON is baseline on ARM64; all slices have length B = 1024.
         unsafe { accumulate_neon(yr, yi, xr, xi, hr, hi) };
         return;
     }
@@ -360,7 +360,7 @@ unsafe fn accumulate_avx2(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm64ec"))]
 #[target_feature(enable = "neon")]
 unsafe fn accumulate_neon(
     yr: &mut [f32],

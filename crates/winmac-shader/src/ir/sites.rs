@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 //! Where a program walks a ray-tracing structure: the first step of turning
 //! such a walk into a host ray query in the translation itself, with no
 //! per-program table and no replacement source (issue #241, phase 3).
