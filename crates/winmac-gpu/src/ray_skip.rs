@@ -82,6 +82,21 @@
 //! stored value per container, per pipeline and per report while the
 //! switch is off.
 //!
+//! mac: `caches` (off unless named, and not part of `1`): the light caches
+//! behind the ray passes, 33 compute programs that check, light and filter
+//! cached places in the world. With nothing to trace against, that light
+//! comes from the stand-ins (`crate::ambient`) and most of this work is not
+//! seen. Beside the default it is `WINMAC_RAY_SKIP=activate,shadow,caches`.
+//! These are known by their containers' hashes ([`CACHE_PROGRAMS`]), as
+//! `WINMAC_SKIP_PIPELINES` takes them: another build of the title has others,
+//! and there the part leaves nothing out. Like the others it holds only in
+//! frames where the builder is held back. With hardware rays
+//! (`WINMAC_RAY_QUERIES=1`) the title's builder is held back too, but the
+//! caches are filled and used, so the part is dropped there ([`with_rays`]).
+//! What must keep running is not in the list: the programs that fill the
+//! cache the in-game phone's screen is lit from, and the two that reset the
+//! caches' counters (without them each frame does the work of all before it).
+//!
 //! mac: on this line unset or empty leaves nothing out ([`on_here`]: off
 //! until a game run across a cut shows it). `WINMAC_RAY_SKIP=activate,shadow`
 //! is the general default ([`DEFAULT`]); `0`, `off` and every named value
@@ -102,8 +117,10 @@ pub(crate) const RESOLVE: u8 = 1;
 pub(crate) const ACTIVATE: u8 = 2;
 /// The local lights' shadow rays.
 pub(crate) const SHADOW: u8 = 4;
+/// mac: the light caches behind the ray passes ([`CACHE_PROGRAMS`]).
+pub(crate) const CACHES: u8 = 8;
 /// The parts, in the order the counts below keep them.
-const PARTS: [u8; 3] = [RESOLVE, ACTIVATE, SHADOW];
+const PARTS: [u8; 4] = [RESOLVE, ACTIVATE, SHADOW, CACHES];
 
 /// The parts left out when `WINMAC_RAY_SKIP` is unset or empty: the screen
 /// probes' activation and the shadow rays, the two whose work on a
@@ -120,6 +137,23 @@ const NAMES: [(u8, &[u8]); 4] = [
     (SHADOW, b"CS_TraceShadowRays"),
 ];
 
+/// mac: the programs of [`CACHES`], by the first 16 digits of their
+/// containers' hashes as logged (sorted). Adapted from earlier
+/// GPL-3.0-or-later projects (see NOTICE), where longer lists were tried in
+/// the title first: with 61 the phone's screen went dark, 40 lit it again,
+/// and 33 is the most careful of the three.
+const CACHE_PROGRAMS: [&str; 33] = [
+    "0b66319d2ec8ee68", "14264103296aa43a", "1b6fe0fd2e81c2dc", "27eda70a9b51b1b7",
+    "2fe078146e7045ff", "321cc098721d9ca3", "3506a565e0d3a428", "3592426e3e9142d8",
+    "3a3c2b3f2364d207", "4a1a6cda9de2974b", "5a51983c7d66607b", "5ed77e9e8f084dea",
+    "6200a2bc2cf0e9e8", "68c2568ad0d4f2eb", "715da27a0501263f", "75b2d419d73bf6e6",
+    "76c35de1c2444e67", "7ec32976ba4a1227", "81560230fcde2b0a", "8463df89f38deca1",
+    "93fb87bdc7295d2b", "a119712dc08b0171", "ad20c49d82b0501b", "b2efa9e53e9aa087",
+    "ba8d7e9186d13c60", "bf59ac28a62312e6", "ca7946cd9fb13845", "cf7a9d328289d2a8",
+    "cfd83392ec9ae408", "dd300c5b7ad5fad2", "e947e7be26d05c57", "f607780aa8e502d0",
+    "fb351395fc26d2d8",
+];
+
 /// The parts `value` of `WINMAC_RAY_SKIP` turns on, and whether it was
 /// understood (a value that is not understood turns nothing on).
 fn parts(value: Option<&str>) -> (u8, bool) {
@@ -134,6 +168,7 @@ fn parts(value: Option<&str>) -> (u8, bool) {
             "resolve" => RESOLVE,
             "activate" => ACTIVATE,
             "shadow" => SHADOW,
+            "caches" => CACHES,
             _ => return (0, false),
         };
     }
@@ -151,14 +186,26 @@ pub(crate) fn on() -> u8 {
     *ON.get_or_init(|| {
         let value = std::env::var("WINMAC_RAY_SKIP").ok();
         let (on, understood) = on_here(value.as_deref());
+        let queries = std::env::var("WINMAC_RAY_QUERIES").ok();
+        let kept = with_rays(on, queries.as_deref());
+        if kept != on {
+            tracing::warn!("WINMAC_RAY_SKIP: caches is dropped: hardware rays use the light caches");
+        }
+        let on = kept;
         if !understood {
             tracing::warn!(
                 value = value.as_deref().unwrap_or_default(),
-                "WINMAC_RAY_SKIP takes 0, 1, resolve, activate or shadow: nothing is left out"
+                "WINMAC_RAY_SKIP takes 0, 1, resolve, activate, shadow or caches: nothing is left out"
             );
         }
         on
     })
+}
+
+/// mac: what of `parts` holds with `WINMAC_RAY_QUERIES` at `queries`: the
+/// light caches are needed where the title's rays are traced.
+fn with_rays(parts: u8, queries: Option<&str>) -> u8 {
+    if queries.is_some_and(|v| !matches!(v.trim(), "" | "0")) { parts & !CACHES } else { parts }
 }
 
 /// mac: the parts left out on `WINMAC_AB` side `b` (`crate::ab`), the
@@ -208,6 +255,7 @@ fn what(parts: u8) -> Option<String> {
         .map(|p| match p {
             RESOLVE => "CS_RaytracingResolve (the shading of reflection hits, one program per material)",
             ACTIVATE => "CS_ScreenProbes_ActivateRays (the screen probes' choice of rays)",
+            CACHES => "the light caches behind them (33 programs)",
             _ => "CS_RaytraceShadows_Mixed and CS_TraceShadowRays (the local lights' shadow rays)",
         })
         .collect();
@@ -266,12 +314,20 @@ fn kind_of(container: &[u8]) -> u8 {
         .fold(0, |kind, (k, _)| kind | k)
 }
 
+/// mac: [`CACHES`] for the program of `container` if its `hash` is listed. Never one
+/// a stand-in works after: it must run for the stand-in to follow it.
+fn cache_kind(hash: &str, container: &[u8]) -> u8 {
+    let listed = CACHE_PROGRAMS.binary_search(&hash).is_ok();
+    let followed = || crate::ambient_set::role_of(container) != 0 || crate::ambient_estimate_set::role_of(container) != 0;
+    if listed && !followed() { CACHES } else { 0 }
+}
+
 /// The programs seen so far that a part that is on leaves out, by their
 /// hash as logged.
 static PROGRAMS: Mutex<Option<HashMap<String, u8>>> = Mutex::new(None);
 
 /// Programs known so far, by part ([`PARTS`]).
-static KNOWN: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static KNOWN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// The title passed the shader container `container` of `stage` for the
 /// first time, `hash` as logged: remembered if a part that is on leaves
@@ -281,7 +337,7 @@ pub(crate) fn note_program(stage: &str, hash: &str, container: &[u8]) {
     if on == 0 || stage != "compute" {
         return;
     }
-    let kind = kind_of(container) & on;
+    let kind = (kind_of(container) | cache_kind(hash, container)) & on;
     if kind == 0 {
         return;
     }
@@ -305,6 +361,7 @@ fn name(part: u8) -> &'static str {
     match part {
         ACTIVATE => "CS_ScreenProbes_ActivateRays",
         SHADOW => "CS_RaytraceShadows_Mixed or CS_TraceShadowRays",
+        CACHES => "a light cache behind the ray passes",
         _ => "CS_RaytracingResolve",
     }
 }
@@ -357,8 +414,8 @@ fn names_on() -> bool {
 /// `WINMAC_RAY_SKIP` knows, run and left out, said every 2,000 of them (the
 /// Metal backend has no frame line that says it).
 pub(crate) fn count(kind: u8, left: bool) {
-    static RAN: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
-    static LEFT: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+    static RAN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static LEFT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     static ALL: AtomicU64 = AtomicU64::new(0);
     if !names_on() {
         return;
@@ -367,13 +424,13 @@ pub(crate) fn count(kind: u8, left: bool) {
         if left { &LEFT[i] } else { &RAN[i] }.fetch_add(1, Ordering::Relaxed);
     }
     if ALL.fetch_add(1, Ordering::Relaxed) % 2000 == 1999 {
-        let n = |a: &[AtomicU64; 3]| a.each_ref().map(|n| n.load(Ordering::Relaxed));
-        tracing::info!(ran = ?n(&RAN), left_out = ?n(&LEFT), "ray pass dispatches so far [resolve, activate, shadow]");
+        let n = |a: &[AtomicU64; 4]| a.each_ref().map(|n| n.load(Ordering::Relaxed));
+        tracing::info!(ran = ?n(&RAN), left_out = ?n(&LEFT), "ray pass dispatches so far [resolve, activate, shadow, caches]");
     }
 }
 
 /// Dispatches left out since the last [`log`], by part.
-static LEFT_OUT: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static LEFT_OUT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// A dispatch of a pipeline of `kind` was left out: counted with its
 /// first part.
@@ -385,13 +442,13 @@ pub(crate) fn left_out(kind: u8) {
 
 /// The line logged with the frame line, `left` dispatches left out over
 /// `frames` frames and `known` programs seen, by part.
-fn frame_line(left: [u64; 3], frames: f64, known: [u64; 3]) -> String {
-    let [resolve, activate, shadow] = left.map(|n| n as f64 / frames.max(1.0));
+fn frame_line(left: [u64; 4], frames: f64, known: [u64; 4]) -> String {
+    let [resolve, activate, shadow, caches] = left.map(|n| n as f64 / frames.max(1.0));
     format!(
         "ray passes left out while the BVH builder is held back (WINMAC_RAY_SKIP): \
-         {resolve:.1} CS_RaytracingResolve, {activate:.1} CS_ScreenProbes_ActivateRays and \
-         {shadow:.1} shadow-ray dispatches/frame; programs known {}, {} and {}",
-        known[0], known[1], known[2]
+         {resolve:.1} CS_RaytracingResolve, {activate:.1} CS_ScreenProbes_ActivateRays, \
+         {shadow:.1} shadow-ray and {caches:.1} light-cache dispatches/frame; programs known {}, {}, {} and {}",
+        known[0], known[1], known[2], known[3]
     )
 }
 
@@ -579,7 +636,57 @@ mod tests {
         assert!(!start_line(ACTIVATE).unwrap().contains("RaytracingResolve"));
         let shadow = start_line(SHADOW).unwrap();
         assert!(shadow.contains("shadow rays") && !shadow.contains("Resolve"), "{shadow}");
-        let line = frame_line([3_160, 10, 25], 10.0, [278, 1, 2]);
-        assert!(line.contains(" 316.0 CS_RaytracingResolve, 1.0 CS_ScreenProbes_ActivateRays and 2.5 shadow-ray dispatches/frame; programs known 278, 1 and 2"), "{line}");
+        let line = frame_line([3_160, 10, 25, 330], 10.0, [278, 1, 2, 33]);
+        assert!(line.contains(" 316.0 CS_RaytracingResolve, 1.0 CS_ScreenProbes_ActivateRays, 2.5 shadow-ray and 33.0 light-cache dispatches/frame; programs known 278, 1, 2 and 33"), "{line}");
+        assert!(start_line(CACHES).unwrap().contains("light caches"));
+    }
+
+    /// mac: the light caches are left out only when they are named: not by
+    /// the default, not by `1`, and beside the default's parts.
+    #[test]
+    fn the_light_caches_are_left_out_only_by_name() {
+        assert_eq!(on_here(None).0 & CACHES, 0);
+        assert_eq!(DEFAULT & CACHES, 0);
+        assert_eq!(parts(Some("1")).0 & CACHES, 0);
+        assert_eq!(parts(Some("caches")), (CACHES, true));
+        assert_eq!(on_here(Some("activate,shadow,caches")), (DEFAULT | CACHES, true));
+        // Hardware rays need them; the other parts stay as asked.
+        assert_eq!(with_rays(DEFAULT | CACHES, Some("1")), DEFAULT);
+        assert_eq!(with_rays(DEFAULT | CACHES, Some("0")), DEFAULT | CACHES);
+        assert_eq!(with_rays(DEFAULT | CACHES, None), DEFAULT | CACHES);
+    }
+
+    /// mac: 33 whole hashes in order (the search needs it), each found; one
+    /// that is not listed is nothing, and neither are the two programs that
+    /// reset the caches' counters: without them a frame grows without end.
+    #[test]
+    fn the_light_caches_are_known_by_their_hashes() {
+        assert!(CACHE_PROGRAMS.is_sorted_by(|a, b| a < b));
+        for hash in CACHE_PROGRAMS {
+            assert!(hash.len() == 16 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "{hash}");
+            assert_eq!(cache_kind(hash, b"anything"), CACHES);
+        }
+        for hash in ["da2fdff4709c3189", "b0dacb40e18deaeb", "0123456789abcdef", ""] {
+            assert_eq!(cache_kind(hash, b"anything"), 0, "{hash}");
+        }
+        // One a stand-in works after stays, listed or not.
+        for name in [crate::ambient_set::PROGRAM, crate::ambient_estimate_set::AIR_PROGRAM] {
+            assert_eq!(cache_kind(CACHE_PROGRAMS[0], name), 0);
+        }
+    }
+
+    /// mac: a listed program is remembered as one to leave out, and only a
+    /// compute one; its pipeline is then of that part.
+    #[test]
+    fn a_listed_program_makes_its_pipeline_one_to_leave_out() {
+        crate::ab::force(Some(crate::ab::parse("WINMAC_RAY_SKIP=caches:10").unwrap()), false);
+        note_program("compute", CACHE_PROGRAMS[1], b"container");
+        note_program("pixel", CACHE_PROGRAMS[2], b"container");
+        note_program("compute", "0123456789abcdef", b"container");
+        let kinds = [CACHE_PROGRAMS[1], CACHE_PROGRAMS[2], "0123456789abcdef"].map(|h| kind([h].into_iter()));
+        crate::ab::force(None, false);
+        if on() == 0 {
+            assert_eq!(kinds, [CACHES, 0, 0]);
+        }
     }
 }
