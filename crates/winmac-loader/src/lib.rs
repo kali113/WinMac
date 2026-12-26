@@ -74,6 +74,8 @@ pub mod amd_sites;
 pub use insertq::translate_insertq;
 pub mod scene;
 #[cfg(windows)]
+pub mod texture_records;
+#[cfg(windows)]
 mod rewrite;
 #[cfg(windows)]
 mod windows;
