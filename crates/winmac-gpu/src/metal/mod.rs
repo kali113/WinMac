@@ -27,6 +27,9 @@ pub(crate) mod rt;
 pub(crate) mod stream;
 #[cfg(windows)]
 pub(crate) mod texture;
+// Which waits between compute jobs are needed.
+#[cfg(windows)]
+pub(crate) mod waits;
 // `WINMAC_WIRE_OVERLAY`: overhead wires drawn again at output resolution after the upscale.
 #[cfg(windows)]
 pub(crate) mod wire_overlay;
@@ -1226,6 +1229,7 @@ impl Metal {
             crate::descriptor::metal::null_views_log(frames);
             crate::descriptor::metal::make_kinds_log(frames);
             crate::descriptor::metal::buffer_cache_log(frames);
+            waits::log(frames);
             tracing::info!(
                 frame,
                 fps = format_args!("{:.2}", frames / seconds),

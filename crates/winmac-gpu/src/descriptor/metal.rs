@@ -880,6 +880,12 @@ impl MetalHeap {
         self.handle
     }
 
+    /// The record slot `index` was made from (generation << 32 | index; 0: null, never made or past the heap):
+    /// what the GPU finds there, whatever the title has written since.
+    pub(crate) fn key(&self, index: u32) -> u64 {
+        self.keys.get(index as usize).map_or(0, |k| k.load(Ordering::Acquire))
+    }
+
     /// Entry `index` as it is now and its dword of the view-stride table, for a log line
     /// (`crate::shader_replace::logs_views`).
     pub(crate) fn peek(&self, index: usize) -> Option<(Entry, u32)> {

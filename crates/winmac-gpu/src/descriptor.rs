@@ -1357,7 +1357,7 @@ static VIEWS: std::sync::LazyLock<std::sync::RwLock<Views>> = std::sync::LazyLoc
         free: Vec::new(),
     })
 });
-const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+pub(crate) const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 
 /// mac: since the last views line ([`log_views`]): waits for [`VIEWS`] that
 /// was not free, shared and alone, and their nanoseconds; new table
