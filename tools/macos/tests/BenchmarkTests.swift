@@ -14,8 +14,8 @@ struct BenchmarkTests {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(json.utf8).write(to: url)
         }
-        func run(_ name: String, _ fps: Double, _ hour: Int, scene: String = "one", version: Int = 1, valid: Bool = true) -> String {
-            #"{"name":"\#(name)","utc":"2026-12-24T\#(hour):00:00+00:00","valid":\#(valid),"comparable":\#(valid),"reasons":[],"fps":\#(fps),"windows":{"fps_min":20.5,"hitches":1},"scene":{"id":"\#(scene)","version":\#(version),"name":"One","seconds":60},"switches":{"RAYS":"1"},"series":[[5,28.5],[10,27],[1]]}"#
+        func run(_ name: String, _ fps: Double, _ hour: Int, scene: String = "one", version: Int = 1, valid: Bool = true, comparable: Bool? = nil) -> String {
+            #"{"name":"\#(name)","utc":"2026-12-24T\#(hour):00:00+00:00","valid":\#(valid),"comparable":\#(comparable ?? valid),"reasons":[],"fps":\#(fps),"windows":{"fps_min":20.5,"hitches":1},"scene":{"id":"\#(scene)","version":\#(version),"name":"One","seconds":60},"switches":{"RAYS":"1"},"series":[[5,28.5],[10,27],[1]]}"#
         }
         try save("one/runs/a", run("a", 28.4, 10))
         try save("one/runs/b", run("b", 27.2, 11))
@@ -24,9 +24,10 @@ struct BenchmarkTests {
         try save("two/runs/d", run("d", 40, 14, scene: "two"))
         try save("one/runs/v2", run("v2", 40, 15, version: 2))
         try save("one/runs/old", #"{"name":"old","fps":26,"valid":true}"#)
+        try save("one/runs/disturbed", run("disturbed", 31, 16, comparable: false))
         try save("one/runs/junk", "not json")
         let runs = BenchmarkStore.runs(in: temp.appendingPathComponent("runs-root"))
-        precondition(runs.map { $0.result.name } == ["v2", "d", "stopped", "c", "b", "a", "old"], "\(runs.map { $0.result.name ?? "?" })")
+        precondition(runs.map { $0.result.name } == ["disturbed", "v2", "d", "stopped", "c", "b", "a", "old"], "\(runs.map { $0.result.name ?? "?" })")
         func get(_ name: String) -> BenchmarkRun { runs.first { $0.result.name == name }! }
         precondition(get("a").points.count == 2 && get("a").result.date != nil && !get("stopped").result.scored)
 
@@ -34,6 +35,8 @@ struct BenchmarkTests {
         precondition(Comparison(a: get("a"), b: get("c")).title == "A is faster" && Comparison(a: get("c"), b: get("a")).title == "B is faster")
         precondition(Comparison(a: get("a"), b: get("d")).title == "Different scenes" && Comparison(a: get("a"), b: get("v2")).title == "Different scenes")
         precondition(Comparison(a: get("a"), b: get("stopped")).title == "No score to compare")
+        precondition(!get("disturbed").result.scored && Comparison(a: get("a"), b: get("disturbed")).title == "No score to compare")
+        precondition(get("disturbed").result.noScore == "The route was disturbed or the game was paused")
         precondition(Comparison(a: get("a"), b: get("a")).title == "Choose two different runs")
 
         var one = BenchmarkResult(), two = BenchmarkResult()

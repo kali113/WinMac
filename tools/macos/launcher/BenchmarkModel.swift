@@ -58,7 +58,12 @@ struct BenchmarkResult: Codable, Equatable {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     } }
-    var scored: Bool { valid == true && (fps ?? 0) > 0 }
+    /// Runs from before the route and pauses counted say `valid` for one that cannot be compared.
+    var scored: Bool { valid == true && comparable != false && (fps ?? 0) > 0 }
+    var noScore: String {
+        guard let reasons, !reasons.isEmpty else { return valid == true ? "The route was disturbed or the game was paused" : "It was stopped" }
+        return reasons.joined(separator: ". ")
+    }
 }
 
 struct BenchmarkRun: Identifiable, Equatable {

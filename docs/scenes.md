@@ -20,7 +20,8 @@ is `~/Library/Application Support/WinMac/Benchmarks/<scene id>/runs/<date>-<name
   `WINMAC_*` switch and `RAYS` from the environment as it is instead, and adds only what the benchmark needs.
 - A scene file needs `<file>.sig` beside it. `--unsigned` plays one of your own without a signature.
 - Compare only results with the same scene **and** version. Two equal runs differ by about 1.5 fps, so run A, B, A, B.
-- The run gets no score when the game was paused, the route was missed or the GPU reported an error.
+- The run gets no score when the game was paused, the route was missed or disturbed (more than 10 m away from it, or a
+  hard crash), or the GPU reported an error. The report says which, and keeps its numbers.
 
 ## The file
 
