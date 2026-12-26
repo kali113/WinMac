@@ -1290,6 +1290,22 @@ pub(crate) fn code_table_loads() -> bool {
     })
 }
 
+/// Whether scalar loads at constant offsets from constant buffers in
+/// descriptor tables read them as constant buffers
+/// (`winmac_shader::emit::Options::fast_constants`):
+/// `WINMAC_FAST_CONSTANTS=1`, native Metal backend only. Off by default:
+/// not measured on any Apple family.
+pub(crate) fn fast_constants() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("WINMAC_FAST_CONSTANTS").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("WINMAC_FAST_CONSTANTS=1: constants in descriptor tables are read as constant buffers where that gives the same values");
+        }
+        on
+    })
+}
+
 /// Whether a read of title memory that crosses onto the next 64 KiB page
 /// reads that page's copy (`winmac_shader::emit::Options::cross_page_reads`):
 /// `WINMAC_CROSS_PAGE_READS=1`. Off by default: the dwords past the first page then read

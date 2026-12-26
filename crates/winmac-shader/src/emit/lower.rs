@@ -30,6 +30,7 @@ mod bvh;
 mod code_table;
 mod cube_array;
 pub use cube_array::reads_cube_array;
+mod constants;
 mod pages;
 mod exchange;
 mod f16_lean;
@@ -64,6 +65,7 @@ pub(crate) use mac::take_uav_size_queries;
 #[cfg(test)]
 pub(crate) use quad_swap::{QuadForm, quad_form, swizzle_pattern};
 pub(crate) use code_table::take_code_table_loads;
+pub(crate) use constants::take_constant_loads;
 pub(crate) use together::together_blocks;
 pub(crate) use uav_order::{set_halves_order, take_halves_order};
 #[cfg(test)]
@@ -470,6 +472,7 @@ struct Lower<'a> {
     /// term), by base value, byte offset, dword, offset register, sampler
     /// heap and properties ([`Lower::entry_address`]).
     entry_handles: Map<(EntryAddress, u8, bool, (u32, u32)), V>,
+    constant_views: Vec<constants::ConstantView>,
     /// Handles of descriptors chosen by control flow, made in their join
     /// block, by the choice (its `Debug` text), sampler heap and properties.
     join_handles: Map<(String, bool, (u32, u32)), V>,
@@ -1132,6 +1135,7 @@ impl<'a> Lower<'a> {
             waterfall_loads: x.res.waterfall.loads.iter().copied().collect(),
             handles: Map::default(),
             entry_handles: Map::default(),
+            constant_views: Vec::new(),
             join_handles: Map::default(),
             edges: Map::default(),
             exported: vec![false; p.blocks.len()],
@@ -5141,10 +5145,21 @@ impl<'a> Lower<'a> {
         // host's constant buffer views need 256-byte alignment, the title's
         // 16 (module notes, "Constant buffers in the heap").
         let heap_constants = kind.is_none() && self.is_heap_direct(src);
+        if heap_constants {
+            constants::count_heap_load();
+        }
         // So is constant data in a table: the title's slot holds a raw view
         // of it, so tables need no copies of their own per draw.
         let table_constants =
             matches!(kind, Some(u) if u.kind == ResourceType::Cbv && u.root == RootType::Table);
+        if table_constants
+            && let Some(dwords) = self.table_constant_dwords(site, src, addr, count, cache.glc)?
+        {
+            for (k, x) in dwords.into_iter().enumerate() {
+                self.write(inst, Reg::S(code + k as u8), x, None);
+            }
+            return Ok(());
+        }
         let srv = heap_constants
             || table_constants
             || matches!(kind, Some(u) if u.kind == ResourceType::Srv);

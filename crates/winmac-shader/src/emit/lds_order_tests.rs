@@ -45,6 +45,7 @@ const ORDER: Mac = Mac {
     whole_wave: false,
     whole_wave_no_lds: false,
     code_table_loads: false,
+    fast_constants: false,
     cross_page_reads: false,
     frame_seconds_at: None,
     uniform_strict: false,

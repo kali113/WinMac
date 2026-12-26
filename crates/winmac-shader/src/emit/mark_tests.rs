@@ -272,3 +272,56 @@ fn heap_reads_by_a_table_are_the_hosts() {
     // The table's slot holds a buffer view (its stride word), then its dword.
     assert_eq!(asked, [Load::Stride { offset: 8 }, Load::Heap { index: 2, offset: 16 }]);
 }
+
+/// Mac: an image load of the texture view whose heap byte offset the
+/// program reads from byte 20 of a constant buffer in a descriptor table.
+fn heap_read_by_constant(mac: lower::Mac) -> lower::Lowered {
+    let mut w = vec![s_mov_b32(5, ZERO as u8), s_mov_b32(7, ZERO as u8)];
+    w.extend(s_load(2, 8, 6, 0)); // s_load_dwordx4 s[8:11], s[6:7], 0
+    w.push(S_WAITCNT_ALL);
+    w.extend(s_load(8, 12, 8, 20)); // s_buffer_load_dword s12, s[8:11], 20
+    w.push(S_WAITCNT_ALL);
+    // s_load_dwordx8 s[16:23], s[4:5], s12
+    w.extend([0x3D << 26 | 3 << 18 | 16 << 6 | 4 >> 1, 12 << 25]);
+    w.push(S_WAITCNT_ALL);
+    w.extend((0..2).map(|v| v_mov_b32(v, ZERO)));
+    // image_load v[2:5], v[0:1], s[16:23] dmask:0xf dim:2D unorm
+    w.extend([0xF000_1F08, 0x0004_0200]);
+    w.push(S_WAITCNT_ALL);
+    w.push(S_ENDPGM);
+    let cbv = UsedResource {
+        kind: ResourceType::Cbv,
+        root: RootType::Table,
+        table_offset_dwords: 0,
+        lower_bound: 0,
+        stride: 0,
+        dwords: 4,
+        user_data: 6,
+        slot: 1,
+    };
+    let layout = vec![param(RootType::ResourceHeap, 4, 1, 0), param(RootType::Table, 6, 1, 1)];
+    lower_mac(&w, layout, vec![cbv], true, mac)
+}
+
+/// Mac: with table constants read as constant buffers
+/// (`Mac::fast_constants`) the host still works out the texture's index,
+/// from the same dword of the same view.
+#[test]
+fn fast_constants_keep_the_hosts_heap_reads() {
+    use super::host_slot::{Load, run_with};
+    let _ = lower::take_constant_loads();
+    for fast_constants in [false, true] {
+        let l = heap_read_by_constant(lower::Mac { host_read_marks: true, fast_constants, ..Default::default() });
+        assert_eq!(lower::take_constant_loads()[..2], [1, 0]);
+        assert!(l.shape.atomics.is_empty() && !l.view_marks, "{:?}", l.shape);
+        assert_eq!(l.host_reads.len(), 1, "{:?}", l.host_reads);
+        let mut asked = Vec::new();
+        // The table is at heap byte 3 * 32.
+        let slot = run_with(&l.host_reads[0], &[0, 0, 0, 0, 0, 0, 3 * 32, 0], &mut |load| {
+            asked.push(load);
+            Some(7 * 32)
+        });
+        assert_eq!(slot, Some(7), "{:?}", l.host_reads);
+        assert_eq!(asked, [Load::Heap { index: 3, offset: 20 }]);
+    }
+}

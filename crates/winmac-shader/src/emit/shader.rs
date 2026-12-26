@@ -189,6 +189,10 @@ pub const NULL_STRUCTURE_VIEW: u32 = HEAP_VIEWS - 4;
 pub const MESH_VERTICES: u32 = 3;
 /// The register of its indices: `u4` in [`MEMORY_SPACE`].
 pub const MESH_INDICES: u32 = 4;
+/// The heap index of a view of memory that is always there, whatever it
+/// holds: what `lower::constants` reads in place of an empty constant
+/// buffer, before it gives 0 (native Metal backend only).
+pub const READABLE_VIEW: u32 = HEAP_VIEWS - 5;
 /// The view-mark table's register: `t2` (a raw root SRV) in
 /// [`MEMORY_SPACE`] (`emit`, "Write marks").
 pub const VIEW_MARKS: u32 = 2;
@@ -942,9 +946,13 @@ impl Shader {
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
+        #[cfg(test)]
+        opt::views::note(&self.m);
         if passes != 0 {
             self.m.optimise(passes);
         }
+        #[cfg(test)]
+        opt::views::note(&self.m);
         // Mac (`Options::first_reads`): after them, so that what they leave out keeps no read.
         let compute = self.threads.is_some() && self.mesh.is_none() && self.gs.is_none();
         let first_reads = compute && FIRST_READS.get().0;
