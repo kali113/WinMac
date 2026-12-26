@@ -47,11 +47,11 @@ enum Values {
 
 /// The switches a form may set, in the order a form is written.
 pub(crate) const SWITCHES: &[Switch] = &[
-    // Every clean-up pass is exact, in any choice of them: 255 is each pass there is.
+    // Every clean-up pass is exact, in any choice of them. All there are, with the two that run only when named.
     Switch {
         name: "SHADER_CLEAN_PASSES",
         exact: true,
-        values: Values::Bits(255),
+        values: Values::Bits(255 | winmac_shader::emit::clean::RANGE),
         get: |o| o.shader_clean,
         set: |o, v| o.shader_clean = v,
     },
@@ -90,6 +90,34 @@ pub(crate) const SWITCHES: &[Switch] = &[
         values: Values::Only(1),
         get: |o| u32::from(o.halves_fast_first),
         set: |o, v| o.halves_fast_first = v != 0,
+    },
+    Switch {
+        name: "TEXTURE_WIDTH_WATERFALL",
+        exact: true,
+        values: Values::Only(1),
+        get: |o| u32::from(o.texture_width_waterfall),
+        set: |o, v| o.texture_width_waterfall = v != 0,
+    },
+    Switch {
+        name: "GUARDED_TEXTURE_WATERFALL",
+        exact: true,
+        values: Values::Only(1),
+        get: |o| u32::from(o.guarded_texture_waterfall),
+        set: |o, v| o.guarded_texture_waterfall = v != 0,
+    },
+    Switch {
+        name: "LDS_BOUNDS_ELISION",
+        exact: true,
+        values: Values::Only(1),
+        get: |o| u32::from(o.lds_bounds_elision),
+        set: |o, v| o.lds_bounds_elision = v != 0,
+    },
+    Switch {
+        name: "WAVE64_BALLOT_REUSE",
+        exact: true,
+        values: Values::Only(1),
+        get: |o| u32::from(o.wave64_ballot_reuse),
+        set: |o, v| o.wave64_ballot_reuse = v != 0,
     },
     Switch {
         name: "HALVES_GROUP_SKIP",
@@ -375,7 +403,7 @@ mod tests {
     const A: &str = "0123456789abcdef";
     const B: &str = "fedcba9876543210";
 
-    /// The launcher's options, as far as forms go.
+    /// Every switch a form may set, on.
     fn run() -> Options {
         Options {
             shader_clean: 223,
@@ -384,6 +412,10 @@ mod tests {
             fast_flush: true,
             f16_lean: true,
             halves_fast_first: true,
+            texture_width_waterfall: true,
+            guarded_texture_waterfall: true,
+            lds_bounds_elision: true,
+            wave64_ballot_reuse: true,
             halves_group_skip: true,
             dxil_fast_math: true,
             fast_minmax: true,

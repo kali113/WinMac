@@ -42,9 +42,10 @@ run and check the frame rate with and without the file.
 ## What it may choose
 
 Only the picture's speed may change. Switches whose two values give the same bits go either way:
-`SHADER_CLEAN_PASSES`, `FAST_MATH`, `FAST_FLUSH`, `F16_LEAN`, `HALVES_FAST_FIRST`. The ones that relax results can only be
-turned off for a program, never on: `SHADER_OPT`, `HALVES_GROUP_SKIP`, `DXIL_FAST_MATH`, `FAST_MINMAX`,
-`FAST_LEGACY_MUL`, `NATIVE_F16`, `F16_HOST`.
+`SHADER_CLEAN_PASSES`, `FAST_MATH`, `FAST_FLUSH`, `F16_LEAN`, `HALVES_FAST_FIRST`, `TEXTURE_WIDTH_WATERFALL`,
+`GUARDED_TEXTURE_WATERFALL`, `LDS_BOUNDS_ELISION`, `WAVE64_BALLOT_REUSE`. The ones that relax results can only be turned
+off for a program, never on: `SHADER_OPT`, `HALVES_GROUP_SKIP`, `DXIL_FAST_MATH`, `FAST_MINMAX`, `FAST_LEGACY_MUL`,
+`NATIVE_F16`, `F16_HOST`.
 
 ## When a file stops counting
 
