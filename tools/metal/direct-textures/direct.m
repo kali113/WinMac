@@ -118,7 +118,7 @@ int main(void) { @autoreleasepool {
     if (!compare) { printf("setup: %s\n", error.localizedDescription.UTF8String); return 1; }
 
     // One step of the arena, and its pages a second time at an address of the process, as the title sees them.
-    const u64 step = 4 << 20;
+    const u64 step = 16 << 20;
     struct placed_args made = { .op = 3, .size = step };
     direct_textures(&made);
     if (!made.ok) { printf("FAIL no shared placement heap with a buffer over it\n"); return 1; }

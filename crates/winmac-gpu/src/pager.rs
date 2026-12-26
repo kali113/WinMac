@@ -139,7 +139,9 @@ pub fn read_enqueued(at: usize, len: usize) {
         return;
     }
     // `WINMAC_DIRECT_TEXTURES`: a texture the GPU reads there ends before the read writes over it.
-    crate::metal::direct::overwritten(at, len);
+    if in_gpu_half(at) {
+        crate::metal::direct::overwritten(at, len);
+    }
     READS.lock().unwrap_or_else(|e| e.into_inner()).push((at, len));
     READS_NOW.fetch_add(1, Relaxed);
 }
@@ -176,6 +178,12 @@ pub(crate) fn in_arena(at: usize, len: usize) -> bool {
     size != 0 && at >= base && at.checked_add(len).is_some_and(|end| end <= base + size)
 }
 
+/// Whether `at`, in the arena, lies in its GPU half (as [`State::new`] halves it).
+fn in_gpu_half(at: usize) -> bool {
+    let (base, pages) = (ARENA[0].load(Relaxed), (ARENA[1].load(Relaxed) / PAGE) as u32);
+    at.wrapping_sub(base) >= (pages / 2 / STEP_PAGES * STEP_PAGES) as usize * PAGE
+}
+
 /// The address in the arena of `at`, which the title may name in its GPU window ([`WINDOW_B`]); any
 /// other as it is.
 pub(crate) fn arena_address(at: usize) -> usize {
@@ -205,6 +213,28 @@ pub(crate) fn placing(at: usize, len: usize) -> Option<crate::metal::direct::Pla
 /// Whether a texture still holds the buffer of the step at `at` (`WINMAC_DIRECT_TEXTURES`).
 fn held(at: usize) -> bool {
     HEAPS.lock().unwrap_or_else(|e| e.into_inner()).get(&at).is_some_and(|h| Arc::strong_count(h) > 1)
+}
+
+/// The empty steps kept for a texture in them when the reaper last looked.
+static HELD_STEPS: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn held_steps() -> usize {
+    HELD_STEPS.load(Relaxed)
+}
+
+/// Whether the title has memory at `at` handed out; none while the allocator is at work (nothing waits
+/// for it here).
+pub(crate) fn handed_out(at: usize) -> Option<bool> {
+    let st = match STATE.try_lock() {
+        Ok(st) => st,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let Some(st) = st.as_ref() else { return Some(false) };
+    let Some(page) = st.page_of(arena_address(at)) else { return Some(false) };
+    let slot = (arena_address(at) - st.address(page)) / SLOT;
+    let small = st.small.get(&page).is_some_and(|s| s.used & 1 << slot != 0);
+    Some(small || st.blocks.range(..=page).next_back().is_some_and(|(&first, b)| page < first + (1 << b.order)))
 }
 
 /// The front end replaced the pager's entry points; `title` is where the
@@ -976,8 +1006,11 @@ impl State {
         let mut due = Vec::new();
         let empty = |s: &Step| s.committed && !s.decommitting && s.live == 0;
         // One a texture still lies in stays until the texture is gone (`WINMAC_DIRECT_TEXTURES`).
+        let holding: Vec<bool> =
+            (0..self.steps.len()).map(|step| empty(&self.steps[step]) && held(self.step_range(step).0)).collect();
+        HELD_STEPS.store(holding.iter().filter(|&&h| h).count(), Relaxed);
         let idle = (0..self.steps.len())
-            .filter(|&step| empty(&self.steps[step]) && !held(self.step_range(step).0))
+            .filter(|&step| empty(&self.steps[step]) && !holding[step])
             .filter_map(|step| Some((self.steps[step].idle.filter(|&since| since <= before)?, step)))
             .collect();
         let keep = keep_steps();
@@ -1063,7 +1096,9 @@ impl State {
         self.counted = self.counted.saturating_sub(round64k(bytes));
         // The Metal ray-tracing structures named in the block end (`WINMAC_METAL_RT_FREE`).
         crate::metal::rt::released(address, PAGE << b.order);
-        crate::metal::direct::released(address, PAGE << b.order);
+        if kind == Kind::Gpu {
+            crate::metal::direct::released(address, PAGE << b.order);
+        }
         Some(b)
     }
 
@@ -1171,7 +1206,9 @@ impl State {
         s.used &= !mask;
         // The Metal ray-tracing structures named in the slots end (`WINMAC_METAL_RT_FREE`).
         crate::metal::rt::released(address, (n as usize) << 12);
-        crate::metal::direct::released(address, (n as usize) << 12);
+        if s.gpu {
+            crate::metal::direct::released(address, (n as usize) << 12);
+        }
         if s.used != 0 {
             let run = longest_free(s.used).1;
             let gpu = s.gpu;
@@ -2002,6 +2039,7 @@ fn reaper() {
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         if IDLE_STEPS.load(Relaxed) == 0 {
+            HELD_STEPS.store(0, Relaxed);
             continue;
         }
         let Some(before) = std::time::Instant::now().checked_sub(IDLE) else { continue };
@@ -2292,6 +2330,12 @@ mod tests {
         // SAFETY: as above.
         assert!(unsafe { alloc_map_locked(b.as_mut_ptr(), Locked::of(title)) }.is_ok());
         assert_eq!((destination(&b, 0), IDLE_STEPS.load(Relaxed), STEPS_COMMITTED.load(Relaxed)), (half, 0, 1));
+        // What the title has and what not, as `WINMAC_DIRECT_TEXTURES` asks.
+        assert_eq!([half, half + (2 << 20) - 1, half + (2 << 20), base].map(handed_out), [Some(true), Some(true), Some(false), Some(false)]);
+        assert_eq!([base, half - 1, half, half + STEP].map(in_gpu_half), [false, false, true, true]);
+        let held = state();
+        assert_eq!(std::thread::spawn(move || handed_out(half)).join().unwrap(), None, "not waited for");
+        drop(held);
         // No hand-out lies across a step's edge: a window around an address in the arena ends with its step.
         assert_eq!(within_step(half + 100, half - (8 << 20), half + (48 << 20)), (half, half + STEP));
         assert_eq!(within_step(base - 1, 0, usize::MAX), (0, usize::MAX), "outside the arena as it came");

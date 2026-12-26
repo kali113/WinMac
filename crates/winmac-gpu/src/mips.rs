@@ -1869,6 +1869,42 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
     l.memory as u64
 }
 
+/// Whether a loaded texture of `desc` ([`Loaded::desc`]) with `size` bytes can lie in the game's memory in the
+/// GPU's order: no is the title's own way for it, start to end ([`placed_plainly`]).
+pub fn can_take_loaded(desc: &[u32; 14], size: u64) -> bool {
+    #[cfg(windows)]
+    return crate::metal::direct::can_take(&mipcard::resource_desc(desc), size);
+    #[cfg(not(windows))]
+    {
+        let _ = (desc, size);
+        false
+    }
+}
+
+/// The title placed a loaded texture of `size` bytes at `memory` its own way.
+pub fn placed_plainly(memory: usize, size: u64) {
+    #[cfg(windows)]
+    crate::metal::direct::placed_plainly(memory, size as usize);
+    #[cfg(not(windows))]
+    let _ = (memory, size);
+}
+
+/// The texture at `handle` ([`is_loaded`]) has its bytes in the console's order again, for a reader that can
+/// only be served that way: the GPU gets a copy of its own.
+pub fn turn_back(handle: u64) {
+    #[cfg(windows)]
+    crate::metal::direct::overwritten(handle as usize, 1);
+    #[cfg(not(windows))]
+    let _ = handle;
+}
+
+/// The front end does not have the title's readers in place: no loaded texture is turned in this run. Call
+/// before the title runs.
+pub fn refuse_direct_textures() {
+    #[cfg(windows)]
+    crate::metal::direct::turn_off();
+}
+
 /// Whether the texture at `handle`, an address, has its bytes in the GPU's
 /// order ([`hand_out_loaded`]), so that its readers are to come here.
 pub fn is_loaded(handle: u64) -> bool {

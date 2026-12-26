@@ -236,10 +236,219 @@ fn a_read_into_part_of_it_finds_the_rest_in_the_consoles_order() {
     overwritten(m.at(0x8000), 0x100);
     assert!(!stands(m.at(0)) && stands(m.at(0x4_0000)));
     assert_eq!(m.all()[..len], back);
-    // Over all of the other: nothing is written before the read does it.
+    // Over all of the other: put back too, as the read may never come.
+    let back = covered(&planned(BC7, [256, 256], 9), &before[0x4_0000..]);
     overwritten(m.at(0x4_0000), len);
     assert!(!stands(m.at(0x4_0000)));
-    assert_eq!(m.all()[0x4_0000..0x4_0000 + own], turned[0x4_0000..0x4_0000 + own]);
+    assert_eq!(m.all()[0x4_0000..0x4_0000 + len], back);
+    assert_ne!(turned[0x4_0000..0x4_0000 + own], back[..own]);
+}
+
+/// A texture copied back lands in the console's order over all of what stands there, not over Apple's.
+#[test]
+fn a_texture_copied_back_lands_in_the_consoles_order() {
+    let m = Memory::new(1 << 20);
+    let p = planned(BC7, [256, 256], 9);
+    let (layout, len) = (p.layout.clone(), p.layout.size as usize);
+    let mut expected = covered(&p, &m.all());
+    m.stand(p, 0).unwrap();
+    let rows = noise(64 * 64 * 16, 5);
+    layout.tile(&mut expected, 0, 0, &rows, 64 * 16, rows.len()).unwrap();
+    crate::texback::land_first_level(&layout, m.at(0), &rows, 64 * 16);
+    assert!(!stands(m.at(0)));
+    assert!(m.all()[..len] == expected[..], "the levels not copied back are the title's, in its order");
+}
+
+/// Bytes the title wrote over a texture that ended unseen are not taken for Apple's order and turned about.
+#[test]
+fn a_read_over_bytes_already_written_leaves_them() {
+    let mut m = Memory::new(1 << 20);
+    let p = planned(BC7, [256, 256], 9);
+    let len = p.layout.size as usize;
+    m.stand(p, 0).unwrap();
+    let fresh = noise(len, 11);
+    m.write(0, &fresh);
+    overwritten(m.at(0x8000), 0x100);
+    assert!(!stands(m.at(0)));
+    assert!(m.all()[..len] == fresh[..]);
+}
+
+/// The GPU copied into the texture: what lies there is Apple's order still, whatever the checksum says.
+#[test]
+fn a_texture_the_gpu_wrote_is_not_turned_twice() {
+    let mut m = Memory::new(1 << 20);
+    let plan = || planned(BC7, [256, 256], 9);
+    let (len, own) = (plan().layout.size as usize, plan().order.size as usize);
+    m.stand(plan(), 0).unwrap();
+    let made = Placed::new(find(m.at(0)).unwrap());
+    // A reader before the copy, whose rows are not kept for the one after.
+    prefix(m.at(0), usize::MAX).unwrap();
+    let mut wrote = m.all()[..own].to_vec();
+    wrote.iter_mut().for_each(|b| *b ^= 0x3C);
+    made.gpu_wrote();
+    m.write(0, &wrote);
+    let mut back = m.all()[..len].to_vec();
+    plan().order.to_console(&plan().layout, &wrote, &mut back).unwrap();
+    let read = prefix(m.at(0), usize::MAX).unwrap();
+    assert!(read[..own] == covered(&plan(), &back)[..own]);
+
+    // Placed again: found as it lies.
+    m.stand(plan(), 0).unwrap();
+    assert!(m.all()[..own] == wrote[..]);
+    assert!(!made.ended());
+    // And put back once.
+    forget(m.at(0), len);
+    assert!(m.all()[..len] == read[..]);
+    // Its release is no sign of bytes written behind our back.
+    m.stand(plan(), 0).unwrap();
+    let r = find(m.at(0)).unwrap();
+    Placed::new(r.clone()).gpu_wrote();
+    wrote.iter_mut().for_each(|b| *b ^= 1);
+    m.write(0, &wrote);
+    assert!(r.sum_now() != r.sum && r.intact(), "the GPU's writes are expected");
+    released(m.at(0), len);
+}
+
+/// Slots of a texture that ended: made null once the GPU is done and the memory is the title's no longer, made
+/// anew at once where it has it still or again. No slot, nothing to do.
+#[test]
+fn slots_that_show_an_ended_texture_are_named_once() {
+    // A sync of another test takes what is due before one.
+    let _sync = crate::descriptor::exclusive_sync();
+    let m = Memory::new(4 << 20);
+    let plan = || planned(BC7, [256, 256], 9);
+    let len = plan().layout.size as usize;
+    let place = |at: usize| {
+        m.stand(plan(), at).unwrap();
+        Placed::new(find(m.at(at)).unwrap())
+    };
+    let mine = |due: Vec<(Arc<Record>, Sweep)>, made: &Placed| -> Vec<Sweep> {
+        due.into_iter().filter(|(r, _)| Arc::as_ptr(r) == made.record()).map(|(_, s)| s).collect()
+    };
+    // Given back while a slot shows it.
+    let made = place(0);
+    made.slot(true);
+    made.slot(true);
+    made.slot(false);
+    released(m.at(0), len);
+    assert!(mine(due(true, |_| Some(true)), &made).is_empty(), "a sync does not wait for the GPU, nor ask");
+    assert!(mine(due(false, |_| None), &made).is_empty(), "asked again later");
+    let at = m.at(0);
+    assert_eq!(mine(due(false, |a| (a == at).then_some(false)), &made), [Sweep::Null]);
+    assert!(mine(due(false, |_| Some(false)), &made).is_empty(), "once");
+    made.slot(false);
+
+    // The memory handed out again, to who knows what.
+    let made = place(0x4_0000);
+    made.slot(true);
+    released(m.at(0x4_0000), len);
+    assert_eq!(mine(due(false, |_| Some(true)), &made), [Sweep::Anew]);
+    made.slot(false);
+
+    // The same texture placed there again: before the next submission, whatever the GPU still runs.
+    let made = place(0x8_0000);
+    made.slot(true);
+    released(m.at(0x8_0000), len);
+    placed_plainly(m.at(0x8_0000), len);
+    assert_eq!(mine(due(true, |_| None), &made), [Sweep::Anew]);
+    made.slot(false);
+
+    // Put back for a read: the title has the memory still.
+    let made = place(0xC_0000);
+    made.slot(true);
+    overwritten(m.at(0xC_0000), 16);
+    assert_eq!(mine(due(true, |_| None), &made), [Sweep::Anew]);
+    made.slot(false);
+
+    // No slot: none. A slot that comes to show it after the end: named.
+    let made = place(0x10_0000);
+    released(m.at(0x10_0000), len);
+    assert!(mine(due(false, |_| Some(false)), &made).is_empty());
+    made.slot(true);
+    assert_eq!(mine(due(false, |_| Some(false)), &made), [Sweep::Null]);
+    made.slot(false);
+}
+
+/// The title gave a texture back and left its slots as they were: they let go of it, and with it of the step.
+#[test]
+fn a_step_goes_back_though_slots_are_never_written_again() {
+    use crate::descriptor::metal::{MetalHeap, sweep_ended};
+    let _sync = crate::descriptor::exclusive_sync();
+    let m = Memory::new(1 << 20);
+    let holds = || Arc::strong_count(&m.heap) > 1;
+    let len = planned(BC7, [256, 256], 9).layout.size as usize;
+    let place = |at: usize| {
+        m.stand(planned(BC7, [256, 256], 9), at).unwrap();
+        crate::metal::texture::tests::synthetic_direct(Placed::new(find(m.at(at)).unwrap()))
+    };
+    let heap = MetalHeap::bare(1024);
+    let (gone, stays) = (place(0), place(0x4_0000));
+    heap.show(3, 77, &gone);
+    heap.show(700, 78, &gone);
+    heap.show(4, 79, &stays);
+    released(m.at(0), len);
+    assert_eq!(heap.slot(3), (Some(77), true, 77, false));
+    let weak = Arc::downgrade(&gone);
+    drop(gone);
+    assert!(weak.upgrade().is_some(), "held by its slots alone");
+    assert_eq!(sweep_ended(due(false, |_| Some(false))), 2);
+    assert!(weak.upgrade().is_none(), "gone, and with it its hold of the step");
+    for slot in [3, 700] {
+        let (key, texture, view, again) = heap.slot(slot);
+        assert!(key.is_none() && !texture && view != 77 && view != 78 && !again, "null until the title names it: {:?}", heap.slot(slot));
+    }
+    assert_eq!(heap.slot(4), (Some(79), true, 79, false), "another's slot is not touched");
+
+    // Put back in the console's order while the title keeps the texture: made again at the next sync, from the
+    // same record, and shown as it is until then.
+    overwritten(m.at(0x4_0000), len);
+    assert!(stays.is_evicted());
+    assert_eq!(sweep_ended(due(true, |_| None)), 1);
+    assert_eq!(heap.slot(4), (None, true, 79, true));
+    drop(heap);
+    drop(stays);
+    assert!(!holds(), "nothing holds the step any more");
+}
+
+thread_local! {
+    /// What a test does each time its thread is about to take the lock that keeps every reader out.
+    static WRITING: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_writing() {
+    WRITING.with(|w| w.borrow_mut().as_mut().map(|w| w()));
+}
+
+/// Memory with no such texture is freed and read into without the lock that keeps every reader out, and a
+/// texture's bytes are turned before it is taken.
+#[test]
+fn readers_wait_for_no_turning_and_for_nothing_that_meets_no_texture() {
+    let m = Memory::new(1 << 20);
+    m.stand(planned(BC7, [256, 256], 9), 0).unwrap();
+    WRITING.set(Some(Box::new(|| panic!("nothing stands there"))));
+    released(m.at(0x8_0000), 0x1_0000);
+    overwritten(m.at(0x8_0000), 0x1_0000);
+    placed_plainly(m.at(0x8_0000), 0x1_0000);
+    // Found as it lies: neither.
+    m.stand(planned(BC7, [256, 256], 9), 0).unwrap();
+
+    let p = planned(BC1, [256, 256], 9);
+    let (offset, own) = (0x9_0000, p.order.size as usize);
+    let mut turned = vec![0; own];
+    turned.copy_from_slice(&m.all()[offset..offset + own]);
+    p.order.from_console(&p.layout, &m.all()[offset..offset + p.layout.size as usize], &mut turned).unwrap();
+    let (at, times) = (m.at(offset), std::rc::Rc::new(std::cell::Cell::new(0)));
+    let seen = times.clone();
+    WRITING.set(Some(Box::new(move || {
+        // SAFETY: the test's own memory, which nothing writes now.
+        assert!(unsafe { std::slice::from_raw_parts(at as *const u8, own) } == turned, "turned before the lock");
+        seen.set(seen.get() + 1);
+    })));
+    m.stand(p, offset).unwrap();
+    assert_eq!(times.get(), 1);
+    WRITING.set(None);
+    assert!(stands(m.at(offset)));
+    released(m.at(0), 1 << 20);
 }
 
 #[test]
@@ -338,4 +547,5 @@ fn the_line_says_what_stands_and_why_others_do_not() {
     let line = said(10.0, 3, 5 << 20);
     assert!(line.starts_with("textures in the game's memory: 3 (5.0 MB)"), "{line}");
     assert!(line.contains("size "), "{line}");
+    assert!(line.contains("empty steps they hold 0"), "{line}");
 }

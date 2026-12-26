@@ -659,6 +659,9 @@ fn land_raw(
         return;
     }
     let mut tiled = vec![0u8; ticket.end - ticket.at];
+    // `WINMAC_DIRECT_TEXTURES`: a texture in the GPU's order there ends, its bytes in the console's again, before
+    // they are read and written in the console's.
+    crate::metal::direct::overwritten(ticket.at, tiled.len());
     // The bytes no subresource covers keep the title's; a page not
     // committed fails the read, and nothing lands.
     if !crate::host::read_into(ticket.at as *const u8, &mut tiled) {
@@ -680,6 +683,14 @@ fn land_raw(
     } else {
         count(STALE, 1);
     }
+}
+
+/// [`land_raw`] of the first level alone, `linear` its rows of `pitch` bytes, over a texture of one slice.
+#[cfg(all(test, windows))]
+pub(crate) fn land_first_level(layout: &winmac_formats::texture::Layout, at: usize, linear: &[u8], pitch: u32) {
+    let sub = Sub { offset: 0, pitch, rows: linear.len() as u32 / pitch, depth: 1 };
+    let ticket = TICKETS.track(1, at, at + layout.size as usize);
+    land_raw(&ticket, layout, layout.desc.mips, &[sub], linear.as_ptr() as usize, linear.len());
 }
 
 /// A Metal texture written by shaders/passes that will be copied back into

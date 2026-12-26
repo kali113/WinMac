@@ -626,6 +626,8 @@ static STALE: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
 /// new pool), and lets those go that nothing else holds. A heap the new
 /// layout did not fit in goes back to the system with the last of them.
 fn evict_stale_pool() {
+    // Slots the title left showing a texture whose memory it gave back let go of it first.
+    crate::descriptor::metal::sweep_ended(super::direct::due(false, crate::pager::handed_out));
     // With `WINMAC_DIRECT_TEXTURES` alone the table is walked only where textures over title memory have ended.
     let walk = super::direct::take_ended() || super::poolheap::share();
     if !walk && STALE.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
@@ -1258,6 +1260,9 @@ pub(crate) fn note_view_made(t: &MetalTexture, level: Option<u32>) {
 /// ([`queue_upload`]). Whether the slot waits for an upload (always false
 /// without the switch).
 pub(crate) fn add_slot(t: &Arc<MetalTexture>) -> bool {
+    if let Some(d) = &t.direct {
+        d.slot(true);
+    }
     if t.target || t.card {
         return false;
     }
@@ -1320,6 +1325,9 @@ pub(crate) fn take_stale_binds() -> u64 {
 
 /// Records that a live descriptor-heap slot stopped viewing `t`.
 pub(crate) fn remove_slot(t: &MetalTexture) {
+    if let Some(d) = &t.direct {
+        d.slot(false);
+    }
     if !t.target && !t.card {
         let f = crate::frame::current();
         if t.last_used.load(Ordering::Relaxed) != f {
@@ -2914,6 +2922,11 @@ impl MetalTexture {
         self.direct.is_some()
     }
 
+    /// The record of its bytes in title memory, as `super::direct::due` names it (null: a texture of its own).
+    pub(crate) fn record(&self) -> *const super::direct::Record {
+        self.direct.as_ref().map_or(std::ptr::null(), super::direct::Placed::record)
+    }
+
     /// Out of `TEXTURES`, or its bytes in title memory are its no longer
     /// (`super::direct`): a kept entry of a view of it is not used again.
     pub(crate) fn is_evicted(&self) -> bool {
@@ -3929,6 +3942,9 @@ impl MetalTexture {
         self.written.store(crate::frame::current(), Ordering::Relaxed);
         self.gpu_written.store(true, Ordering::Relaxed);
         self.tried.store(true, Ordering::Relaxed);
+        if let Some(d) = &self.direct {
+            d.gpu_wrote();
+        }
     }
 
     /// Records into `stream` the upload of what the title wrote into the
@@ -4531,7 +4547,7 @@ impl MetalTexture {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -5088,6 +5104,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A texture over title memory, as [`make_as`] leaves one, with no Metal object.
+    pub(crate) fn synthetic_direct(placed: super::super::direct::Placed) -> Arc<MetalTexture> {
+        let mut t = synthetic_twin_plane(0, 256, 256);
+        let made = Arc::get_mut(&mut t).unwrap();
+        (made.target, made.card, made.direct) = (false, true, Some(placed));
+        made.gpu_written = AtomicBool::new(false);
+        t
     }
 
     fn synthetic_twin_plane(fmt: u64, w: u32, h: u32) -> Arc<MetalTexture> {

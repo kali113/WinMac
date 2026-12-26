@@ -33,15 +33,22 @@
 //! ([`patch`]).
 //!
 //! **When it ends** ([`Record`]): the allocator takes the chunk back
-//! ([`released`]), or a storage read is about to land in it ([`overwritten`];
-//! what the read leaves alone is put back in the console's order first). A
-//! Metal texture over an ended record is not found again
-//! (`super::texture`), and lives while a slot or a list holds it. It holds
-//! its step's buffer, so a step is given back only after it.
+//! ([`released`]), or something is about to write the title's bytes in it
+//! ([`overwritten`]: a storage read, a texture copied back; the texture's are
+//! put back in the console's order first, so that a write that never comes,
+//! or covers a part, leaves what the title had). A Metal texture over an
+//! ended record is not found again (`super::texture`), and lives while a
+//! slot or a list holds it. It holds its step's buffer, so a step is given
+//! back only after it; slots the title does not write again are therefore
+//! made to let go ([`due`], `crate::descriptor::metal::sweep_ended`).
+//!
+//! **The GPU writes one** only by a copy into it ([`Placed::gpu_wrote`]).
+//! What it wrote is in Apple's order as the rest is, but no checksum of it
+//! is known from then on.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use winmac_formats::apple::{ALIGN, Order};
 use winmac_formats::texture::{Desc, Dimension, Layout, Swizzle};
@@ -94,7 +101,9 @@ const PUT_BACK: usize = 5;
 const REBUILT: usize = 6;
 /// Since the start: chunks given back whose bytes were not what was laid there (expected 0).
 const CHANGED: usize = 7;
-const COUNTS: usize = 8;
+/// Heap slots made to let go of a texture that had ended.
+const SWEPT: usize = 8;
+const COUNTS: usize = 9;
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 /// Metal textures over title memory alive now, and their bytes: what private copies would take.
 static PLACED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -106,6 +115,9 @@ fn add(i: usize, n: u64) {
 /// The block sizes (8, 16 bytes) that are on: none without the switch, and
 /// each only after the device passed the check.
 fn classes() -> [bool; 2] {
+    if OFF.load(Relaxed) {
+        return [false; 2];
+    }
     static ON: OnceLock<[bool; 2]> = OnceLock::new();
     *ON.get_or_init(|| {
         if !crate::switch::on(SWITCH) {
@@ -130,6 +142,14 @@ fn classes() -> [bool; 2] {
         }
         on
     })
+}
+
+/// The front end could not put the title's readers in place ([`turn_off`]).
+static OFF: AtomicBool = AtomicBool::new(false);
+
+/// None is turned in this run, whatever the switch says: called before the title runs.
+pub(crate) fn turn_off() {
+    OFF.store(true, Relaxed);
 }
 
 /// Whether loaded textures may lie in the game's memory (`WINMAC_DIRECT_TEXTURES`, and the check passed).
@@ -157,8 +177,9 @@ fn args(format: u64, width: u32, height: u32, levels: u32, usage: u64) -> Textur
 fn check(element: u32) -> Result<(), String> {
     let m = super::metal().ok_or("no Metal device")?;
     let format = if element == 8 { format::mtl::BC1_RGBA } else { format::mtl::BC7_RGBA_UNORM };
-    // Whole chains, one level, tiles padded in both ways, one axis longer than the tile's.
-    for (width, height, levels) in [(256, 256, 9), (300, 200, 9), (96, 96, 1), (64, 512, 10), (1024, 128, 11)] {
+    // Whole chains, one level, tiles padded in both ways, one axis longer than the tile's, and one as large as the
+    // title's largest common ones (most of the check's time, some tens of milliseconds, said with the line above).
+    for (width, height, levels) in [(256, 256, 9), (300, 200, 9), (96, 96, 1), (64, 512, 10), (1024, 128, 11), (2048, 2048, 12)] {
         let what = |s: &str| format!("{width}x{height}, {levels} levels: {s}");
         let order = Order::new(width, height, levels, element).ok_or("no order")?;
         let a = args(format, width, height, levels, READ | VIEWS);
@@ -238,12 +259,24 @@ pub(crate) struct Record {
     size: usize,
     /// A checksum of some of the bytes as they were laid.
     sum: u64,
+    /// The GPU copied into it: `sum` says nothing any more.
+    written: AtomicBool,
     ended: AtomicBool,
+    /// It ended because the title gave the memory back.
+    freed: AtomicBool,
+    /// The heap slots that show a Metal texture over it.
+    shown: AtomicU32,
 }
 
 impl Record {
     pub(crate) fn ended(&self) -> bool {
-        self.ended.load(Acquire)
+        self.ended.load(SeqCst)
+    }
+
+    /// Whether its bytes are still Apple's order's, as laid or as the GPU left them. One the GPU wrote is
+    /// taken to be: the title's own writes there are told ([`released`], [`overwritten`]).
+    fn intact(&self) -> bool {
+        self.written.load(Acquire) || self.sum_now() == self.sum
     }
 
     fn end(&self) -> usize {
@@ -277,13 +310,14 @@ impl Record {
         sampled(unsafe { self.bytes(self.order.size as usize) })
     }
 
-    /// Puts the console's order back over Apple's bytes.
+    /// Puts the console's order back over Apple's bytes; where the GPU wrote, over the console's bytes behind
+    /// them too, whose blocks may be among those it wrote.
     fn put_back(&self) {
-        let own = self.order.size as usize;
         let bytes = self.console();
+        let len = if self.written.load(Acquire) { bytes.len() } else { self.order.size as usize };
         // SAFETY: the texture's own bytes, by the place.
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.place.heap.cpu_address() + self.place.offset) as *mut u8, own);
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (self.place.heap.cpu_address() + self.place.offset) as *mut u8, len);
         }
         add(PUT_BACK, 1);
     }
@@ -316,9 +350,13 @@ fn meeting(r: &Records, at: usize, len: usize) -> Vec<Arc<Record>> {
     r.range(..at.saturating_add(len)).rev().take_while(|(_, r)| r.end() > at).map(|(_, r)| r.clone()).collect()
 }
 
-/// Takes `r` out of the standing ones.
-fn drop_record(all: &mut Records, r: &Record) {
-    r.ended.store(true, Release);
+/// Takes `r` out of the standing ones. `freed`: the title gave its memory back.
+fn drop_record(all: &mut Records, r: &Arc<Record>, freed: bool) {
+    r.freed.store(freed, Release);
+    r.ended.store(true, SeqCst);
+    if r.shown.load(SeqCst) != 0 {
+        still_shown(r);
+    }
     ENDED_SINCE.store(true, Release);
     all.remove(&r.place.at);
     STANDING.store(all.len(), Release);
@@ -327,6 +365,88 @@ fn drop_record(all: &mut Records, r: &Record) {
     if last.as_ref().is_some_and(|(l, _)| l.place.at == r.place.at) {
         *last = None;
     }
+}
+
+/// Ended records heap slots still show, each with the submissions made by then, and whether what the slots
+/// show is to be made anew at once: the memory is the title's still, or again.
+static SHOWN: Mutex<Vec<(Weak<Record>, u64, bool)>> = Mutex::new(Vec::new());
+/// How many, and whether one is to be made anew: with none nothing is locked.
+static SHOWN_NOW: AtomicUsize = AtomicUsize::new(0);
+static ANEW: AtomicBool = AtomicBool::new(false);
+
+fn shown() -> std::sync::MutexGuard<'static, Vec<(Weak<Record>, u64, bool)>> {
+    SHOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `r` ended while slots show it, or a slot came to show it after.
+fn still_shown(r: &Arc<Record>) {
+    let mut list = shown();
+    if list.iter().any(|(w, ..)| std::ptr::eq(w.as_ptr(), Arc::as_ptr(r))) {
+        return;
+    }
+    let anew = !r.freed.load(Acquire);
+    list.push((Arc::downgrade(r), super::queue::pending_token(), anew));
+    SHOWN_NOW.store(list.len(), Release);
+    if anew {
+        ANEW.store(true, Release);
+    }
+}
+
+/// The title placed a texture at `[at, at + len)`: slots that still show an ended one there may be given
+/// the very view they had, which alone would not make them anew.
+fn placed_anew(at: usize, len: usize) {
+    if SHOWN_NOW.load(Acquire) == 0 {
+        return;
+    }
+    for (r, _, anew) in shown().iter_mut() {
+        if r.upgrade().is_some_and(|r| r.place.at < at + len && r.end() > at) {
+            *anew = true;
+            ANEW.store(true, Release);
+        }
+    }
+}
+
+/// What is to become of the slots that show an ended texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sweep {
+    /// Made again from the title's record of the slot, at the next sync.
+    Anew,
+    /// Made null, and made again when the title next writes or names the slot.
+    Null,
+}
+
+/// The ended records whose slots are to let go now. `sync`: before a submission's heap sync, those whose
+/// memory the title has alone; else those too that the GPU's submissions of their time are done with.
+/// `live`: whether the title has the memory at an address (none: not known now, asked again later).
+pub(crate) fn due(sync: bool, live: impl Fn(usize) -> Option<bool>) -> Vec<(Arc<Record>, Sweep)> {
+    if SHOWN_NOW.load(Acquire) == 0 || (sync && !ANEW.swap(false, AcqRel)) {
+        return Vec::new();
+    }
+    let mut due = Vec::new();
+    let mut list = shown();
+    list.retain(|(r, token, anew)| {
+        let Some(r) = r.upgrade().filter(|r| r.shown.load(SeqCst) != 0) else { return false };
+        let sweep = if *anew {
+            Sweep::Anew
+        } else if sync || !super::queue::token_finished(*token) {
+            return true;
+        } else {
+            match live(r.place.at) {
+                Some(true) => Sweep::Anew,
+                Some(false) => Sweep::Null,
+                None => return true,
+            }
+        };
+        due.push((r, sweep));
+        false
+    });
+    SHOWN_NOW.store(list.len(), Release);
+    due
+}
+
+/// `n` slots let go of textures that had ended.
+pub(crate) fn note_swept(n: u64) {
+    add(SWEPT, n);
 }
 
 /// What a description asks for, if such a texture can lie in title memory at all.
@@ -360,6 +480,18 @@ fn plan(desc: &ResourceDesc, size: u64, on: [bool; 2]) -> Result<Plan, Why> {
     Ok(Plan { args: args(d.format, width, height, levels, d.usage), layout, order })
 }
 
+/// Whether a loaded texture of `desc` with `size` bytes can qualify, wherever it lies; counted if not.
+pub(crate) fn can_take(desc: &ResourceDesc, size: u64) -> bool {
+    on() && plan(desc, size, classes()).map_err(|why| REFUSED[why as usize].fetch_add(1, Relaxed)).is_ok()
+}
+
+/// The title placed a loaded texture at `[memory, memory + size)` its own way, in the console's order.
+pub(crate) fn placed_plainly(memory: usize, size: usize) {
+    placed_anew(crate::pager::arena_address(memory), size);
+    // Of a texture that stays in the console's order: none stands there from now on.
+    forget(memory, size);
+}
+
 /// The bytes of a loaded texture of `desc` at `memory`, `size` of them, whole there in the console's
 /// order: turned where they lie if the texture qualifies. Whether they are.
 pub(crate) fn hand_out(desc: &ResourceDesc, memory: usize, size: u64) -> bool {
@@ -374,18 +506,18 @@ pub(crate) fn hand_out(desc: &ResourceDesc, memory: usize, size: u64) -> bool {
         let device = super::metal().and_then(|m| m.direct_size(&p.args));
         stand(p, place, size as usize, device)
     });
-    // A copy of its own made for what lay here before is not found again.
-    if done.is_ok() {
-        for at in crate::pager::names(memory) {
-            super::texture::forget_at(at as u64);
-        }
-    }
     match done {
-        Ok(()) => true,
+        Ok(()) => {
+            // A copy of its own made for what lay here before is not found again.
+            for at in crate::pager::names(memory) {
+                super::texture::forget_at(at as u64);
+            }
+            placed_anew(crate::pager::arena_address(memory), size as usize);
+            true
+        }
         Err(why) => {
             REFUSED[why as usize].fetch_add(1, Relaxed);
-            // Bytes the title laid here anew, of a texture that stays in the console's order.
-            forget(memory, size as usize);
+            placed_plainly(memory, size as usize);
             false
         }
     }
@@ -394,21 +526,33 @@ pub(crate) fn hand_out(desc: &ResourceDesc, memory: usize, size: u64) -> bool {
 /// The refused texture at `[memory, memory + size)`: a record still standing there is of a texture the
 /// title no longer has. Where its bytes are still as they were laid they are put back.
 fn forget(memory: usize, size: usize) {
-    if STANDING.load(Acquire) == 0 {
-        return;
-    }
-    let mut all = RECORDS.write().unwrap_or_else(|e| e.into_inner());
-    clear(&mut all, crate::pager::arena_address(memory), size);
+    clear(crate::pager::arena_address(memory), size);
+}
+
+/// Whether a record stands in `[at, at + len)`: most of what is asked about has none, and the lock that
+/// keeps every reader out is then not taken.
+fn any(at: usize, len: usize) -> bool {
+    STANDING.load(Acquire) != 0 && !meeting(&read(), at, len).is_empty()
+}
+
+fn write() -> std::sync::RwLockWriteGuard<'static, Records> {
+    #[cfg(test)]
+    tests::before_writing();
+    RECORDS.write().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Ends the records in `[at, at + len)`, whose bytes the title counts as the console's from now on:
 /// put back where nothing wrote over them.
-fn clear(all: &mut Records, at: usize, len: usize) {
-    for r in meeting(all, at, len) {
-        if r.sum_now() == r.sum {
+fn clear(at: usize, len: usize) {
+    if !any(at, len) {
+        return;
+    }
+    let mut all = write();
+    for r in meeting(&all, at, len) {
+        if r.intact() {
             r.put_back();
         }
-        drop_record(all, &r);
+        drop_record(&mut all, &r, false);
     }
 }
 
@@ -423,16 +567,15 @@ fn stand(p: Plan, place: Place, size: usize, device: Option<(u64, u64)>) -> Resu
     }
     let Plan { args, layout, order } = p;
     let (own, all_bytes) = (order.size as usize, layout.size as usize);
-    let mut all = RECORDS.write().unwrap_or_else(|e| e.into_inner());
     // Placed again with nothing read in between: the bytes are as they were laid.
-    if let Some(r) = all.get(&place.at)
-        && r.layout == layout
-        && r.sum_now() == r.sum
-    {
+    let standing = read().get(&place.at).cloned();
+    if standing.is_some_and(|r| r.layout == layout && r.intact()) {
         add(FOUND, 1);
         return Ok(());
     }
-    clear(&mut all, place.at, all_bytes);
+    clear(place.at, all_bytes);
+    // No lock is held while the bytes are turned (milliseconds for the largest): they are the caller's, who has
+    // not told the title of the texture yet, so nobody asks for it.
     thread_local! {
         static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
@@ -461,10 +604,19 @@ fn stand(p: Plan, place: Place, size: usize, device: Option<(u64, u64)>) -> Resu
         layout,
         size,
         sum,
+        written: AtomicBool::new(false),
         ended: AtomicBool::new(false),
+        freed: AtomicBool::new(false),
+        shown: AtomicU32::new(0),
     };
+    let mut all = write();
+    // None but one another thread laid here meanwhile, which the title does not do.
+    for r in meeting(&all, record.place.at, all_bytes) {
+        drop_record(&mut all, &r, false);
+    }
     all.insert(record.place.at, Arc::new(record));
     STANDING.store(all.len(), Release);
+    drop(all);
     add(TURNED, 1);
     add(TURNED_BYTES, all_bytes as u64);
     add(TURN_NS, started.elapsed().as_nanos() as u64);
@@ -501,6 +653,29 @@ impl Placed {
     /// The bytes under it are another's, or in the console's order again.
     pub(crate) fn ended(&self) -> bool {
         self.0.ended()
+    }
+
+    /// Its record, as [`due`] names it.
+    pub(crate) fn record(&self) -> *const Record {
+        Arc::as_ptr(&self.0)
+    }
+
+    /// A heap slot shows it from now on, or no longer.
+    pub(crate) fn slot(&self, shows: bool) {
+        if !shows {
+            self.0.shown.fetch_sub(1, SeqCst);
+        } else {
+            self.0.shown.fetch_add(1, SeqCst);
+            // Ended since the slot's maker looked it up.
+            if self.0.ended() {
+                still_shown(&self.0);
+            }
+        }
+    }
+
+    /// A list copies into it: what lies there is no more what was laid.
+    pub(crate) fn gpu_wrote(&self) {
+        self.0.written.store(true, Release);
     }
 }
 
@@ -539,6 +714,11 @@ fn fits(r: &Record, a: &TextureArgs, element: u32) -> bool {
 
 /// `r` in the console's order, the last one asked for kept.
 fn read_back(r: &Arc<Record>) -> Arc<Vec<u8>> {
+    // The GPU's copies are not told when they run: nothing read before one is kept.
+    if r.written.load(Acquire) {
+        add(REBUILT, 1);
+        return Arc::new(r.console());
+    }
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((l, bytes)) = &*last
         && Arc::ptr_eq(l, r)
@@ -592,42 +772,39 @@ pub(crate) fn prefix(memory: usize, len: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The allocator takes back `[at, at + len)` (`crate::pager`, under its lock; this takes none of the
-/// allocator's): the textures there end. Their bytes stay as they are.
+/// The allocator takes back `[at, at + len)` of the GPU's half (`crate::pager`, under its lock; this takes
+/// none of the allocator's): the textures there end. Their bytes stay as they are.
 pub(crate) fn released(at: usize, len: usize) {
-    if STANDING.load(Acquire) == 0 {
+    if !any(at, len) {
         return;
     }
-    let mut all = RECORDS.write().unwrap_or_else(|e| e.into_inner());
-    for r in meeting(&all, at, len) {
-        if r.sum_now() != r.sum {
-            let n = COUNT[CHANGED].fetch_add(1, Relaxed) + 1;
-            if n.is_power_of_two() {
-                tracing::warn!(
-                    n,
-                    at = format_args!("{:#x}", r.place.at),
-                    width = r.width,
-                    height = r.height,
-                    "{SWITCH}: a texture's bytes in the game's memory were written while it stood there"
-                );
-            }
+    let gone = {
+        let mut all = write();
+        let gone = meeting(&all, at, len);
+        gone.iter().for_each(|r| drop_record(&mut all, r, true));
+        gone
+    };
+    // The memory is not handed out again before this returns.
+    for r in gone.iter().filter(|r| !r.intact()) {
+        let n = COUNT[CHANGED].fetch_add(1, Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::warn!(
+                n,
+                at = format_args!("{:#x}", r.place.at),
+                width = r.width,
+                height = r.height,
+                "{SWITCH}: a texture's bytes in the game's memory were written while it stood there"
+            );
         }
-        drop_record(&mut all, &r);
     }
 }
 
-/// A storage read into `[at, at + len)` is on its way: the textures there end. One the read does not
-/// cover whole goes back to the console's order first, so that what stays is what the title had.
+/// The title's bytes are about to be written somewhere in `[at, at + len)` (a storage read enqueued, a
+/// texture copied back): the textures there end, and are put back in the console's order first. Also one
+/// written whole: a read that is dropped or fails leaves what the title had.
 pub(crate) fn overwritten(at: usize, len: usize) {
-    if STANDING.load(Acquire) == 0 {
-        return;
-    }
-    let mut all = RECORDS.write().unwrap_or_else(|e| e.into_inner());
-    for r in meeting(&all, at, len) {
-        if at > r.place.at || at + len < r.end() {
-            r.put_back();
-        }
-        drop_record(&mut all, &r);
+    if STANDING.load(Acquire) != 0 {
+        clear(crate::pager::arena_address(at), len);
     }
 }
 
@@ -653,12 +830,15 @@ fn said(frames: f64, standing: usize, bytes: u64) -> String {
         .map(|(name, n)| format!("{name} {n}"))
         .collect();
     format!(
-        "textures in the game's memory: {standing} ({:.1} MB), Metal textures over them {} ({:.1} MB not copied); since the \
-         last line: turned {} ({:.1} MB, {:.2} ms a frame), found turned {}, ended {}, put back {}, read back {}; the \
+        "textures in the game's memory: {standing} ({:.1} MB), Metal textures over them {} ({:.1} MB not copied), ended ones \
+         in heap slots {} (slots let go {}), empty steps they hold {}; since the last line: turned {} ({:.1} MB, {:.2} ms a frame), found turned {}, ended {}, put back {}, read back {}; the \
          ordinary way: {}; written while they stood {} (expected 0)",
         mb(bytes),
         PLACED[0].load(Relaxed),
         mb(PLACED[1].load(Relaxed)),
+        SHOWN_NOW.load(Relaxed),
+        c[SWEPT],
+        crate::pager::held_steps(),
         c[TURNED],
         mb(c[TURNED_BYTES]),
         c[TURN_NS] as f64 / 1e6 / frames.max(1.0),

@@ -760,6 +760,45 @@ impl MetalHeap {
             unsafe { VirtualFree(entries.cast(), 0, MEM_RELEASE) };
             return None;
         };
+        Some(Self::over(sampler, count, (entries, entries_count, bytes), w.handle))
+    }
+
+    /// A twin whose entries no GPU reads, for a test of its slots.
+    #[cfg(test)]
+    pub(crate) fn bare(count: u32) -> Arc<MetalHeap> {
+        let entries_count = count as usize + pages::PAIR_ENTRIES as usize;
+        let bytes = (entries_count * size_of::<Entry>()).next_multiple_of(1 << 16);
+        // SAFETY: a fresh, zeroed allocation of ours.
+        let entries = unsafe { VirtualAlloc(std::ptr::null(), bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) }.cast::<Entry>();
+        assert!(!entries.is_null());
+        Self::over(false, count, (entries, entries_count, bytes), 0)
+    }
+
+    /// Slot `index` made from the title's record `key`, showing `t`, as a sync leaves it.
+    #[cfg(test)]
+    pub(crate) fn show(&self, index: u32, key: u64, t: &Arc<crate::metal::texture::MetalTexture>) {
+        let i = index as usize;
+        let mut stripe = self.slot_locks[(i >> 8) & (SLOT_LOCKS - 1)].lock().unwrap();
+        crate::metal::texture::add_slot(t);
+        assert!(stripe.textures.insert(index, t.clone()).is_none());
+        self.tex_bits[i >> 6].fetch_or(1 << (i & 63), Ordering::Release);
+        self.keys[i].store(key, Ordering::Release);
+        self.set_slot(index, Entry { gpu: 0, view: key, metadata: 0 }, None, false, None);
+    }
+
+    /// Slot `index`: its key (none: made again when next named), whether it holds a texture, its entry's view, and
+    /// whether the next sync makes it again.
+    #[cfg(test)]
+    pub(crate) fn slot(&self, index: u32) -> (Option<u64>, bool, u64, bool) {
+        let i = index as usize;
+        let key = Some(self.keys[i].load(Ordering::Acquire)).filter(|&k| k != FORGOTTEN_KEY);
+        let holds = self.slot_locks[(i >> 8) & (SLOT_LOCKS - 1)].lock().unwrap().textures.contains_key(&index);
+        // SAFETY: inside the entries.
+        (key, holds, unsafe { self.entries.add(i).read() }.view, self.forgotten.lock().unwrap().contains(&index))
+    }
+
+    /// The twin over `(entries, how many, their bytes)`, which are its own, with the buffer `handle` over them.
+    fn over(sampler: bool, count: u32, (entries, entries_count, bytes): (*mut Entry, usize, usize), handle: Handle) -> Arc<MetalHeap> {
         let keys = (0..count).map(|_| AtomicU64::new(0)).collect();
         let slot_wraps = (0..count).map(|_| AtomicU64::new(0)).collect();
         let slot_nulls = (0..count).map(|_| AtomicU64::new(0)).collect();
@@ -780,7 +819,7 @@ impl MetalHeap {
             count,
             entries,
             bytes,
-            handle: w.handle,
+            handle,
             keys,
             slot_wraps,
             slot_nulls,
@@ -844,7 +883,7 @@ impl MetalHeap {
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(HashMap::new)
             .insert(Arc::as_ptr(&heap) as usize, Arc::downgrade(&heap));
-        Some(heap)
+        heap
     }
 
     /// A view heap's page table and view addresses (GPU addresses, the
@@ -1410,6 +1449,38 @@ impl MetalHeap {
         self.set_slot(index, unwritten(self.sampler), Some(([0; 4], 0)), false, old_tex.as_ref());
         self.keys[idx_u].store(0, Ordering::Release);
         (old_tex.is_some() || old_depth.is_some()).then_some((None, old_tex, old_depth))
+    }
+
+    /// [`sweep_ended`] of this heap: `what` a slot's texture asks for.
+    fn sweep(&self, what: impl Fn(&crate::metal::texture::MetalTexture) -> Option<crate::metal::direct::Sweep>) -> usize {
+        use crate::metal::direct::Sweep;
+        let (mut anew, mut nulled) = (Vec::new(), 0);
+        for stripe in self.slot_locks.iter() {
+            // Dropped after the locks.
+            let mut drops = Vec::new();
+            let building = crate::metal::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+            let mut stripe = stripe.lock().unwrap_or_else(|e| e.into_inner());
+            let found: Vec<(u32, Sweep)> = stripe.textures.iter().filter_map(|(&i, t)| Some((i, what(t)?))).collect();
+            for (index, sweep) in found {
+                if sweep == Sweep::Null {
+                    drops.push(self.clear_in_stripe(&mut stripe.textures, index));
+                    nulled += 1;
+                } else {
+                    anew.push(index);
+                }
+                // The title's record of the slot, whatever it is, is another than this.
+                self.keys[index as usize].store(FORGOTTEN_KEY, Ordering::Release);
+            }
+            drop(stripe);
+            drop(building);
+            drop(drops);
+        }
+        let swept = nulled + anew.len();
+        if !anew.is_empty() {
+            self.forgotten.lock().unwrap_or_else(|e| e.into_inner()).append(&mut anew);
+            self.forgotten_epoch.store(u64::MAX, Ordering::Release);
+        }
+        swept
     }
 
     /// Writes resolved `view` for `key` into slot `index` while holding
@@ -2244,6 +2315,24 @@ pub(crate) fn finish_forgotten_slots(batch: DeferredSlots) {
             pos = end;
         }
     }
+}
+
+/// mac (`WINMAC_DIRECT_TEXTURES`): the slots that show a texture over title memory whose record ended
+/// (`crate::metal::direct::due`) let go of it. A slot the title never writes again would hold the texture, and
+/// with it a step of its memory, for good; one it writes the very same view into would not be made again. How
+/// many slots.
+pub(crate) fn sweep_ended(due: Vec<(Arc<crate::metal::direct::Record>, crate::metal::direct::Sweep)>) -> usize {
+    if due.is_empty() {
+        return 0;
+    }
+    let heaps: Vec<Arc<MetalHeap>> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.iter().flatten().filter_map(|(_, w)| w.upgrade()).collect()
+    };
+    let what: HashMap<_, _> = due.iter().map(|(r, sweep)| (Arc::as_ptr(r), *sweep)).collect();
+    let swept: usize = heaps.iter().filter(|h| !h.sampler).map(|h| h.sweep(|t| what.get(&t.record()).copied())).sum();
+    crate::metal::direct::note_swept(swept as u64);
+    swept
 }
 
 /// Slots whose buffer lookup missed a wrap, keyed by 64 KiB page (`va >> 16`),
