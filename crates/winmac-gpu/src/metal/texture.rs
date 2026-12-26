@@ -755,6 +755,9 @@ struct Sweep {
     live: u64,
     unused: u64,
     cands: Vec<(u64, (MemoryKey, u64), usize, u64)>,
+    /// `WINMAC_IDLE_TEXTURE_MEMORY`: the frame from which on a use counts, and what was found unused since.
+    idle: Option<u64>,
+    old: IdlePass<(MemoryKey, u64)>,
 }
 
 /// The longest a sweep's three steps took since the last line, in microseconds: tidying, looking, letting go.
@@ -792,10 +795,15 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
     let began = std::time::Instant::now();
     let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
     if part.is_none_or(|p| p == 0) {
-        *found = None;
+        // What was last used at or before this frame is idle (`WINMAC_IDLE_TEXTURE_MEMORY`; none: off). One look a sweep.
+        let idle = crate::idle_memory::tick(frame);
+        if let Some(idle) = idle {
+            trim_idle_staging(frame, idle);
+        }
+        *found = Some(Sweep { idle, ..Default::default() });
     }
     {
-        let Sweep { live: lb, unused: ub, cands } = found.get_or_insert_default();
+        let Sweep { live: lb, unused: ub, cands, idle, old } = found.get_or_insert_default();
         for (_, s) in TEXTURES.iter().enumerate().filter(|(i, _)| part.is_none_or(|p| *i as u64 % SWEEP == p)) {
             let guard = s.0.read().unwrap_or_else(|e| e.into_inner());
             for (&k, t) in &guard.map {
@@ -809,6 +817,9 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
                     let lu = t.last_used.load(Ordering::Relaxed);
                     if frame.saturating_sub(lu) >= MIN_AGE {
                         cands.push((lu, k, t.memory, t.est_bytes));
+                        if idle.is_some_and(|idle| lu <= idle) && !t.gpu_written.load(Ordering::Acquire) {
+                            old.take(k, t.memory, t.est_bytes);
+                        }
                     }
                 }
             }
@@ -818,7 +829,7 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
     if part.is_some_and(|p| p + 1 != SWEEP) {
         return;
     }
-    let Sweep { live: live_b, unused: unused_b, mut cands } = found.take().unwrap_or_default();
+    let Sweep { live: live_b, unused: unused_b, mut cands, idle, old } = found.take().unwrap_or_default();
     drop(found);
     let began = std::time::Instant::now();
     if frame.is_multiple_of(40 * SWEEP) {
@@ -837,6 +848,10 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
                 given_up = VIEW_GIVEN_UP.load(Ordering::Relaxed),
                 "metal textures: made from their views' first level (WINMAC_METAL_TEX_VIEW_LEVELS; counts since the start)"
             );
+        }
+        if stage_classes() {
+            let [again, made] = [0, 1].map(|i| CLASS_USE[i].load(Ordering::Relaxed));
+            tracing::info!(frame, again, made, "metal textures: staging chunks of 128 KiB to 4 MiB used again / made (WINMAC_STAGE_CLASSES; since the start)");
         }
         if crate::switch::on("WINMAC_METAL_MIP_CENSUS") {
             mip_census(frame);
@@ -888,8 +903,61 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
             super::governor::add(super::governor::TEXTURE_BYTES, for_target[1]);
         }
         drop(evicted);
+    } else if let Some(idle) = idle {
+        evict_idle(old.picked, idle);
     }
     sweep_took(2, began);
+}
+
+/// The most one idle pass lets go: the pass may run on the submit thread.
+const IDLE_TEXTURES: usize = 64;
+const IDLE_BYTES: u64 = 8 << 20;
+
+/// The idle textures one pass lets go: the first the scan meets, until
+/// there are [`IDLE_TEXTURES`] or they hold [`IDLE_BYTES`].
+struct IdlePass<K> {
+    picked: Vec<(K, usize)>,
+    bytes: u64,
+}
+
+impl<K> Default for IdlePass<K> {
+    fn default() -> Self {
+        Self { picked: Vec::new(), bytes: 0 }
+    }
+}
+
+impl<K> IdlePass<K> {
+    fn take(&mut self, key: K, memory: usize, bytes: u64) {
+        if self.picked.len() < IDLE_TEXTURES && self.bytes < IDLE_BYTES {
+            self.picked.push((key, memory));
+            self.bytes += bytes;
+        }
+    }
+}
+
+/// mac (`WINMAC_IDLE_TEXTURE_MEMORY`): textures no heap slot names and
+/// nothing looked up since frame `idle` go, though their sum is under what
+/// [`evict_unused`] puts up with. One the title asks for again is made and
+/// uploaded again from its memory; one the GPU has written through another
+/// resource is not all there, and stays.
+fn evict_idle(picked: Vec<((MemoryKey, u64), usize)>, idle: u64) {
+    let mut gone = Vec::new();
+    for (k, memory) in picked {
+        let mut s = shard(memory).0.write().unwrap_or_else(|e| e.into_inner());
+        let ok = s.map.get(&k).is_some_and(|t| {
+            !t.target
+                && !t.gpu_written.load(Ordering::Acquire)
+                && t.live_slots.load(Ordering::Acquire) == 0
+                && t.last_used.load(Ordering::Relaxed) <= idle
+        });
+        if ok && let Some(t) = s.map.remove(&k) {
+            t.evicted.store(true, Ordering::Release);
+            s.remove_by_memory(memory, &k);
+            gone.push(t);
+        }
+    }
+    crate::idle_memory::add(crate::idle_memory::TEXTURES, gone.len() as u64);
+    crate::idle_memory::add(crate::idle_memory::TEXTURE_BYTES, gone.iter().map(|t| t.est_bytes).sum());
 }
 /// Diagnostics (`WINMAC_METAL_MIP_CENSUS=1` with `WINMAC_METAL_MEMLOG`, after the line above): what the
 /// sampled textures heap slots view would take if each were made from the
@@ -3089,6 +3157,35 @@ fn trim_staging_pools(frame: u64) {
     for raw in dropped_small {
         release_raw_chunk(raw);
     }
+
+    // (Empty without the switch.)
+    for free in FREE_CLASSES.iter().filter(|_| stage_classes()) {
+        let gone = drain_idle_front(&mut free.lock().unwrap_or_else(|e| e.into_inner()), frame, 2, POOL_IDLE_FRAMES, 4);
+        gone.into_iter().for_each(release_raw_chunk);
+    }
+}
+
+/// mac (`WINMAC_IDLE_TEXTURE_MEMORY`): free staging chunks last used at or
+/// before frame `idle` go, a few a pass, down to a few kept ready. The pools
+/// hand out the chunk that came back last, so those at the front are the ones
+/// a burst left over.
+fn trim_idle_staging(frame: u64, idle: u64) {
+    const KEEP_CHUNKS: usize = 2;
+    const KEEP_SMALL: usize = 32;
+    const CHUNKS_PER_PASS: usize = 2;
+    const SMALL_PER_PASS: usize = 16;
+    let min_idle = frame.saturating_sub(idle);
+    let pools = [(&FREE_CHUNKS, KEEP_CHUNKS, CHUNKS_PER_PASS), (&FREE_SMALL, KEEP_SMALL, SMALL_PER_PASS)];
+    // (Empty without `WINMAC_STAGE_CLASSES`.)
+    let classes = FREE_CLASSES.iter().map(|p| (p, 1, 4));
+    for (pool, keep, most) in pools.into_iter().chain(classes) {
+        let gone = drain_idle_front(&mut pool.lock().unwrap_or_else(|e| e.into_inner()), frame, keep, min_idle, most);
+        for raw in gone {
+            crate::idle_memory::add(crate::idle_memory::CHUNKS, 1);
+            crate::idle_memory::add(crate::idle_memory::CHUNK_BYTES, raw.len as u64);
+            release_raw_chunk(raw);
+        }
+    }
 }
 
 /// The free pool chunks of `len` bytes return to, and its size limit.
@@ -3096,8 +3193,41 @@ fn pool(len: usize) -> Option<(&'static Mutex<VecDeque<(RawChunk, u64)>>, usize)
     match len {
         CHUNK_BYTES => Some((&FREE_CHUNKS, MAX_POOLED_CHUNKS)),
         SMALL_CHUNK_BYTES => Some((&FREE_SMALL, MAX_POOLED_SMALL)),
+        _ if stage_classes() => class_of(len).map(|c| (&FREE_CLASSES[c], CLASS_POOL_BYTES / len)),
         _ => None,
     }
+}
+
+/// mac: `WINMAC_STAGE_CLASSES=1` (off unless set): [`stage`]'s chunks between
+/// [`SMALL_CHUNK_BYTES`] and [`CHUNK_BYTES`] have power-of-two sizes and pools
+/// of their own. Without it only those two sizes are pooled, and every other
+/// one is a new Metal buffer, found room for in the shared heaps under their
+/// lock and cleared, then released after one upload. A streamed read brings
+/// 70 to 150 KiB on average (logs of an M5 Pro, 15 to 42 reads a frame in
+/// play), so many uploads are of such a size.
+fn stage_classes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("WINMAC_STAGE_CLASSES"))
+}
+
+/// 128 KiB to 4 MiB.
+const CLASSES: usize = 6;
+/// What the free chunks of one class hold at most.
+const CLASS_POOL_BYTES: usize = 16 << 20;
+static FREE_CLASSES: [Mutex<VecDeque<(RawChunk, u64)>>; CLASSES] = [const { Mutex::new(VecDeque::new()) }; CLASSES];
+/// Chunks of a class taken from its pool, and made anew.
+static CLASS_USE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// The class whose chunks have `len` bytes.
+fn class_of(len: usize) -> Option<usize> {
+    (0..CLASSES).find(|&c| (SMALL_CHUNK_BYTES * 2) << c == len)
+}
+
+/// The size of [`stage`]'s chunk for `bytes`: on 64 KiB, and with `classes`
+/// the next class above.
+fn stage_size(bytes: usize, classes: bool) -> usize {
+    let size = bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES);
+    if classes && size < CHUNK_BYTES { size.next_power_of_two() } else { size }
 }
 
 struct StagingChunk {
@@ -3113,7 +3243,13 @@ impl StagingChunk {
         if let Some((free, _)) = pool(size)
             && let Some((raw, _)) = free.lock().unwrap_or_else(|e| e.into_inner()).pop_back()
         {
+            if class_of(size).is_some() {
+                CLASS_USE[0].fetch_add(1, Ordering::Relaxed);
+            }
             return Some(Self { raw: Some(raw) });
+        }
+        if stage_classes() && class_of(size).is_some() {
+            CLASS_USE[1].fetch_add(1, Ordering::Relaxed);
         }
         let m = super::metal()?;
         if let Some(b) = m.new_buffer(size) {
@@ -3216,7 +3352,7 @@ unsafe impl Sync for Staging {}
 
 /// `bytes` of staging memory for the GPU to read from.
 pub(crate) fn stage(bytes: usize) -> Option<(Handle, *mut u8, Staging)> {
-    let chunk = StagingChunk::sized(bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES))?;
+    let chunk = StagingChunk::sized(stage_size(bytes, stage_classes()))?;
     let raw = chunk.raw();
     let (handle, at) = (raw.handle, raw.at);
     Some((handle, at, Staging { _chunks: vec![chunk], _late: None, _page_patches: None }))
@@ -5138,6 +5274,57 @@ mod tests {
         assert_eq!(pool.len(), 2);
         assert!(drain_idle_front(&mut pool, 400, 2, 60, 2).is_empty());
         assert_eq!(pool.iter().map(|&(id, _)| id).collect::<Vec<_>>(), vec![5, 6]);
+    }
+
+    #[test]
+    fn staging_classes_hold_what_is_asked_and_leave_the_old_sizes_alone() {
+        assert_eq!(FREE_CLASSES.len(), CLASSES);
+        for bytes in [0, 1, 65_536, 65_537, 100_000, 131_072, 131_073, 200_000, 262_145, 3 << 20, 4 << 20, (4 << 20) + 1, 8 << 20, (8 << 20) + 1] {
+            let plain = stage_size(bytes, false);
+            assert_eq!(plain, bytes.max(1).next_multiple_of(SMALL_CHUNK_BYTES));
+            let size = stage_size(bytes, true);
+            assert!(size >= bytes && size.is_multiple_of(SMALL_CHUNK_BYTES) && size <= plain.max(2 * bytes), "{bytes}: {size}");
+            // Every size up to the large chunk's has a pool; a larger one has none, as before.
+            let pooled = size == SMALL_CHUNK_BYTES || size == CHUNK_BYTES || class_of(size).is_some();
+            assert_eq!(pooled, bytes <= CHUNK_BYTES, "{bytes}: {size}");
+        }
+        assert_eq!((class_of(128 << 10), class_of(4 << 20)), (Some(0), Some(CLASSES - 1)));
+        assert_eq!([64 << 10, 192 << 10, 8 << 20].map(class_of), [None; 3]);
+    }
+
+    #[test]
+    fn an_idle_pass_takes_few_textures_and_few_bytes() {
+        let pass = |sizes: &[u64]| {
+            let mut p = IdlePass::default();
+            for (n, &bytes) in sizes.iter().enumerate() {
+                p.take(n, 0x1000 * n, bytes);
+            }
+            p.picked
+        };
+        assert_eq!(pass(&[4096; 3]), [(0, 0), (1, 0x1000), (2, 0x2000)]);
+        assert_eq!(pass(&[4096; 500]).len(), IDLE_TEXTURES);
+        assert_eq!(pass(&[3 << 20; 50]).len(), 3);
+        // One larger than a pass's bytes still goes, alone.
+        assert_eq!(pass(&[100 << 20, 1]).len(), 1);
+    }
+
+    #[test]
+    fn an_idle_trim_leaves_chunks_used_since_and_a_few_ready() {
+        // Chunks that came back at frames 10, 20, ... 100; idle: frame 60 and before.
+        let mut pool: VecDeque<(u32, u64)> = (1..=10).map(|n| (n, u64::from(n) * 10)).collect();
+        let (frame, idle) = (100, 60);
+        let mut gone = Vec::new();
+        for _ in 0..10 {
+            let went = drain_idle_front(&mut pool, frame, 2, frame - idle, 2);
+            assert!(went.len() <= 2);
+            gone.extend(went);
+        }
+        assert_eq!(gone, [1, 2, 3, 4, 5, 6]);
+        // All idle: two stay ready.
+        for _ in 0..10 {
+            drain_idle_front(&mut pool, 1000, 2, 1000 - 900, 2);
+        }
+        assert_eq!(pool.iter().map(|c| c.0).collect::<Vec<_>>(), [9, 10]);
     }
 
     #[test]
