@@ -333,7 +333,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                                                   options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
                     if (scratch) make_resident(scratch);
                 }
-                if (scratch) memset(scratch.contents, 0, 16);
+                // All of what this submission uses: when the GPU has been reset the limiter's results may be missing, and
+                // what an earlier submission left there would be drawn as counts, without an end.
+                if (scratch) memset(scratch.contents, 0, (size_t)(scratch_bytes < scratch.length ? scratch_bytes : scratch.length));
             }
         }
 
