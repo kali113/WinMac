@@ -64,6 +64,8 @@ pub(crate) struct MetalPipeline {
     pub(crate) threads: [u64; 3],
     /// The depth-stencil state (0: none, for compute).
     pub(crate) depth: Handle,
+    /// Whether this pipeline enables D3D12 depth bounds testing (`DepthBoundsTestEnable`).
+    pub(crate) depth_bounds: bool,
     pub(crate) raster: Raster,
     /// Where each stage's bindings are (the stages in `stages`' order).
     pub(crate) layout: Layout,
@@ -782,6 +784,7 @@ impl MetalPipeline {
                     handle: p.handle,
                     threads: p.threads,
                     depth: 0,
+                    depth_bounds: false,
                     raster: Raster::default(),
                     layout,
                     stages,
@@ -977,6 +980,7 @@ impl MetalPipeline {
             handle: pipeline.handle,
             threads: pipeline.threads,
             depth,
+            depth_bounds: g.depth_bounds,
             raster,
             layout,
             stages,

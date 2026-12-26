@@ -62,7 +62,8 @@ static int pass_has_inpass_barrier(const u64 *w, u64 words, u64 pos)
         u64 s_raster[7]; memcpy(s_raster, cur_raster, sizeof(s_raster)); \
         u64 s_blend[2]; memcpy(s_blend, cur_blend, sizeof(s_blend)); \
         u64 s_sref[2]; memcpy(s_sref, cur_sref, sizeof(s_sref)); \
-        int s_has_raster = cur_has_raster, s_has_blend = cur_has_blend, s_has_sref = cur_has_sref; \
+        u64 s_dbounds = cur_dbounds; \
+        int s_has_raster = cur_has_raster, s_has_blend = cur_has_blend, s_has_sref = cur_has_sref, s_has_dbounds = cur_has_dbounds; \
         MTLViewport s_vp[16]; u64 s_n_vp = cur_n_vp; \
         if (s_n_vp) memcpy(s_vp, cur_vp, (size_t)s_n_vp * sizeof(MTLViewport)); \
         MTLScissorRect s_sc[16]; u64 s_n_sc = cur_n_sc; \
@@ -137,6 +138,10 @@ static int pass_has_inpass_barrier(const u64 *w, u64 words, u64 pos)
         if (s_has_sref) { \
             cur_sref[0] = s_sref[0]; cur_sref[1] = s_sref[1]; cur_has_sref = 1; \
             [render setStencilFrontReferenceValue:(uint32_t)s_sref[0] backReferenceValue:(uint32_t)s_sref[1]]; \
+        } \
+        if (s_has_dbounds) { \
+            cur_dbounds = s_dbounds; cur_has_dbounds = 1; \
+            apply_depth_bounds_m3(render, s_dbounds); \
         } \
         for (int stg = 0; stg < 4; stg++) { \
             if (s_rh[stg][0]) { \

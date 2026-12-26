@@ -182,7 +182,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 43
+#define ABI 44
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -4432,6 +4432,7 @@ enum {
     K_RAIN_RESOLVE = 48, // WINMAC_RAIN_LAYER (wire-overlay.h)
     K_SMOOTH_CONES = 49, // cones-smooth.h
     K_SORT_RAY_TILES = 50, // ray-tiles.h
+    K_DEPTH_BOUNDS = 51, // min | (max << 32) float bits
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 
@@ -6165,8 +6166,8 @@ static NTSTATUS submit(void *p)
         struct draw_info last_info = {0};
         bool has_info = false, object_scratch = false;
         u64 cur_rpipe = 0, cur_rdstate = ~0ull, cur_rh[4][2] = {{0}};
-        u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
-        int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
+        u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0}, cur_dbounds = 0;
+        int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0, cur_has_dbounds = 0;
 #if defined(__aarch64__)
         const u64 *cur_pass_o = NULL;
         MTLViewport cur_vp[16];
@@ -6245,7 +6246,7 @@ static NTSTATUS submit(void *p)
 #endif
 #define RESET_COMPUTE_CACHE() do { previous_indirect_buffer = 0; cur_cpipe = 0; cur_ch0 = 0; cur_ch1 = 0; cur_ctlab = 0; } while (0)
 #define RESET_RENDER_CACHE() do { if (reuse_args) { has_info = object_scratch = false; memset(vertex_slots, 0, sizeof vertex_slots); } \
-    cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); memset(cur_rtlab, 0, sizeof(cur_rtlab)); cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; fg_pipe_writes = 0; fg_pipe_rev_z = -1; RESET_RENDER_SPLIT_STATE(); } while (0)
+    cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); memset(cur_rtlab, 0, sizeof(cur_rtlab)); cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; cur_has_dbounds = 0; fg_pipe_writes = 0; fg_pipe_rev_z = -1; RESET_RENDER_SPLIT_STATE(); } while (0)
 #define END_COMPUTE if (compute) { if (compute_need_barrier && profile_cpu) atomic_fetch_add(&bar_skipped, 1); [compute updateFence:fence]; [compute endEncoding]; compute = nil; rt_run.buffer = 0; enc_is_decode = 0; compute_dirty = 0; compute_need_barrier = 0; compute_conc = 0; compute_wrote_since_enc = 0; ind_c_saw_barrier = 0; RESET_COMPUTE_CACHE(); }
 #define END_BLIT if (blit) { [blit updateFence:fence]; [blit endEncoding]; blit = nil; }
 #define END_RENDER if (render) { [render updateFence:fence afterStages:ALL_RENDER]; [render endEncoding]; \
@@ -7732,6 +7733,13 @@ static NTSTATUS submit(void *p)
                 if (!cur_has_sref || cur_sref[0] != o[0] || cur_sref[1] != o[1]) {
                     cur_sref[0] = o[0]; cur_sref[1] = o[1]; cur_has_sref = 1;
                     [render setStencilFrontReferenceValue:(uint32_t)o[0] backReferenceValue:(uint32_t)o[1]];
+                }
+                break;
+            case K_DEPTH_BOUNDS:
+                if (len != 2 || !render) { ok = 0; break; }
+                if (!cur_has_dbounds || cur_dbounds != o[0]) {
+                    cur_dbounds = o[0]; cur_has_dbounds = 1;
+                    apply_depth_bounds_m3(render, o[0]);
                 }
                 break;
             case K_ARGS: {

@@ -987,9 +987,42 @@ static void mtl4_cmd_init(void)
     }
 }
 
+static int depth_bounds_hw_supported(void)
+{
+    static int cached = -1;
+    if (cached < 0) {
+        if (@available(macOS 26.0, *)) {
+            cached = (device && [device supportsFamily:(MTLGPUFamily)1010]) ? 1 : 0;
+        } else {
+            cached = 0;
+        }
+    }
+    return cached;
+}
+
+static void apply_depth_bounds_m3(id<MTLRenderCommandEncoder> enc, u64 packed)
+{
+    if (!depth_bounds_hw_supported()) return;
+    if (@available(macOS 26.0, *)) {
+        float lo = as_float(packed), hi = as_float(packed >> 32);
+        if (!(lo >= 0.0f && lo <= 1.0f && hi >= 0.0f && hi <= 1.0f && lo <= hi)) { lo = 0.0f; hi = 1.0f; }
+        [enc setDepthTestMinBound:lo maxBound:hi];
+    }
+}
+
+static void apply_depth_bounds_m4(id<MTL4RenderCommandEncoder> enc, u64 packed) API_AVAILABLE(macos(26.0))
+{
+    if (!depth_bounds_hw_supported()) return;
+    float lo = as_float(packed), hi = as_float(packed >> 32);
+    if (!(lo >= 0.0f && lo <= 1.0f && hi >= 0.0f && hi <= 1.0f && lo <= hi)) { lo = 0.0f; hi = 1.0f; }
+    [enc setDepthTestMinBound:lo maxBound:hi];
+}
+
 #else
 
 static int mtl4_cmd_active(void) { return 0; }
+static int depth_bounds_hw_supported(void) { return 0; }
+static void apply_depth_bounds_m3(id<MTLRenderCommandEncoder> enc, u64 packed) { (void)enc; (void)packed; }
 static void mtl4_cmd_init(void) {}
 static void mtl4_sync_to_m3(id<MTLCommandBuffer> m3_cb) { (void)m3_cb; }
 static void mtl4_sync_from_m3(id<MTLCommandBuffer> m3_cb) { (void)m3_cb; }

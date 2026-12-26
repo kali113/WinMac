@@ -54,6 +54,7 @@ static u64 fg_composite_check(const u64 *pass, const u64 *w, u64 at, u64 count, 
             return pipe;
         case K_RASTER: if (len != 8) NOT("raster state"); break;
         case K_BLEND_COLOR: case K_STENCIL_REF: if (len != 3) NOT("blend or stencil state"); break;
+        case K_DEPTH_BOUNDS: if (len != 2) NOT("depth bounds"); break;
         case K_ARGS: if (len != 6) NOT("arguments"); break;
         case K_VIEWPORTS: if (len != 5 || o[0] != 1) NOT("more than one viewport"); break;
         case K_SCISSORS: if (len != 4 || o[0] != 1) NOT("more than one scissor"); break;

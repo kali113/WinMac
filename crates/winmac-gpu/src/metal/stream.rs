@@ -98,6 +98,8 @@ pub(crate) enum Kind {
     SmoothCones = 49,
     /// `WINMAC_RAY_TILE_SORT`: the lists of the ray-traced light's tiles, sorted ([`Stream::sort_ray_tiles`]).
     SortRayTiles = 50,
+    /// Depth bounds test range: min (bits 0..31) | max (bits 32..63) as float bits.
+    DepthBounds = 51,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -812,6 +814,11 @@ impl Stream {
         self.push(Kind::StencilRef, &[u64::from(front), u64::from(back)]);
     }
 
+    /// Sets the hardware depth bounds test range `[min, max]` (`min` in bits 0..31, `max` in bits 32..63).
+    pub(crate) fn depth_bounds(&mut self, min: f32, max: f32) {
+        self.push(Kind::DepthBounds, &[pair(min, max)]);
+    }
+
     /// Commits the command buffer here ([`Kind::Drain`]); `wait`: and waits for the GPU to run it.
     pub(crate) fn drain(&mut self, wait: bool) {
         self.push(Kind::Drain, &[u64::from(wait)]);
@@ -1501,6 +1508,16 @@ mod tests {
         let got_gpu = unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16).cast::<u64>().read_unaligned() };
         let got_off = unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16 + 8).cast::<u32>().read_unaligned() };
         assert_eq!((got_gpu, got_off), (0xDDDD, 28));
+    }
+
+    #[test]
+    fn depth_bounds_packs_min_and_max_float_bits() {
+        let mut s = Stream::default();
+        s.depth_bounds(0.25, 0.75);
+        let w = s.words();
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0], (Kind::DepthBounds as u64) | (2 << 16));
+        assert_eq!(w[1], u64::from(0.25f32.to_bits()) | (u64::from(0.75f32.to_bits()) << 32));
     }
 }
 

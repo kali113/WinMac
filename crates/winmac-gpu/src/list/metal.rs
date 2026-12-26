@@ -436,6 +436,7 @@ pub(crate) struct Recording {
     pass_writes: bool,
     blend: [f32; 4],
     stencil: u32,
+    depth_bounds: (f32, f32),
     index: Option<(u64, u32, u32)>,
     pass: Option<PassKey>,
     /// Thread counts of the dispatch being bound (`DispatchX` counted in threads).
@@ -459,6 +460,8 @@ pub(crate) struct Recording {
     pass_sc_dirty: bool,
     pass_blend_dirty: bool,
     pass_sref_dirty: bool,
+    /// Depth bounds `(min.to_bits(), max.to_bits())` currently set on the open render encoder.
+    pass_dbounds: (u32, u32),
     /// Bitmask of vertex buffer slots already emitted in the open render pass.
     pass_vb_valid: u32,
     /// Epoch-validated per-segment wrap & root-view translation caches (cleared
@@ -503,6 +506,7 @@ impl Default for Recording {
             pass_writes: false,
             blend: [1.0; 4],
             stencil: 0,
+            depth_bounds: (0.0, 1.0),
             index: None,
             pass: None,
             thread_counts: [0; 3],
@@ -518,6 +522,7 @@ impl Default for Recording {
             pass_sc_dirty: false,
             pass_blend_dirty: false,
             pass_sref_dirty: false,
+            pass_dbounds: (0.0f32.to_bits(), 1.0f32.to_bits()),
             pass_vb_valid: 0,
             cache_epoch: 0,
             wrap_cache: [None; 8],
@@ -662,6 +667,7 @@ impl Recording {
         self.pass_sc_dirty = true;
         self.pass_blend_dirty = true;
         self.pass_sref_dirty = true;
+        self.pass_dbounds = (0.0f32.to_bits(), 1.0f32.to_bits());
         self.pass_vb_valid = 0;
     }
 
@@ -1882,6 +1888,12 @@ impl Recording {
             s.stencil_ref(self.stencil, self.stencil);
             self.pass_sref_dirty = false;
         }
+        let want_db = effective_depth_bounds(p.depth_bounds, self.depth_bounds);
+        let db_key = (want_db.0.to_bits(), want_db.1.to_bits());
+        if self.pass_dbounds != db_key {
+            s.depth_bounds(want_db.0, want_db.1);
+            self.pass_dbounds = db_key;
+        }
         // An input layout's slots: the title's buffers in title memory; a
         // slot left unbound reads zeros, as on D3D12. Skip re-emitting when
         // all needed slots were already emitted in this open pass and did not change.
@@ -2398,6 +2410,26 @@ extern "system" fn stencil_ref(this: This, reference: u32) {
     with_state(this, |r| {
         r.stencil = reference;
         r.pass_sref_dirty = true;
+    });
+}
+
+fn sanitize_depth_bounds(min: f32, max: f32) -> (f32, f32) {
+    if !min.is_finite() || !max.is_finite() {
+        return (0.0, 1.0);
+    }
+    let lo = min.clamp(0.0, 1.0);
+    let hi = max.clamp(0.0, 1.0).max(lo);
+    (lo, hi)
+}
+
+fn effective_depth_bounds(enabled: bool, bounds: (f32, f32)) -> (f32, f32) {
+    if enabled { bounds } else { (0.0, 1.0) }
+}
+
+extern "system" fn depth_bounds(this: This, min: f32, max: f32) {
+    let bounds = sanitize_depth_bounds(min, max);
+    with_state(this, |r| {
+        r.depth_bounds = bounds;
     });
 }
 
@@ -5379,7 +5411,7 @@ extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u
 
 /// The Metal method table: [`super::list_table`]'s, with these in their slots.
 pub(super) const fn table(newer: bool) -> [*const (); 160] {
-    const METHODS: [(usize, *const ()); 44] = [
+    const METHODS: [(usize, *const ()); 45] = [
         (9, close as *const ()),
         (10, reset as *const ()),
         (12, draw as *const ()),
@@ -5419,6 +5451,7 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (54, clear_unordered_float as *const ()),
         (59, execute_indirect as *const ()),
         (60, copy_memory as *const ()),
+        (68, depth_bounds as *const ()),
         (69, write32 as *const ()),
         (70, write64 as *const ()),
         (71, wait32 as *const ()),
@@ -6382,5 +6415,16 @@ mod tests {
                 crate::metal::memory::unwrap(bytes_of(buffer).0 as usize, 0);
             }
         }
+    }
+
+    #[test]
+    fn depth_bounds_sanitization_and_pso_gating() {
+        assert_eq!(sanitize_depth_bounds(0.25, 0.75), (0.25, 0.75));
+        assert_eq!(sanitize_depth_bounds(-0.5, 1.5), (0.0, 1.0));
+        assert_eq!(sanitize_depth_bounds(0.8, 0.2), (0.8, 0.8));
+        assert_eq!(sanitize_depth_bounds(f32::NAN, 0.5), (0.0, 1.0));
+        assert_eq!(sanitize_depth_bounds(0.1, f32::INFINITY), (0.0, 1.0));
+        assert_eq!(effective_depth_bounds(true, (0.2, 0.6)), (0.2, 0.6));
+        assert_eq!(effective_depth_bounds(false, (0.2, 0.6)), (0.0, 1.0));
     }
 }

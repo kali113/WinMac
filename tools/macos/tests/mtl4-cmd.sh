@@ -146,6 +146,9 @@ int main(int argc, char **argv) {
         s[pass_at + 5] = f32_bits(0.0f) | (f32_bits(1.0f) << 32);
         s[pass_at + 49] = 16; s[pass_at + 50] = 16; s[pass_at + 51] = 4; s[pass_at + 52] = 1;
         n += 52;
+        // K_DEPTH_BOUNDS = 51, len 2 (native macOS 26+ setDepthTestMinBound:maxBound: + reset)
+        s[n++] = 51ull | (2ull << 16); s[n++] = f32_bits(0.25f) | (f32_bits(0.75f) << 32);
+        s[n++] = 51ull | (2ull << 16); s[n++] = f32_bits(0.0f) | (f32_bits(1.0f) << 32);
         // K_END_PASS = 6, len 1
         s[n++] = 6ull | (1ull << 16);
         // K_RESOLVE = 43, len 7 (t_msaa -> t_res)

@@ -34,7 +34,7 @@ pub(crate) struct GraphicsState {
     pub(crate) sample_mask: u32,
     pub(crate) rasterizer: D3D12_RASTERIZER_DESC,
     pub(crate) depth: D3D12_DEPTH_STENCIL_DESC,
-    depth_bounds: bool,
+    pub(crate) depth_bounds: bool,
     /// The title's depth format is the console's 16-bit one with stencil, which 32-bit float depth stands in for
     /// (`super::depth16_bias`).
     pub(crate) d16_stencil: bool,

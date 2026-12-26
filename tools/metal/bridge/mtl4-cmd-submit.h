@@ -467,8 +467,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const u64 *vertex_slots[25] = {0};
         struct draw_info last_info = {0};
         bool has_info = false;
-        u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
-        int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
+        u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0}, cur_dbounds = 0;
+        int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0, cur_has_dbounds = 0;
         MTLViewport cur_vps[16];
         u64 cur_vp_n = 0;
         MTLScissorRect cur_scs[16];
@@ -503,7 +503,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
     memset(cur_rtlab, 0, sizeof(cur_rtlab)); memset(render_args, 0, sizeof(render_args)); \
     memset(at_r_bound, 0, sizeof(at_r_bound)); memset(vertex_slots, 0, sizeof(vertex_slots)); \
     has_info = false; \
-    cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; cur_vp_n = 0; cur_sc_n = 0; \
+    cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; cur_has_dbounds = 0; cur_vp_n = 0; cur_sc_n = 0; \
     fg_pipe_writes = 0; fg_pipe_rev_z = -1; \
 } while (0)
 #define M4_BLIT_RESET() do { \
@@ -889,8 +889,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             const u64 *saved_begin = cur_begin;
                             u64 saved_pw = pass_w, saved_ph = pass_h;
                             u64 saved_rp = cur_rpipe, saved_rds = cur_rdstate;
-                            int saved_hr = cur_has_raster, saved_hb = cur_has_blend, saved_hs = cur_has_sref;
-                            u64 saved_ras[7], saved_bl[2], saved_sr[2];
+                            int saved_hr = cur_has_raster, saved_hb = cur_has_blend, saved_hs = cur_has_sref, saved_hdb = cur_has_dbounds;
+                            u64 saved_ras[7], saved_bl[2], saved_sr[2], saved_db = cur_dbounds;
                             memcpy(saved_ras, cur_raster, sizeof(saved_ras));
                             memcpy(saved_bl, cur_blend, sizeof(saved_bl));
                             memcpy(saved_sr, cur_sref, sizeof(saved_sr));
@@ -952,6 +952,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             }
                             if (saved_hs) {
                                 [r4 setStencilFrontReferenceValue:(uint32_t)saved_sr[0] backReferenceValue:(uint32_t)saved_sr[1]];
+                            }
+                            if (saved_hdb) {
+                                apply_depth_bounds_m4(r4, saved_db);
                             }
                             render_dirty = 0;
                             r_draws = 0;
@@ -1838,6 +1841,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 if (!cur_has_sref || cur_sref[0] != o[0] || cur_sref[1] != o[1]) {
                     cur_sref[0] = o[0]; cur_sref[1] = o[1]; cur_has_sref = 1;
                     [r4 setStencilFrontReferenceValue:(uint32_t)o[0] backReferenceValue:(uint32_t)o[1]];
+                }
+                break;
+            case K_DEPTH_BOUNDS:
+                if (len != 2 || !r4) { ok = 0; break; }
+                if (!cur_has_dbounds || cur_dbounds != o[0]) {
+                    cur_dbounds = o[0]; cur_has_dbounds = 1;
+                    apply_depth_bounds_m4(r4, o[0]);
                 }
                 break;
             case K_ARGS: {
