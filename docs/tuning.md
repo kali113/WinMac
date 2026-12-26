@@ -740,14 +740,15 @@ Go back to the game before the first sound and keep doing the same thing until t
 word at the end only names the spot. The script writes one text file to your home folder and shows it in the Finder:
 
 - the processor use of the game, `wineserver`, the shader compilers and everything else, as shares of one core;
-- each busy thread's own code and system calls, by macOS's clock, and the context switches a second;
+- each busy thread's own code and system calls, by macOS's clock, with its name, and the context switches a second;
 - by thread name, how much of its time a thread ran, yielded or waited, and in which library (from macOS's `sample`);
 - the `WINMAC_` switches the game was started with.
 
 It needs no password and changes no setting. Paths, user and computer names, and the names of other programs are left
 out. While `sample` looks inside, for 8 of those seconds, the game may stutter, so don't measure the frame rate then.
-Under Rosetta 2 macOS may show no names for the game's and WinMac's own code; the sampler in
-`crates/winmac-gpu/src/profile.rs` looks at that from inside the process. The regression test is `tools/macos/tests/cpu-sample.sh`; the script has not been checked on a Mac yet.
+Under Rosetta 2 thread names and macOS's own functions are visible, the game's and WinMac's own Windows code isn't;
+the sampler in `crates/winmac-gpu/src/profile.rs` looks at that from inside the process. The regression test is
+`tools/macos/tests/cpu-sample.sh`. The script was tried on a virtual Mac with a stand-in for the game, not with the game.
 
 ## Metal frame pacing diagnostics
 

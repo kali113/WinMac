@@ -7,7 +7,8 @@
 #
 # 1. For 10 s, from outside (ps, top): the processor time of the game, of each of its threads, of wineserver and of the
 #    helpers; context switches, wakeups and system calls a second.
-# 2. For 8 s, inside the game (/usr/bin/sample): each named thread's time running, yielding and waiting. Where macOS does
+# 2. For 8 s, inside the game (/usr/bin/sample): each named thread's time running, yielding and waiting (or in a
+#    system call that could not be told from a wait). Where macOS does
 #    not allow that, the file says so and part 1 is still there.
 # 3. For 3 s, inside wineserver, when it used 3 % of a core or more.
 #
@@ -71,23 +72,39 @@ process_table() {
     ' "$1" "$2" | sort -rn
 }
 
-# The busiest threads by the clock of macOS. Threads are listed oldest first; new ones come at the end.
+# The threads' names in the order of a report of /usr/bin/sample: the oldest first, as ps lists them.
+names_in() {
+    awk '
+        /^Call graph:/ { on = 1; next }
+        /^Total number in stack/ { exit }
+        on && /^ +[0-9]+ Thread_/ {
+            line = $0; sub(/^ +[0-9]+ Thread_[0-9a-fA-F]+:? */, "", line)
+            if (line ~ /com\.apple\.main-thread/) line = "main thread"
+            sub(/DispatchQueue_[0-9]+: */, "queue ", line); sub(/ +\((serial|concurrent)\).*/, "", line); sub(/ +$/, "", line)
+            print (line == "" ? "(no name)" : line)
+        }' "$1" 2>/dev/null
+}
+
+# The busiest threads by the clock of macOS. Threads are listed oldest first; new ones come at the end. The names are
+# those of the look inside, which began right after: it has every thread of the second list, in the same order.
 clock_table() {
-    awk -v elapsed="$3" '
+    awk -v elapsed="$3" -v names="$4" '
         FNR == NR { as[++na] = $1; au[na] = $2; next }
         { bs[++nb] = $1; bu[nb] = $2 }
         END {
+            while ((getline line < names) > 0) name[++nn] = line
             i = 1; lost = 0
             for (j = 1; j <= nb; j++) {
                 while (i <= na && (bs[j] < as[i] || bu[j] < au[i] || bs[j] + bu[j] - as[i] - au[i] > elapsed * 1.1 + 0.05)) { i++; lost++ }
                 if (i <= na) { s = bs[j] - as[i]; u = bu[j] - au[i]; i++ } else { s = bs[j]; u = bu[j]; fresh++ }
-                printf "%.4f %.1f %.1f\n", 100 * (s + u) / elapsed, 100 * u / elapsed, 100 * s / elapsed
+                printf "%.4f %.1f %.1f %s\n", 100 * (s + u) / elapsed, 100 * u / elapsed, 100 * s / elapsed, ((nn >= nb) ? name[j] : "")
             }
             lost += (na >= i) ? na - i + 1 : 0
             printf "-1 %d %d %d\n", nb, fresh, lost
         }' "$1" "$2" | sort -rn | awk '
         $1 < 0 { printf "  %d threads; %d started and %d ended in between. All together %.0f %% of a core: own code %.0f %%, system calls %.0f %%.\n", $2, $3, $4, all, u, s; next }
-        { all += $1; u += $2; s += $3; if (NR <= 14 && $1 >= 0.5) printf "%8.1f %%  own code %5.1f %%  system %5.1f %%\n", $1, $2, $3 }'
+        { all += $1; u += $2; s += $3
+          if (NR <= 20 && $1 >= 0.5) { a = $1; b = $2; c = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); printf "%8.1f %%  own code %5.1f %%  system %5.1f %%%s\n", a, b, c, $0 == "" ? "" : "  " $0 } }'
 }
 
 # Per second, from the first and the last of the two looks top takes: context switches, wakeups of an idle core, system calls.
@@ -105,8 +122,24 @@ rates() {
 
 # A report of /usr/bin/sample as shares of one core by thread. Only thread names, function names and library names come
 # out of it: no addresses, paths or process header.
+# Under Rosetta 2 a system function shows its name one or two nameless steps above the place where the thread stands, and
+# every system call ends at one same nameless address, the gate: the one at which three threads or more stand. What stands
+# below ntdll.so stays nameless: it is Wine's own code or the Windows code Wine called.
 inside_table() {
     awk -v clock="$2" '
+        function stood() { if (lad != "" && !((lad, ltid) in there)) { there[lad, ltid] = 1; if (++many[lad] > many[gate] && many[lad] >= 3) gate = lad } lad = "" }
+        FNR == NR {
+            if (/^Call graph:/) { look = 1; next }
+            if (/^Total number in stack/) { stood(); look = 0 }
+            if (!look) next
+            if (/^ +[0-9]+ Thread_/) { stood(); ltid++; next }
+            if (!match($0, /^[ +!:|]+[0-9]+ /)) next
+            match(substr($0, 1, RLENGTH), /[0-9]+ $/)
+            if (RSTART <= ld) stood()
+            ld = RSTART; lad = ""
+            if (/\?\?\?  \(in <unknown binary>\)/ && match($0, /\[0x[0-9a-fA-F]+/)) lad = substr($0, RSTART + 1, RLENGTH - 1)
+            next
+        }
         function kind(name, image) {
             if (name ~ /^(swtch_pri|swtch|thread_switch|sched_yield|cthread_yield|pthread_yield_np)$/) return "yield"
             if (name ~ /^(__psynch_(cvwait|mutexwait|rw_)|__ulock_wait|semaphore_(timed)?wait|mach_msg|__workq_kernreturn|kevent|__select|poll|__poll|__semwait_signal|__sigwait|__sigsuspend|sigsuspend|nanosleep|clock_sleep_trap|mach_wait_until|__wait4|__recvfrom|__recvmsg|__accept|__read_nocancel|read$|__bsdthread_ctl|start_wqthread$|__proc_info_wait)/) return "wait"
@@ -121,10 +154,15 @@ inside_table() {
             if (image ~ /^libsystem_kernel/) return "macOS system calls"
             return "other macOS libraries"
         }
-        function take(   self, k, p, key) {
+        function take(   self, k, p, key, n) {
             self = cnt[top] - kids[top]
             if (self > 0) {
                 k = kind(fn[top], im[top])
+                if (gate != "" && ad[top] == gate) {
+                    for (n = top; n > 1 && fn[n] == "???"; n--) ;
+                    if (n > 1) { fn[top] = fn[n]; im[top] = im[n] }
+                    k = (fn[top] ~ /yield|swtch|thread_switch/) ? "yield" : "wait"
+                } else if (name[tid] == "com.apple.rosetta.exceptionserver") k = "wait"
                 got[tid, k] += self
                 if (k == "run") {
                     p = place(im[top], me[top], br[top]); at[p] += self
@@ -162,6 +200,7 @@ inside_table() {
             else { f = rest; sub(/ +\[0x.*/, "", f); sub(/ \+ [0-9].*/, "", f) }
             sub(/.*\//, "", image)
             if (f ~ /^(0x[0-9a-fA-F]+)?$/) f = "???"
+            if (f == "???" && image ~ /unknown binary/ && top > 1 && fn[top] != "???" && im[top] !~ /^(ntdll\.so|Rosetta|\?|$)/) { f = fn[top]; image = im[top] }
             top++; dep[top] = d; cnt[top] = c; kids[top] = 0; fn[top] = f; im[top] = image; ad[top] = addr
             me[top] = me[top-1] || image ~ /^(Metal|AGXMetal|IOGPU|MetalFX|MetalPerformance|libMTL|MTLCompiler|GPUCompiler|IOAccelerator|MTLSimDriver|MetalTools)/
             br[top] = br[top-1] || image ~ /^(winmac_metal|libwinmac)/
@@ -200,7 +239,7 @@ inside_table() {
                     delete mine[m]
                 }
             }
-        }' "$1"
+        }' "$1" "$1"
 }
 
 # The WINMAC_ switches the game was started with: numbers and short plain words only, never a path.
@@ -293,8 +332,9 @@ main() {
         echo "== 1. Programs, over $elapsed s"
         process_table "$tmp/p1" "$tmp/p2" "$elapsed" "$game"
         echo
-        echo "== 2. The game's threads by the clock of macOS, over the same time (it gives no names)"
-        clock_table "$tmp/t1" "$tmp/t2" "$elapsed"
+        echo "== 2. The game's threads by the clock of macOS, over the same time (names from part 3, by order)"
+        names_in "$tmp/game" > "$tmp/names"
+        clock_table "$tmp/t1" "$tmp/t2" "$elapsed" "$tmp/names"
         echo "The game:"; rates "$tmp/top" "$game" "$clock_s"
         if [ -n "$server" ]; then echo "wineserver, $server_used % of a core:"; rates "$tmp/top" "$server" "$clock_s"; else echo "wineserver: not found"; fi
         echo
