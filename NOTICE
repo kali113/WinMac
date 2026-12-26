@@ -4,11 +4,33 @@ Copyright (C) 2026 WinMac contributors
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
-version. See LICENSE.
+version. See LICENSE, and the credit term below.
 
 This program is distributed in the hope that it will be useful, but WITHOUT
 ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE.
+
+Credit for WinMac (additional terms, GPL version 3, section 7)
+--------------------------------------------------------------
+They apply to what sahib453 wrote for WinMac, and to what others contribute to
+it from v0.1.19 on (CONTRIBUTING.md). They do not apply to the parts of other
+projects named further down.
+
+- 7 b) Whoever passes on any of it, in source or binary form, keeps the credit.
+  That holds for a fork, for a single file or function, and for code that was
+  changed, translated or ported, by a person or by an AI agent. These two lines
+  stand in the NOTICE or README of what is passed on, where a reader finds them,
+  and in the legal notices the program displays, if it displays any:
+
+      Contains code from WinMac by sahib453 and the WinMac contributors
+      https://github.com/sahib453/WinMac
+
+  A line in a file that names WinMac stays in that file.
+- 7 c) Its origin is not misrepresented: nobody else is named as the author, and
+  a changed version says that it was changed.
+
+Without the credit the licence gives no permission to pass this material on. An
+idea needs no licence. If WinMac gave you one, please name WinMac all the same.
 
 Modified work
 -------------
@@ -16,6 +38,19 @@ WinMac is a modified version of earlier GPL-3.0-or-later compatibility-layer
 projects, combined and changed for Apple Silicon Macs from 2026 onward. The
 copyright of their authors in the parts that come from them is kept; this
 release carries no change to their licence.
+
+Parts taken over and changed in December 2026
+---------------------------------------------
+These come from other GPL-3.0-or-later projects. The copyright of their
+authors is kept; they are not WinMac's own work:
+- crates/winmac-gpu/src/wind_steps.rs, and changes in mac_switches.rs and
+  pipeline.rs beside it;
+- the FSR 4 preparation in tools/macos/fsr4/build.sh;
+- crates/winmac-shader/src/emit/postfx.rs, crates/winmac-game/src/prompts/font.rs,
+  crates/winmac-hle/src/modules/title_controls.rs and
+  crates/winmac-loader/src/callhook.rs;
+- changes in crates/winmac-shader/src/emit/bitcode.rs and
+  tools/metal/bridge/memory-writable.h.
 
 Adapted code
 ------------
@@ -37,6 +72,9 @@ Included third-party material
   (MIT licence, notice kept in the file).
 - crates/winmac-formats/src/texture.rs: tiling rules derived from AMD addrlib
   (MIT licence, notice kept in the file).
+- tools/metal/fsr4/simd_kernels.metal: the simdgroup kernels of the FSR 4 Metal
+  port that tools/macos/fsr4/install.sh downloads, changed for speed (MIT
+  licence, notice kept in the file).
 - tools/macos/patches/wineserver-view-tree.patch: a Wine patch written by
   UwUCammie against Wine 11.22 (LGPL-2.1-or-later, as Wine). The other
   patches in tools/macos/patches apply to CodeWeavers' CrossOver Wine source
