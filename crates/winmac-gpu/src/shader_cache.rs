@@ -465,6 +465,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_LAZY_MAT_SINK=1`; off, nothing.
+    let key = if options.lazy_mat_sink != 0 {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"lazy mat sink v1");
+        h.update(&[options.lazy_mat_sink]);
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -865,6 +875,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         native_f16: crate::mac_switches::native_f16(),
         f16_lean: crate::mac_switches::f16_lean(),
         light_descalar: crate::mac_switches::light_descalar(),
+        lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1640,6 +1651,16 @@ mod tests {
         let off = winmac_shader::emit::Options::default();
         let on = winmac_shader::emit::Options { light_descalar: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_lazy_mat_sink() {
+        let off = winmac_shader::emit::Options::default();
+        let one = winmac_shader::emit::Options { lazy_mat_sink: 1, ..off };
+        let two = winmac_shader::emit::Options { lazy_mat_sink: 2, ..off };
+        assert_ne!(translation_build(off), translation_build(one));
+        assert_ne!(translation_build(one), translation_build(two));
+        assert_ne!(translation_build(off), translation_build(two));
     }
 
     #[test]

@@ -345,6 +345,23 @@ pub(crate) fn light_descalar() -> bool {
     })
 }
 
+/// `winmac_shader::emit::Options::lazy_mat_sink`: `WINMAC_LAZY_MAT_SINK=1` or
+/// `2`; anything else is off.
+pub(crate) fn lazy_mat_sink() -> u8 {
+    static LEVEL: OnceLock<u8> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let level = match std::env::var("WINMAC_LAZY_MAT_SINK").ok().as_deref().map(str::trim) {
+            Some("1") => 1,
+            Some("2") => 2,
+            _ => 0,
+        };
+        if level != 0 {
+            tracing::info!(level, "WINMAC_LAZY_MAT_SINK: reads of read-only buffers move down to where translated shaders use them");
+        }
+        level
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

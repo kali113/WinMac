@@ -50,6 +50,27 @@ impl Drop for LightDescalarScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::lazy_mat_sink` for the programs this thread makes (mac).
+    static LAZY_MAT_SINK: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Sets `emit::Options::lazy_mat_sink` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct LazyMatScope(u8);
+
+impl LazyMatScope {
+    pub(crate) fn new(level: u8) -> Self {
+        LazyMatScope(LAZY_MAT_SINK.with(|c| c.replace(level)))
+    }
+}
+
+impl Drop for LazyMatScope {
+    fn drop(&mut self) {
+        LAZY_MAT_SINK.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -310,6 +331,8 @@ pub(crate) struct Shader {
     pub clean: u32,
     /// `emit::Options::light_descalar`, from the thread's [`LightDescalarScope`] (mac).
     pub light_descalar: bool,
+    /// `emit::Options::lazy_mat_sink`, from the thread's [`LazyMatScope`] (mac).
+    pub lazy_mat_sink: u8,
 }
 
 impl Shader {
@@ -378,6 +401,7 @@ impl Shader {
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
             light_descalar: LIGHT_DESCALAR.with(|c| c.get()),
+            lazy_mat_sink: LAZY_MAT_SINK.with(|c| c.get()),
         }
     }
 
@@ -809,6 +833,10 @@ impl Shader {
         // Mac (`Options::light_descalar`): after the clean-up, which would undo it.
         if self.light_descalar && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
             self.m.light_descalar();
+        }
+        // Mac (`Options::lazy_mat_sink`): after the clean-up, which would undo it.
+        if self.lazy_mat_sink != 0 {
+            self.m.lazy_mat_sink(self.lazy_mat_sink);
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
