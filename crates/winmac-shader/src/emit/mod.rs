@@ -308,6 +308,8 @@ mod image_store_tests;
 mod lds_order_tests;
 #[cfg(test)]
 mod lds_rounds_tests;
+#[cfg(test)]
+mod lds_waits_tests;
 mod lockstep;
 mod lower;
 #[cfg(test)]
@@ -953,6 +955,12 @@ pub struct Options {
     /// (measured on D3DMetal). Exact for the LDS, or the program stays as
     /// it was. The shader cache keys on it.
     pub lds_rounds: bool,
+    /// The group barriers that order the LDS of a compute group of one
+    /// console wave stand at as few places, and in as few rounds of its
+    /// loops, as keep what the program computes (`lower::lds_waits`): none
+    /// between atomics of one commutative operation that hand nothing back.
+    /// The shader cache keys on it.
+    pub lds_waits: bool,
     /// A compute program for dispatches whose counts are threads, not groups
     /// (the console's `DispatchX` with its thread-dimensions flag): the last
     /// group in a dimension is partial. The host runs whole groups, rounded
@@ -1780,6 +1788,7 @@ fn emit_form_with(
             cross_page_reads: options.cross_page_reads,
             frame_seconds_at: options.frame_seconds_at,
             lds_rounds: options.lds_rounds,
+            lds_waits: options.lds_waits,
             whole_wave: options.halves_whole_wave,
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,
