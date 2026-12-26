@@ -78,6 +78,44 @@ API_AVAILABLE(macos(26.0)) static int stress4(id<MTLDevice> dev, int compilers)
 }
 static int stress(id<MTLDevice> dev, int compilers) { if (@available(macOS 26.0, *)) return stress4(dev, compilers); return 4; }
 
+// Apple's own function, called with format 651 and its real info, as in the reports.
+typedef void (*adjust_fn)(unsigned long, const void *, unsigned long *, unsigned long *, unsigned char *, _Bool, _Bool);
+static void *named(const char *want, int print)
+{
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        if (!strstr(_dyld_get_image_name(i), "Metal.framework/Versions/A/Metal")) continue;
+        unsigned long n = 0;
+        uint8_t *t = getsectiondata((const struct mach_header_64 *)_dyld_get_image_header(i), "__TEXT", "__text", &n);
+        const void *last = NULL;
+        for (unsigned long k = 0; t && k < n; k += 4) {
+            Dl_info d;
+            if (!dladdr(t + k, &d) || d.dli_saddr == last || !d.dli_sname) continue;
+            last = d.dli_saddr;
+            if (!strstr(d.dli_sname, want)) continue;
+            if (print) printf("  %s\n", d.dli_sname); else return d.dli_saddr;
+        }
+    }
+    return NULL;
+}
+static int direct(int fix)
+{
+    named("MTLPixelFormatGetInfo", 1);
+    uint8_t *f = named("adjustPixelFormatForiOSDevice", 0);
+    printf("function %s\n", f ? "found" : "missing");
+    if (!f) return 6;
+    printf("code"); for (int i = 0; i < 112; i++) printf(" %02x", f[i]); printf("\n");
+    if (fix) printf("handler %d\n", zero_divide_install());
+    fflush(stdout);
+    for (int flags = 0; flags < 4; flags++) {
+        static uint8_t info[512];
+        unsigned long a = 64, b = 64; unsigned char c = 0;
+        ((adjust_fn)f)(651, info, &a, &b, &c, flags & 1, flags >> 1);
+        printf("flags %d: returned, %lu %lu %d, divides %llu\n", flags, a, b, c, (unsigned long long)zero_divides);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -90,6 +128,7 @@ int main(int argc, char **argv)
             for (int f = 1001; f <= 1011; f++) if ([dev supportsFamily:(MTLGPUFamily)f]) printf(" family %d\n", f);
             return 0;
         }
+        if (!strcmp(what, "direct")) return direct(argc > 2);
         if (!strcmp(what, "names")) {
             const char *(*name)(unsigned long) = dlsym(RTLD_DEFAULT, "MTLPixelFormatGetName");
             printf("MTLPixelFormatGetName %s\n", name ? "found" : "missing");
