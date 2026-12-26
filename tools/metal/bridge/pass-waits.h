@@ -65,7 +65,7 @@ static void pass_waits_note(u64 kind, u64 len, const u64 *o)
     case K_BUILD_BOTTOM: case K_BUILD_TOP: case K_RT_DECODE: case K_RT_POSITIONS: case K_RT_COPY: case K_RT_SIZE:
     // A pass and what is in it.
     case K_PASS: case K_END_PASS: case K_RENDER_PIPELINE: case K_RASTER: case K_VIEWPORTS: case K_SCISSORS:
-    case K_BLEND_COLOR: case K_STENCIL_REF: case K_ARGS: case K_VERTEX_BUFFERS: case K_EXPAND_RECTS_INDIRECT:
+    case K_BLEND_COLOR: case K_STENCIL_REF: case K_DEPTH_BOUNDS: case K_ARGS: case K_VERTEX_BUFFERS: case K_EXPAND_RECTS_INDIRECT:
     case K_DRAW: case K_DRAW_INDEXED: case K_DRAW_MESH: case K_DRAW_GEOMETRY:
         return;
     default:

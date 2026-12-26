@@ -284,7 +284,7 @@ OBJC
 /usr/bin/clang -arch arm64 -O2 -fobjc-arc -framework Foundation -framework Metal \
     -x objective-c "$TMP/smoke.m" -o "$TMP/smoke"
 
-WINMAC_METAL4_CMD=1 WINMAC_METAL_GPU_TIMES=1 WINMAC_METAL_NO_CACHE=1 \
+WINMAC_METAL4_CMD=1 WINMAC_METAL_DEPTH_BOUNDS=1 WINMAC_METAL_GPU_TIMES=1 WINMAC_METAL_NO_CACHE=1 \
     "$TMP/smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/smoke.log" 2>&1 || {
     cat "$TMP/smoke.log"
     exit 1

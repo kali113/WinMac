@@ -987,11 +987,15 @@ static void mtl4_cmd_init(void)
     }
 }
 
+// Off unless WINMAC_METAL_DEPTH_BOUNDS=1, in this branch.
 static int depth_bounds_hw_supported(void)
 {
     static int cached = -1;
     if (cached < 0) {
-        if (@available(macOS 26.0, *)) {
+        const char *e = getenv("WINMAC_METAL_DEPTH_BOUNDS");
+        if (!e || strcmp(e, "1")) {
+            cached = 0;
+        } else if (@available(macOS 26.0, *)) {
             cached = (device && [device supportsFamily:(MTLGPUFamily)1010]) ? 1 : 0;
         } else {
             cached = 0;
