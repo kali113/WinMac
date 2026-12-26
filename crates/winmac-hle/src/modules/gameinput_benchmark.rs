@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 //! The input driver of a benchmark scene (`WINMAC_BENCHMARK=1` with `WINMAC_SCENE=<file>`, docs/scenes.md). It waits
 //! for gameplay frames to settle, arms the scene, then feeds its pad readings to the title and ends the title after the
 //! measured time. It ignores all host input while the scene plays, so a run needs nobody at the keyboard.

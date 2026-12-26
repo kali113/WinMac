@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 //! A program's walks of a ray-tracing structure as host ray queries
 //! (`Options::ray_queries`; issue #241, phase 3): the translation itself
 //! traces, with no replacement source and no table of programs.

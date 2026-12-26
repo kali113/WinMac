@@ -36,6 +36,10 @@ static NTSTATUS make_layer(void *p)
             }
             // `WINMAC_HDR`: asked here, as hdr_headroom goes to the main thread itself.
             int hdr = hdr_on();
+#if WINMAC_HAVE_MFX_FG
+            // HDR turned on in the settings menu, not by the launcher: the HUD is kept out of generated frames all the same.
+            if (hdr && !getenv("WINMAC_METALFX_FG_SCENE")) fg_scene_enabled = fg_project_enabled;
+#endif
             macdrv->on_main_thread(^{
                 layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
                 // The title writes sRGB-encoded colour. A layer with no colour space (the default, and Wine's

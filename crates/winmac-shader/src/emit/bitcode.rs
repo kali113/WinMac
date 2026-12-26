@@ -430,6 +430,17 @@ impl Module {
         self.constant(ty, Const::Aggregate(ids))
     }
 
+    /// The [`Module::fast_math_flags`] of a float operation on `a` and `b`: none beside a constant that is infinite or
+    /// no number. Programs multiply by infinity for a hard limit (saturated: 1 above zero, else 0), and Metal's compiler
+    /// takes a fast operation with infinity as undefined, so the limit was lost (8cb27ccf2d50c606).
+    fn float_flags(&self, a: V, b: V) -> u64 {
+        let endless = |v: V| match v {
+            V::Const(i) => matches!(self.consts[i as usize].1, Const::Float(x) if x & 0x7F80_0000 == 0x7F80_0000),
+            _ => false,
+        };
+        if endless(a) || endless(b) { 0 } else { self.fast_math_flags }
+    }
+
     /// The value of an integer constant; `None` for anything else.
     pub fn int_value(&self, v: V) -> Option<i64> {
         match v {
@@ -1853,8 +1864,9 @@ impl Module {
                 match &inst.op {
                     Op::Bin(op, a, b) => {
                         let is_fp = matches!(self.types[inst.ty.0 as usize], TypeDef::Float | TypeDef::Half);
-                        if is_fp && self.fast_math_flags != 0 {
-                            w.record(2, &[rel(*a), rel(*b), *op as u64, self.fast_math_flags]);
+                        let flags = if is_fp { self.float_flags(*a, *b) } else { 0 };
+                        if flags != 0 {
+                            w.record(2, &[rel(*a), rel(*b), *op as u64, flags]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), *op as u64]);
                         }
@@ -2259,6 +2271,19 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 1);
         assert_eq!(signed(-3), 7);
         assert_eq!(signed(2), 4);
+    }
+
+    #[test]
+    fn an_operation_with_infinity_is_not_fast() {
+        let mut m = Module { fast_math_flags: 0x19, ..Default::default() };
+        let [one, inf, less, nan] = [1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN].map(|x| m.f32(x.to_bits()));
+        assert_eq!(m.float_flags(one, one), 0x19);
+        for v in [inf, less, nan] {
+            assert_eq!([m.float_flags(v, one), m.float_flags(one, v)], [0, 0]);
+        }
+        // A whole number with the same bits is none.
+        let whole = m.i32(0x7F80_0000);
+        assert_eq!(m.float_flags(whole, one), 0x19);
     }
 
     /// A structured shader's shape: `stages` if/else diamonds in a row, each

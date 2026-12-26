@@ -9,6 +9,8 @@
 // Without the switch none of this runs: the layer, its format and the present shaders are as before.
 // Included once, before layer-hud.h.
 
+#include "hdr-options.h"
+
 // The nits SDR white is mapped to in PQ: BT.2408's reference white.
 #define HDR_REFERENCE_WHITE 203.0
 // The nits a layer in kCGColorSpaceITUR_2100_PQ shows as bright as SDR white (CoreGraphics takes 203, the layer does
@@ -28,7 +30,7 @@ static float hdr_paper_white(void)
 static double hdr_now, hdr_most;
 
 // The headroom HDR10 output uses (the ratio of the brightest PQ value shown to 203 nits), or 0.0 for SDR:
-// `WINMAC_HDR` unset or 0, or no screen with headroom over 1.0. Asked once, on the main thread; not called from
+// not asked for (hdr_asked), or no screen with headroom over 1.0. Asked once, on the main thread; not called from
 // the main thread.
 static double hdr_headroom(void)
 {
@@ -36,9 +38,8 @@ static double hdr_headroom(void)
     static double found = -1.0;
     pthread_mutex_lock(&lock);
     if (found < 0.0) {
-        const char *e = getenv("WINMAC_HDR");
         found = 0.0;
-        if (e && strcmp(e, "0")) {
+        if (hdr_asked()) {
             __block double most = 0.0, now = 0.0;
             dispatch_block_t look = ^{
                 for (NSScreen *s in NSScreen.screens) {
@@ -112,7 +113,9 @@ static NSString *const OUT_COLOUR_SOURCE = @
     "}\n"
     "#if HDR_OUT\n"
     "static float3 out_colour(float3 c) {\n"
-    "    float3 l = hdr_pow(saturate(c), 2.2);\n"
+    // As macOS reads the sRGB layer of SDR output: by gamma 2.2 the darkest parts would be far darker than there.
+    "    c = saturate(c);\n"
+    "    float3 l = select(pow((c + 0.055) / 1.055, 2.4), c / 12.92, c <= 0.04045);\n"
     "    float3 w = float3(dot(l, float3(0.6274039, 0.3292830, 0.0433131)),\n"
     "                      dot(l, float3(0.0690973, 0.9195404, 0.0113623)),\n"
     "                      dot(l, float3(0.0163914, 0.0880133, 0.8955953)));\n"
@@ -138,10 +141,16 @@ static id<MTLLibrary> hdr_library(NSString *present_source, int convert, NSError
 }
 
 // 30: what HDR10 output can show, in nits; `on` 0 for SDR. The headrooms are the screens' (for the log).
+// Called with `on` over 0 it sets option `on` - 1 of hdr-options.h instead, for the settings menu (hdr.rs): `max_nits` is its
+// value in thousandths and one more, 0 for what the environment says.
 struct display_args { u64 on; double max_nits, paper_white, headroom_now, headroom_most; };
 static NTSTATUS hdr_display(void *p)
 {
     struct display_args *a = p;
+    if (a->on) {
+        if (a->on <= HDR_OPTIONS) atomic_store(&hdr_menu[a->on - 1], (uint32_t)a->max_nits);
+        return 0;
+    }
     @autoreleasepool {
         double h = hdr_headroom();
         a->on = h > 0.0;
