@@ -15,6 +15,7 @@ struct Kit {
     flat: V,
     slots: u32,
     decisions: Option<V>,
+    later: Vec<V>,
 }
 
 impl Kit {
@@ -35,7 +36,7 @@ impl Kit {
         let k96 = m.i32(96);
         let flat = m.call(b, id, vec![k96]);
         m.one_wave = size.iter().product::<u32>() <= 64;
-        Kit { m, b, size, load, store, flat, slots: 0, decisions: None }
+        Kit { m, b, size, load, store, flat, slots: 0, decisions: None, later: Vec::new() }
     }
 
     /// What every lane holds alike: field `n` of a constant buffer.
@@ -47,6 +48,17 @@ impl Kit {
     fn write(&mut self, at: u32, x: V) {
         let at = self.m.i32(at);
         self.m.call(self.b, self.store, vec![at, x]);
+    }
+
+    /// What [`Kit::write_later`] stores.
+    fn set_later(&mut self, x: V) {
+        self.later.push(x);
+    }
+
+    fn write_later(&mut self) {
+        for (n, x) in (50..).zip(std::mem::take(&mut self.later)) {
+            self.write(n, x);
+        }
     }
 
     /// A store by the lanes `own` holds in.
@@ -194,6 +206,12 @@ impl Kit {
         (0..12).map(|n| Group::run(&self.m, INPUTS[n / 2], self.size, n % 2 != 0)).collect()
     }
 
+    /// The program with hand-overs that share a wait ([`super::meet_together`]).
+    fn together(mut self) -> Self {
+        self.m.meet_together = true;
+        self
+    }
+
     /// Ends the program, runs `passes` over it and checks that every thread does what it did. Returns the barriers
     /// written without and with them, and the group's meetings in both.
     fn clean(self, passes: u32) -> ([usize; 2], [u32; 2], Module) {
@@ -254,6 +272,54 @@ fn a_lane_goes_round_code_by_itself_where_nothing_in_it_meets() {
         let (barriers, ..) = k.clean(DEAD | MEET);
         assert_eq!(barriers, want);
     }
+}
+
+/// Two hand-overs in a row share a wait, unless the second hands over what the first gave, or something is stored
+/// between. In a loop one wait stays behind the loads.
+#[test]
+fn hand_overs_in_a_row_share_a_wait() {
+    for size in SIZES {
+        for (between, want) in [("", 1), ("reads the first", 2), ("a store", 2)] {
+            let mut k = Kit::new(size).together();
+            let (limit, other) = (k.field(0), k.field(1));
+            let bit = k.m.cmp(k.b, pred::IULT, k.flat, limit);
+            let one = k.votes(bit, false);
+            if between == "a store" {
+                k.write(2, one);
+            }
+            let other = if between == "reads the first" { one } else { other };
+            let bit = k.m.cmp(k.b, pred::IULT, other, k.flat);
+            let two = k.votes(bit, false);
+            k.write(0, one);
+            k.write(1, two);
+            let (barriers, ..) = k.clean(DEAD | MEET);
+            assert_eq!(barriers, [2, want], "{between}");
+        }
+    }
+    let mut k = Kit::new([8, 8, 1]).together();
+    let i32t = k.m.int(32);
+    let (head, out, entry) = (k.m.new_block(), k.m.new_block(), k.b);
+    k.m.terminate(entry, Term::Br(head));
+    let count = k.m.phi(head, i32t);
+    k.b = head;
+    for n in 0..3 {
+        let field = k.field(n);
+        let limit = k.m.bin(head, Bin::Add, field, count);
+        let bit = k.m.cmp(head, pred::IULT, k.flat, limit);
+        let x = k.votes(bit, true);
+        k.set_later(x);
+    }
+    let one = k.m.i32(1);
+    let next = k.m.bin(head, Bin::Add, count, one);
+    k.write_later();
+    let (zero, three) = (k.m.i32(0), k.m.i32(3));
+    let more = k.m.cmp(head, pred::IULT, next, three);
+    k.m.terminate(head, Term::CondBr(more, head, out));
+    k.m.set_phi(count, vec![(zero, entry), (next, head)]);
+    k.b = out;
+    let (barriers, met, _) = k.clean(DEAD | MEET);
+    assert_eq!(barriers, [6, 2]);
+    assert!(met[1] < met[0]);
 }
 
 /// The first lane's value is the lane's own where all that read it hold it alike.
@@ -626,6 +692,22 @@ fn random_group(seed: u64) -> Kit {
         g.k.write(r as u32, g.regs[r]);
     }
     g.k
+}
+
+/// The same groups with hand-overs that share a wait, more of them in a row.
+#[test]
+fn random_groups_do_what_they_did_with_shared_waits() {
+    let mut barriers = [0; 2];
+    for seed in 1..=120 {
+        let after = |together: bool| {
+            let k = random_group(seed);
+            let k = if together { k.together() } else { k };
+            k.clean_named(if seed % 2 == 0 { MEET } else { ALL }, &format!("program {seed}, together {together}")).0[1]
+        };
+        barriers[0] += after(false);
+        barriers[1] += after(true);
+    }
+    assert!(barriers[1] + 15 < barriers[0], "{barriers:?}");
 }
 
 #[test]

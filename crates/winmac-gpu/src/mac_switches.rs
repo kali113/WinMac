@@ -362,6 +362,19 @@ pub(crate) fn lazy_mat_sink() -> u8 {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::meet_together` applies: only with
+/// `WINMAC_MEET_TOGETHER=1`.
+pub(crate) fn meet_together() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_MEET_TOGETHER").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_MEET_TOGETHER=1: hand-overs in a row share one group wait in translated compute shaders");
+        }
+        on
+    })
+}
+
 /// `winmac_shader::emit::Options::join_reads`: `WINMAC_JOIN_READS=1` or `2`;
 /// anything else is off. Only where the converter adds no bounds checks to any
 /// program: with them a read of four dwords across a view's end may lose those

@@ -475,6 +475,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_MEET_TOGETHER=1`; off, nothing.
+    let key = if options.meet_together {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"meet together v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And `WINMAC_JOIN_READS`; off, nothing.
     let key = if options.join_reads != 0 {
         let mut h = blake3::Hasher::new();
@@ -932,6 +941,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         f16_lean: crate::mac_switches::f16_lean(),
         light_descalar: crate::mac_switches::light_descalar(),
         lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
+        meet_together: crate::mac_switches::meet_together(),
         join_reads: crate::mac_switches::join_reads(),
         remat_ro: crate::mac_switches::remat_ro(),
         remat_cheap: crate::mac_switches::remat_cheap(),
@@ -1723,6 +1733,13 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(one));
         assert_ne!(translation_build(one), translation_build(two));
         assert_ne!(translation_build(off), translation_build(two));
+    }
+
+    #[test]
+    fn the_cache_keys_on_meet_together() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { meet_together: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
     }
 
     #[test]

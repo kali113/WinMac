@@ -135,6 +135,27 @@ impl Drop for TgsmSpillScope {
 }
 
 thread_local! {
+    /// `emit::Options::meet_together` for the programs this thread makes (mac).
+    static MEET_TOGETHER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::meet_together` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct MeetTogetherScope(bool);
+
+impl MeetTogetherScope {
+    pub(crate) fn new(on: bool) -> Self {
+        MeetTogetherScope(MEET_TOGETHER.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for MeetTogetherScope {
+    fn drop(&mut self) {
+        MEET_TOGETHER.with(|c| c.set(self.0));
+    }
+}
+
+thread_local! {
     /// `emit::Options::join_reads` for the programs this thread makes (mac).
     static JOIN_READS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
@@ -967,6 +988,7 @@ impl Shader {
         // what they left. Exact: the module computes the same values and
         // has the same effects for every input. Off by default.
         let passes = self.clean;
+        self.m.meet_together = MEET_TOGETHER.with(std::cell::Cell::get);
         self.m.one_wave = self.threads.is_some_and(|t| t.iter().product::<u32>() <= 64);
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))

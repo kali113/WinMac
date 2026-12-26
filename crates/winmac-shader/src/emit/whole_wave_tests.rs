@@ -306,6 +306,46 @@ fn the_first_lane_goes_over_at_one_barrier_with_the_switch() {
     }
 }
 
+/// `Options::meet_together`: a program that reads the first lane's value of three registers, as one that picks its
+/// descriptors by them does, waits for its group once, not three times. (`check` runs the group before and after.)
+#[test]
+fn first_lanes_read_in_a_row_are_handed_over_at_one_wait() {
+    use super::bitcode::opt::check;
+    use super::shader::{CleanScope, MeetTogetherScope};
+    let mut words = start();
+    words.extend([
+        0x4A04_0082, // v_add_nc_u32 v2, 2, v0
+        SAVE,
+        INSIDE,
+        0x7E18_0500, // v_readfirstlane_b32 s12, v0
+        0x7E1A_0502, // v_readfirstlane_b32 s13, v2
+        0x7E1C_0510, // v_readfirstlane_b32 s14, v16
+        0x800D_0C0D, // s_add_u32 s13, s13, s12
+        0x800D_0E0D, // s_add_u32 s13, s13, s14
+        RESTORE,
+        0x7E02_020D, // v_mov_b32 v1, s13
+    ]);
+    words.extend(store(1, 0));
+    words.push(S_ENDPGM);
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let text: Vec<String> = crate::gfx10::decode(&code).expect("decodes").iter().map(|i| i.text(true)).collect();
+    for want in ["v_readfirstlane_b32 s12, v0", "v_readfirstlane_b32 s13, v2", "v_readfirstlane_b32 s14, v16", "s_add_u32 s13, s13, s14"] {
+        assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+    }
+    let instructions = |together: bool| {
+        let _clean = CleanScope::new(super::bitcode::opt::ALL);
+        let _together = MeetTogetherScope::new(together);
+        check::arm(true);
+        let made = translated(&words, 64, true, false, fast_first()).expect("translates");
+        assert_eq!(made.exchanges, 3);
+        let report = check::take(&made.dxil).expect("a report");
+        assert_eq!((report.differs, report.ssa_after), (None, None));
+        check::arm(false);
+        report.after.1
+    };
+    assert_eq!(instructions(false) - instructions(true), 2);
+}
+
 /// The rule of the one hand-over against the console's first lane: each
 /// half's ballot and the value of its own lowest lane in EXEC (lane 0 for
 /// none), and the lower half's value unless only the upper half has lanes;
