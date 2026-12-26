@@ -288,6 +288,10 @@ pub(crate) struct Module {
     /// Structures chosen between by a condition: `(cond, other)` by the
     /// one taken where `cond` holds. [`Module::extract`] chooses the field.
     pub chosen: Map<V, (V, V)>,
+    /// Mac (`lower::constants`): dwords read as constants with a bounds check
+    /// of their own, by the raw heap view that holds them and their byte in
+    /// it. [`Module::slot_programs`] takes them as raw reads of it.
+    pub checked_reads: Map<V, (V, u32)>,
     /// Loads whose first four fields may lie on the next page of title
     /// memory: per field, the condition under which it does and the load
     /// (of that one dword, through that page's view) whose first field is
@@ -989,7 +993,7 @@ impl Module {
 
     /// The heap index of a heap handle (`annotateHandle` of
     /// `createHandleFromHeap`, not of the sampler heap).
-    fn heap_handle_index(&self, h: V) -> Option<V> {
+    pub fn heap_handle_index(&self, h: V) -> Option<V> {
         let V::Inst(i) = h else { return None };
         let Op::Call(f, args) = &self.insts[i as usize].op else { return None };
         let name = self.funcs[*f as usize].name.as_str();
@@ -1071,6 +1075,10 @@ impl Module {
             }
             // The same 32 bits as another type.
             Op::Cast(Cast::Bitcast, x) if word(ty(self, *x)) => go(*x),
+            Op::Select(..) if let Some(&(view, byte)) = self.checked_reads.get(&v) => {
+                let index = go(self.heap_handle_index(view)?)?;
+                Self::slot_join(&[index], &[op::CONST, byte, op::LOAD_HEAP])
+            }
             // A select on an integer compare: exact; on anything else,
             // each side (the host marks both).
             Op::Select(c, t, f) => {

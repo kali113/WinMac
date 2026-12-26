@@ -81,6 +81,10 @@ struct Tally {
     /// descriptor's dwords only, by a query only, both ways (mac,
     /// `emit::uav_size_queries`).
     uav_sizes: [usize; 3],
+    /// Programs with constant loads `WINMAC_FAST_CONSTANTS=1` reads as
+    /// constant buffers, then the loads (mac, `emit::constant_loads`).
+    fast_constants: usize,
+    constant_loads: [usize; 3],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -147,6 +151,10 @@ impl Tally {
             *self.exports.entry(k).or_default() += n;
         }
         for (a, b) in self.uav_sizes.iter_mut().zip(other.uav_sizes) {
+            *a += b;
+        }
+        self.fast_constants += other.fast_constants;
+        for (a, b) in self.constant_loads.iter_mut().zip(other.constant_loads) {
             *a += b;
         }
         self.lines.extend(other.lines);
@@ -401,6 +409,14 @@ pub fn run(
             "sizes        of writable images asked by {} programs: {descriptor} from descriptors, \
              {query} by query, {both} both ways (--list names them)",
             descriptor + query + both
+        );
+    }
+    let [fast, left, heap] = t.constant_loads;
+    if fast + left + heap > 0 {
+        println!(
+            "constants    {} programs with loads WINMAC_FAST_CONSTANTS=1 reads as constant buffers: {fast} loads; \
+             {left} from constant buffers in tables and {heap} from the resource heap stay raw reads",
+            t.fast_constants
         );
     }
     if !pairs.is_empty() {
@@ -963,11 +979,13 @@ fn translate(
                         halves_whole_wave: checks.whole_wave,
                         descriptor_as_data: winmac_gpu::shader_cache::descriptor_as_data(),
                         code_table_loads: winmac_gpu::shader_cache::code_table_loads(),
+                        fast_constants: winmac_gpu::shader_cache::fast_constants(),
                         ..Default::default()
                     };
-                    let _ = (emit::uav_size_queries(), emit::code_table_loads());
+                    let _ = (emit::uav_size_queries(), emit::code_table_loads(), emit::constant_loads());
                     let emitted = emit::emit_with(&container, &p, &program, &s, &i, &r, marks);
                     let sizes = emit::uav_size_queries();
+                    let constants = emit::constant_loads();
                     if t.list && emit::code_table_loads() > 0 {
                         t.lines.push(format!(
                             "{}  buffer loads of the code's constant table ({})",
@@ -978,6 +996,10 @@ fn translate(
                     match emitted {
                         Ok(shader) => {
                             *counter(t, p.stage, 1) += 1;
+                            t.fast_constants += usize::from(constants[0] != 0);
+                            for (a, b) in t.constant_loads.iter_mut().zip(constants) {
+                                *a += b as usize;
+                            }
                             // The other source of sizes: descriptors the
                             // program reads only as numbers, which the host
                             // fills in (`HostShader::view_addresses`).

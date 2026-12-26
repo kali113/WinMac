@@ -102,6 +102,10 @@ pub const NULL_BUFFER_VIEW: u32 = HEAP_VIEWS - 2;
 /// view (pointing at the empty top level), used when a heap-indexed ray
 /// query computes an out-of-bounds heap index.
 pub const NULL_STRUCTURE_VIEW: u32 = HEAP_VIEWS - 4;
+/// The heap index of a view of memory that is always there, whatever it
+/// holds: what `lower::constants` reads in place of an empty constant
+/// buffer, before it gives 0 (native Metal backend only).
+pub const READABLE_VIEW: u32 = HEAP_VIEWS - 5;
 /// The view-mark table's register: `t2` (a raw root SRV) in
 /// [`MEMORY_SPACE`] (`emit`, "Write marks").
 pub const VIEW_MARKS: u32 = 2;
@@ -779,9 +783,13 @@ impl Shader {
         #[cfg(test)]
         let check = (passes != 0 && (opt::check::armed() || clean_in_tests() != 0))
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
+        #[cfg(test)]
+        opt::views::note(&self.m);
         if passes != 0 {
             self.m.optimise(passes);
         }
+        #[cfg(test)]
+        opt::views::note(&self.m);
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
         let uses = self.m.uses();

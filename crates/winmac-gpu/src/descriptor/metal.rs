@@ -740,11 +740,13 @@ impl MetalHeap {
         // A view heap's pairs after its slots (`crate::metal::pages`), below
         // the null views; at least as many entries as shaders may index.
         let (views, samplers) = (winmac_shader::emit::HEAP_VIEWS as usize, winmac_shader::emit::HEAP_SAMPLERS as usize);
+        let fast_constants = crate::mac_switches::fast_constants();
         let entries_count = if sampler {
             (count as usize).max(samplers)
         } else {
             let pairs_end = count as usize + pages::PAIR_ENTRIES as usize;
-            if pairs_end > winmac_shader::emit::NULL_STRUCTURE_VIEW as usize {
+            let fixed = if fast_constants { winmac_shader::emit::READABLE_VIEW } else { winmac_shader::emit::NULL_STRUCTURE_VIEW };
+            if pairs_end > fixed as usize {
                 tracing::warn!(count, "metal: a view heap too large for its pairs below the null views");
             }
             pairs_end.max(views)
@@ -823,6 +825,15 @@ impl MetalHeap {
                     // SAFETY: inside the entries.
                     unsafe { entries.add(i as usize).write(null) };
                 }
+            }
+            // What a constant buffer read takes in place of an empty view
+            // (`WINMAC_FAST_CONSTANTS=1`): the first entries of this heap,
+            // which are there wherever a shader indexes it. No view's
+            // bytes, so everything else reads it as an empty one.
+            let readable = winmac_shader::emit::READABLE_VIEW as usize;
+            if fast_constants && readable < entries_count {
+                // SAFETY: inside the entries.
+                unsafe { entries.add(readable).write(Entry { gpu: w.gpu, ..null }) };
             }
             // Pairs are raw buffer views: stride 4.
             heap.strides = Ours::new((entries_count * 4).next_multiple_of(1 << 16));
@@ -5882,6 +5893,23 @@ mod tests {
         }
         let samplers = MetalHeap::new(true, 4).expect("a sampler heap twin");
         assert!(samplers.bytes >= HEAP_SAMPLERS as usize * size_of::<Entry>());
+    }
+
+    /// The entry constant buffer reads take in place of an empty view
+    /// (`WINMAC_FAST_CONSTANTS=1`, run with it set) has an address and no
+    /// bytes, and no pair of the heap's page table reaches it.
+    #[test]
+    fn a_view_heap_twin_has_a_view_that_is_always_there() {
+        use winmac_shader::emit::{NULL_STRUCTURE_VIEW, READABLE_VIEW};
+        assert!(READABLE_VIEW < NULL_STRUCTURE_VIEW);
+        let Some(h) = MetalHeap::new(false, 8) else {
+            println!("SKIPPED a_view_heap_twin_has_a_view_that_is_always_there: no Metal bridge");
+            return;
+        };
+        // SAFETY: inside the entries.
+        let e = unsafe { h.entries.add(READABLE_VIEW as usize).read() };
+        assert_eq!(e.metadata, 0, "no bytes");
+        assert_eq!(e.gpu != 0, crate::mac_switches::fast_constants(), "an address with the switch only");
     }
 
     #[test]

@@ -255,10 +255,12 @@ impl Shader {
                         *container = crate::read_file(&spill_path(dir, full)).unwrap_or_default();
                     }
                     let _ = winmac_shader::emit::code_table_loads();
+                    let _ = winmac_shader::emit::constant_loads();
                     let _ = winmac_shader::emit::halves_order_sites();
                     let options = self.options.or_else(|| lighting_options(self.stage, &self.hash));
                     let done = translate(self.stage, &container, options);
                     note_code_table_loads(&self.hash, &done);
+                    note_fast_constants();
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the
                     // bytes are still there for the next try.
@@ -346,6 +348,26 @@ fn note_code_table_loads(
             translated = done.0.is_ok(),
             "a buffer load through a descriptor around the code's constant table (WINMAC_CODE_TABLE_LOADS=1 reads it)"
         );
+    }
+}
+
+/// Mac (`WINMAC_FAST_CONSTANTS=1`): how many of the programs translated so
+/// far (not those whose translation came from the cache) read constants as
+/// constant buffers, and how many of their loads; at the 1st, 2nd, 4th, 8th
+/// and so on.
+#[cfg(any(windows, target_os = "macos"))]
+fn note_fast_constants() {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static SEEN: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    if !crate::mac_switches::fast_constants() {
+        return;
+    }
+    let [fast, left, heap] = winmac_shader::emit::constant_loads().map(u64::from);
+    let add = |k: usize, n: u64| SEEN[k].fetch_add(n, Relaxed) + n;
+    let (programs, with) = (add(0, 1), add(1, u64::from(fast != 0)));
+    let (fast, left, heap) = (add(2, fast), add(3, left), add(4, heap));
+    if programs.is_power_of_two() {
+        tracing::info!(programs, with, loads = fast, left_raw = left, heap_raw = heap, "fast constants: programs translated, those with some");
     }
 }
 
