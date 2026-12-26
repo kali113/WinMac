@@ -846,6 +846,9 @@ pub fn run(
     );
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::stale_jobs::install(image.base(), constants) };
+    // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS=1`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
