@@ -155,7 +155,7 @@ struct OptionRow: View {
                     .accessibilityHint("Explains this option")
             } else { words(reason) }
             if s.settings.values[option.id] != nil {
-                Button { s.settings.values[option.id] = nil; select?() } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { s.settings.choose(nil, for: option.id); select?() } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
@@ -196,8 +196,7 @@ struct OptionPicker: View {
     var body: some View { picker.disabled(s.settings.inactiveReason(option.id) != nil) }
 
     private func set(_ value: String?) {
-        s.settings.values[option.id] = value
-        if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) { s.settings.values["WINMAC_OUTPUT"] = nil }
+        s.settings.choose(value, for: option.id)
         changed()
     }
 
