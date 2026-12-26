@@ -470,7 +470,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         int fg_pipe_rev_z = -1, fg_draw_rev_z = -1;
         const u64 *cur_begin = NULL, *prev_begin = NULL;
         const u64 *depth_gather = NULL;
-        int adj = 0;
+        int adj = 0, adj_bar = 0;
         struct rt_write_run rt_run = {0};
         u64 indirect_seen = 0;
         int ok = 1;
@@ -744,9 +744,9 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 }
             }
             if (kind != K_RT_DECODE && kind != K_RT_POSITIONS) rt_run.buffer = 0;
-            if (kind != K_PASS && kind != K_END_PASS) {
-                if (adj && kind == K_BARRIER && profile_cpu) atomic_fetch_add(&bp_bar, 1);
-                adj = 0;
+            if (profile_cpu && kind != K_PASS && kind != K_END_PASS) {
+                if (adj && kind == K_BARRIER) { if (!adj_bar) atomic_fetch_add(&bp_bar, 1); adj_bar = 1; }
+                else { adj = 0; adj_bar = 0; }
             }
             if (gt_cur && r4
                 && (kind == K_DRAW || kind == K_DRAW_INDEXED || kind == K_DRAW_MESH || kind == K_DRAW_GEOMETRY))
@@ -1343,10 +1343,14 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 const unsigned pass_has = pass_scan_has(&pass_scan, pass_no++);
                 if (profile_cpu) {
                     atomic_fetch_add(&bp_passes, 1);
-                    if (prev_begin && adj) {
-                        atomic_fetch_add(&bp_pairs, 1);
-                        if (prev_begin[0] == o[0] && prev_begin[40] == o[40]) atomic_fetch_add(&bp_same, 1);
+                    if (adj) {
+                        if (!adj_bar) atomic_fetch_add(&bp_pairs, 1);
+                        if (pass_same_targets(o, prev_begin)) {
+                            atomic_fetch_add(adj_bar ? &bp_bar_same : &bp_same, 1);
+                            if (!pass_clears(o)) atomic_fetch_add(adj_bar ? &bp_bar_merge : &bp_merge, 1);
+                        }
                     }
+                    cur_begin = o; adj = 0; adj_bar = 0;
                 }
                 // Optional FG single-plane UI split / projection composite snapshot (before pass writes composite).
                 if (fg_ui_split_enabled && mfx_fg_enabled
@@ -2085,6 +2089,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_SYNC_DEPTH: {
                 if (len != 6 || !o[1] || !o[2] || !o[3] || !o[4]) { ok = 0; break; }
+                TWIN_JOIN_M4()
                 u64 mode = o[0], sw = o[3], sh = o[4];
                 __unsafe_unretained id<MTLTexture> sv = OBJ(o[1]), dv = OBJ(o[2]);
                 if (mode == 1 || mode == 3 || mode == 5) {

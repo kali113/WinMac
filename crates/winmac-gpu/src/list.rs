@@ -2387,6 +2387,7 @@ fn metal_lists() -> bool {
 }
 
 #[cfg(windows)]
+pub(crate) mod discard;
 pub(crate) mod metal;
 
 #[cfg(all(test, windows))]

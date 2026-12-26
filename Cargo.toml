@@ -45,6 +45,8 @@ iced-x86 = { version = "=1.22.0", default-features = false, features = ["std", "
 miniz_oxide = "0.9.1"
 # Fast zlib inflate for DirectStorage (`winmac-hle`, Zlib license, pure Rust).
 zlib-rs = { version = "0.6.9", default-features = false, features = ["std"] }
+# LZ4 blocks for the store of unpacked DirectStorage data (`winmac-hle`, MIT, pure Rust).
+lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 walkdir = "2.5.1"
 tempfile = "3.27.0"
 rayon = "1.12"

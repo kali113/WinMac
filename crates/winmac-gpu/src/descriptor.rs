@@ -409,6 +409,9 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
     let _syncing = slots::Syncing::enter();
     // mac: its time, on either path (`WINMAC_HEAP_SYNC_FAST`'s line).
     let _timed = crate::descriptor::host::sync_fast::Timed::start(ran.is_some());
+    // mac (`WINMAC_DIRECT_TEXTURES`): slots of a texture that ended in memory the title still has are made again
+    // below.
+    metal::sweep_ended(crate::metal::direct::due(true, |_| None));
     // Held throughout: a heap is not dropped while its slots are made.
     let heaps = SHADER_HEAPS.read();
     for &(start, _, at) in heaps.iter() {
@@ -1007,6 +1010,12 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    /// A view of `resource` with description `desc` (none: the whole texture).
+    #[cfg(test)]
+    pub(crate) fn test(resource: This, desc: Option<[u32; 6]>) -> Self {
+        RtvRecord { tag: RTV_TAG, described: u32::from(desc.is_some()), resource, desc: desc.unwrap_or_default() }
+    }
+
     /// The subresources the view shows of its texture, as `(mip, first
     /// slice, slice count)`; a count of `u32::MAX` is every slice from the
     /// first (what a view with no description of an array texture shows). Of

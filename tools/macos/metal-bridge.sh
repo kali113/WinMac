@@ -3095,6 +3095,7 @@ struct release_args { u64 handle; };
 #include "pipeline-stats.h"
 #include "pass-reuse.h"
 #include "release-kind.h"
+#include "direct-textures.h"
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
@@ -3134,6 +3135,7 @@ static NTSTATUS release_handle(void *p)
                 atomic_fetch_sub(&mem_tex, (long long)((id<MTLTexture>)object).allocatedSize);
             }
         }
+        direct_released(object);
         object = nil;
         if (from_heap && is_tex) {
             atomic_fetch_add_explicit(&tex_heap_free_gen, 1, memory_order_release);
@@ -6116,6 +6118,8 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
 }
 
 #include "raster-diff.h"
+#include "pass-merge.h"
+#include "twin-join.h"
 #include "mtl4-cmd-state.h"
 #include "mtl4-fx.h"
 #include "mtl4-cmd-submit.h"
@@ -7330,15 +7334,7 @@ static NTSTATUS submit(void *p)
                     atomic_fetch_add(&bp_passes, 1);
                     if (adj) {
                         if (!adj_bar) atomic_fetch_add(&bp_pairs, 1);
-                        int same = 1, clear = 0;
-                        for (int q = 0; q < 8; q++) {
-                            if (o[5 * q] != prev_begin[5 * q] || o[5 * q + 1] != prev_begin[5 * q + 1]) same = 0;
-                            if (o[5 * q] && (o[5 * q + 2] & 0xff) % 3 == 1) clear = 1;
-                        }
-                        if (o[40] != prev_begin[40] || o[41] != prev_begin[41] || o[44] != prev_begin[44] || o[45] != prev_begin[45]) same = 0;
-                        if (o[48] != prev_begin[48] || o[49] != prev_begin[49] || o[50] != prev_begin[50] || o[51] != prev_begin[51]) same = 0;
-                        if (o[40] && (o[42] & 0xff) % 3 == 1) clear = 1;
-                        if (o[44] && (o[46] & 0xff) % 3 == 1) clear = 1;
+                        int same = pass_same_targets(o, prev_begin), clear = pass_clears(o);
                         if (same && !adj_bar) { atomic_fetch_add(&bp_same, 1); if (!clear) atomic_fetch_add(&bp_merge, 1); }
                         if (same && adj_bar) { atomic_fetch_add(&bp_bar_same, 1); if (!clear) atomic_fetch_add(&bp_bar_merge, 1); }
                     }
@@ -8043,6 +8039,7 @@ static NTSTATUS submit(void *p)
                 break;
             case K_SYNC_DEPTH: {
                 if (len != 6) { ok = 0; break; }
+                TWIN_JOIN_M3()
                 u64 mode = o[0], w = o[3], h = o[4];
                 if (!o[1] || !o[2] || !w || !h) break;
                 if (mode == 1 || mode == 3 || mode == 5) {
@@ -8754,7 +8751,8 @@ static NTSTATUS memory(void *p)
 //    handles of every texture in it are released;
 // 2: a texture of the description placed in `heap` at `offset` (`handle`, `resource_id` out). Metal has two textures
 //    whose ranges overlap share that memory ("implicitly aliased"): what one holds is undefined once the other is
-//    written. The caller keeps the offset on `align` and the range inside the heap.
+//    written. The caller keeps the offset on `align` and the range inside the heap;
+// 3 to 7: tools/metal/bridge/direct-textures.h.
 static int format_supports_shader_atomic(MTLPixelFormat fmt)
 {
     switch (fmt) {
@@ -8784,12 +8782,12 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
 
 #include "plain-textures.h"
 
-struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
     struct placed_args *a = p;
     @autoreleasepool {
         if (!device) return 0;
+        if (a->op >= 3) { direct_textures(a); return 0; }
         if (a->op == 1) {
             MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
             hd.type = MTLHeapTypePlacement;
@@ -9170,8 +9168,9 @@ static void ct_note(int i, u64 ns)
     n += snprintf(line + n, sizeof line - n, " | gpu busy %llu ms idle %llu ms (gaps>1ms %llu ms/%llu) in %llu CBs",
                   atomic_exchange(&gap_busy_ns, 0) / 1000000, atomic_exchange(&gap_idle_ns, 0) / 1000000,
                   atomic_exchange(&gap_big_ns, 0) / 1000000, atomic_exchange(&gap_big_n, 0), atomic_exchange(&gap_cbs, 0));
-    snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
+    n += snprintf(line + n, sizeof line - n, " (before commit %llu ms) | indirect scratch skipped %llu submits, %llu KiB avoided",
              atomic_exchange(&gap_late_ns, 0) / 1000000, atomic_exchange(&scratch_skips, 0), atomic_exchange(&scratch_saved, 0) / 1024);
+    if ((size_t)n < sizeof line) twin_join_line(line + n, sizeof line - n);
     fprintf(stderr, "%s\n", line);
 }
 // WINMAC_METAL_COMMIT_LOG=1 (with WINMAC_METAL_HITCH_MS): a line for each call of 5 ms or more but the wait for a

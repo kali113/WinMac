@@ -147,7 +147,9 @@ impl Key {
 
 #[derive(Default)]
 struct Shard {
-    map: HashMap<Key, (Arc<[u8]>, u64)>,
+    /// The bytes, the tick of the last use and, with
+    /// `WINMAC_IDLE_TEXTURE_MEMORY`, its second (`idle_memory::now`).
+    map: HashMap<Key, (Arc<[u8]>, u64, u32)>,
     order: BTreeMap<u64, Key>,
     tick: u64,
     bytes: u64,
@@ -169,7 +171,18 @@ pub(crate) struct Pool {
     share: u64,
     counters: Counters,
     last_log: Mutex<Instant>,
+    /// The shard [`Pool::sweep_idle`] looks at next.
+    next_sweep: AtomicU64,
 }
+
+/// The second of a use, for [`Pool::sweep_idle`]; 0 with the switch off.
+fn stamp() -> u32 {
+    if winmac_gpu::idle_memory::after().is_some() { winmac_gpu::idle_memory::now() } else { 0 }
+}
+
+/// The bytes one sweep lets go at most: the pass that calls it may run on
+/// the submit thread.
+const SWEEP_BYTES: u64 = 4 << 20;
 
 impl Pool {
     pub(crate) fn new(budget_bytes: u64) -> Self {
@@ -182,15 +195,17 @@ impl Pool {
             share: (budget_bytes / SHARDS as u64).max(1),
             counters: Counters::default(),
             last_log: Mutex::new(Instant::now()),
+            next_sweep: AtomicU64::new(0),
         }
     }
 
     pub(crate) fn get(&self, key: &Key) -> Option<Arc<[u8]>> {
+        let used = stamp();
         let mut shard = self.shards[key.shard()]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let (bytes, old_tick) = match shard.map.get(key) {
-            Some((b, t)) => (Arc::clone(b), *t),
+            Some((b, t, _)) => (Arc::clone(b), *t),
             None => {
                 self.counters.misses.fetch_add(1, Relaxed);
                 return None;
@@ -202,6 +217,7 @@ impl Pool {
         shard.order.insert(new_tick, key.clone());
         if let Some(entry) = shard.map.get_mut(key) {
             entry.1 = new_tick;
+            entry.2 = used;
         }
         self.counters.hits.fetch_add(1, Relaxed);
         self.counters
@@ -218,13 +234,14 @@ impl Pool {
         let payload: Arc<[u8]> = Arc::from(bytes);
         let mut evicted_payloads: Vec<Arc<[u8]>> = Vec::new();
         let mut delta_kept: i64 = 0;
+        let used = stamp();
         let mut evicted_count: u64 = 0;
 
         {
             let mut shard = self.shards[key.shard()]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if let Some((old, old_tick)) = shard.map.remove(&key) {
+            if let Some((old, old_tick, _)) = shard.map.remove(&key) {
                 shard.order.remove(&old_tick);
                 let old_len = old.len() as u64;
                 shard.bytes = shard.bytes.saturating_sub(old_len);
@@ -237,7 +254,7 @@ impl Pool {
                 };
                 let oldest_key = oldest_key.clone();
                 shard.order.remove(&oldest_tick);
-                if let Some((old, _)) = shard.map.remove(&oldest_key) {
+                if let Some((old, ..)) = shard.map.remove(&oldest_key) {
                     let old_len = old.len() as u64;
                     shard.bytes = shard.bytes.saturating_sub(old_len);
                     delta_kept -= old_len as i64;
@@ -248,7 +265,7 @@ impl Pool {
             shard.tick = shard.tick.wrapping_add(1);
             let tick = shard.tick;
             shard.order.insert(tick, key.clone());
-            shard.map.insert(key, (payload, tick));
+            shard.map.insert(key, (payload, tick, used));
             shard.bytes += len;
             delta_kept += len as i64;
         }
@@ -269,7 +286,7 @@ impl Pool {
             let mut shard = self.shards[key.shard()]
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            shard.map.remove(key).map(|(old, old_tick)| {
+            shard.map.remove(key).map(|(old, old_tick, _)| {
                 shard.order.remove(&old_tick);
                 let old_len = old.len() as u64;
                 shard.bytes = shard.bytes.saturating_sub(old_len);
@@ -280,6 +297,39 @@ impl Pool {
             drop(old);
             self.counters.kept.fetch_sub(old_len, Relaxed);
         }
+    }
+
+    /// Lets go of entries of one shard, the next in turn, not used for
+    /// `after` seconds at the second `now`: the longest unused first, up to
+    /// [`SWEEP_BYTES`]. Answers their bytes. A shard with nothing idle costs
+    /// a look at its oldest entry.
+    fn sweep_idle(&self, now: u32, after: u32) -> u64 {
+        let i = self.next_sweep.fetch_add(1, Relaxed) as usize % SHARDS;
+        let mut gone: Vec<Arc<[u8]>> = Vec::new();
+        let mut bytes = 0u64;
+        {
+            // A storage worker holds it: next time.
+            let Ok(mut shard) = self.shards[i].try_lock() else { return 0 };
+            while bytes < SWEEP_BYTES {
+                let Some((&tick, key)) = shard.order.iter().next() else { break };
+                if shard.map.get(key).is_some_and(|e| now.saturating_sub(e.2) < after) {
+                    break;
+                }
+                let key = key.clone();
+                shard.order.remove(&tick);
+                if let Some((old, ..)) = shard.map.remove(&key) {
+                    let len = old.len() as u64;
+                    shard.bytes = shard.bytes.saturating_sub(len);
+                    bytes += len;
+                    gone.push(old);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            self.counters.kept.fetch_sub(bytes, Relaxed);
+            self.counters.evicted.fetch_add(gone.len() as u64, Relaxed);
+        }
+        bytes
     }
 
     pub(crate) fn note_mismatch(&self) {
@@ -317,14 +367,29 @@ impl Pool {
     }
 }
 
+static BCPACK_POOL: OnceLock<Pool> = OnceLock::new();
+static ZLIB_POOL: OnceLock<Pool> = OnceLock::new();
+
+/// Lets go of idle entries of the pools in use, for
+/// `WINMAC_IDLE_TEXTURE_MEMORY` (`winmac_gpu::idle_memory`).
+fn sweep(after: u32) -> u64 {
+    let now = winmac_gpu::idle_memory::now();
+    [&BCPACK_POOL, &ZLIB_POOL].into_iter().filter_map(OnceLock::get).map(|p| p.sweep_idle(now, after)).sum()
+}
+
+fn new_pool(budget_bytes: u64) -> Pool {
+    if winmac_gpu::idle_memory::after().is_some() {
+        winmac_gpu::idle_memory::register(sweep);
+    }
+    Pool::new(budget_bytes)
+}
+
 pub(crate) fn bcpack_pool() -> &'static Pool {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(bcpack_budget_bytes()))
+    BCPACK_POOL.get_or_init(|| new_pool(bcpack_budget_bytes()))
 }
 
 pub(crate) fn zlib_pool() -> &'static Pool {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    POOL.get_or_init(|| Pool::new(zlib_budget_bytes()))
+    ZLIB_POOL.get_or_init(|| new_pool(zlib_budget_bytes()))
 }
 
 #[cfg(test)]
@@ -390,5 +455,43 @@ mod tests {
         assert_eq!(pool.get(&same_shard[2]).as_deref(), Some(&[3u8; 32][..]));
         assert_eq!(pool.counters.evicted.load(Relaxed), 1);
         assert_eq!(pool.counters.kept.load(Relaxed), 64);
+    }
+
+    #[test]
+    fn only_entries_unused_long_enough_are_swept_and_a_sweep_is_short() {
+        let pool = Pool::new(1 << 30);
+        let file = FileId::new("pack.bin", 2048, 1);
+        // Mostly 1 MiB entries, 200 of them, spread over the shards, last used at
+        // second 0 (the switch is off in tests, so the stamp says so).
+        let keys: Vec<Key> = (0..200u64).map(|n| Key::new(&file, n * 4096, [16, 0, 1 << 20], 2)).collect();
+        for k in &keys {
+            pool.insert(k.clone(), &vec![1u8; 1 << 20]);
+        }
+        let kept = pool.counters.kept.load(Relaxed);
+        assert_eq!(kept, 200 << 20);
+        for _ in 0..SHARDS {
+            assert_eq!(pool.sweep_idle(59, 60), 0, "nothing is idle yet");
+        }
+        // One of them used at second 50: it stays, and so does its shard's
+        // order (the ones before it go).
+        let used = &keys[7];
+        assert!(pool.get(used).is_some());
+        pool.shards[used.shard()].lock().unwrap().map.get_mut(used).unwrap().2 = 50;
+        let mut gone = 0;
+        for _ in 0..SHARDS * 50 {
+            let n = pool.sweep_idle(70, 60);
+            assert!(n <= SWEEP_BYTES, "{n}");
+            gone += n;
+        }
+        assert_eq!(gone, 199 << 20);
+        assert_eq!(pool.counters.kept.load(Relaxed), 1 << 20);
+        assert!(pool.get(used).is_some());
+        assert!(keys.iter().filter(|k| *k != used).all(|k| pool.get(k).is_none()));
+        let shard = pool.shards[used.shard()].lock().unwrap();
+        assert_eq!((shard.map.len(), shard.order.len(), shard.bytes), (1, 1, 1 << 20));
+        drop(shard);
+        // What went can come back.
+        pool.insert(keys[0].clone(), &[3u8; 32]);
+        assert_eq!(pool.get(&keys[0]).as_deref(), Some(&[3u8; 32][..]));
     }
 }

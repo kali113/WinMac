@@ -27,6 +27,7 @@ use std::sync::Arc;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
 
+use super::discard::{self, Act, Discards, Part, Shape};
 use super::{List, list_table};
 use crate::descriptor::RtvRecord;
 use crate::draw::{IndexView, VertexView};
@@ -463,6 +464,8 @@ pub(crate) struct Recording {
     texback_targets: Vec<crate::texback::MetalTarget>,
     /// Deferred full-target RTV/DSV clears merged into the next matching render pass.
     pending_clears: Vec<PendingClear>,
+    /// `WINMAC_METAL_DISCARD_LOADS`: textures the title threw away, until a pass draws into them (empty without it).
+    discards: Discards<Arc<MetalTexture>>,
     /// Render state already emitted in the open pass (reset when a pass opens/ends).
     pass_rpipe: Option<(Handle, Handle)>,
     /// The Metal formats of the open pass's colour attachments (0: none).
@@ -530,6 +533,7 @@ impl Default for Recording {
             pending_twin_uses: Vec::new(),
             texback_targets: Vec::new(),
             pending_clears: Vec::new(),
+            discards: Discards::default(),
             pass_rpipe: None,
             pass_formats: [0; 8],
             pass_raster: None,
@@ -810,6 +814,7 @@ impl Recording {
                 tracing::info!(why, depth = c.depth, size = ?c.size, format = c.tex.format, frame = crate::frame::current(), "metal: a large clear ran as its own pass");
             }
         }
+        self.discards.used(c.tex.handle);
         let mut a = c.a;
         let first = a.slice;
         let samples = c.tex.samples;
@@ -871,6 +876,7 @@ impl Recording {
     }
 
     fn flush_clears_for(&mut self, resource: This) {
+        self.discard_used(resource);
         if self.pending_clears.is_empty() {
             return;
         }
@@ -888,6 +894,17 @@ impl Recording {
             }
         }
         self.pending_clears = keep;
+    }
+
+    /// `resource` is read or written by something other than a pass's target: what a pass loads of it counts.
+    fn discard_used(&mut self, resource: This) {
+        if self.discards.is_empty() {
+            return;
+        }
+        self.discards.used_resource(resource as usize);
+        if let Some(t) = crate::metal::texture::texture(resource) {
+            self.discards.used(t.handle);
+        }
     }
 
     /// Flushes prior pending clears in order if any existing clear overlaps
@@ -926,6 +943,7 @@ impl Recording {
 
     fn close_with(&mut self, uploads: Vec<Arc<super::Upload>>) {
         self.flush_pending_clears("close_with");
+        self.discards.end();
         self.end_pass();
         if !self.texback_targets.is_empty() {
             self.current.stream.barrier();
@@ -990,6 +1008,15 @@ impl Recording {
         }
     }
 
+    /// The title threw away all of depth texture `t`: neither side holds anything the other lacks, and the next use
+    /// of either needs no copy.
+    fn depth_thrown_away(&mut self, t: &Arc<MetalTexture>) {
+        use crate::metal::texture::BOTH;
+        // As a first use, `BOTH` asks for no side ([`twin_submitted`]).
+        let new = || TwinUse { depth: t.clone(), first: BOTH, late: None, last: None };
+        self.twin_uses.entry(Arc::as_ptr(t) as usize).or_insert_with(new).last = Some(BOTH);
+    }
+
     /// Applies depth/stencil descriptor uses collected by `arguments()`.
     fn apply_pending_twin_uses(&mut self) {
         use crate::metal::texture::{DEPTH, TWIN};
@@ -998,6 +1025,7 @@ impl Recording {
         }
         let mut pending = std::mem::take(&mut self.pending_twin_uses);
         for (t, uav) in pending.drain(..) {
+            self.discards.used(t.handle);
             let side = if uav { TWIN } else { DEPTH };
             self.use_depth_twin(&t, side, uav);
         }
@@ -1586,6 +1614,10 @@ impl Recording {
         if layers == u32::MAX || layers == 0 {
             layers = 1;
         }
+        // `WINMAC_METAL_DISCARD_LOADS`: each target's texture, level, first slice, texel bytes and whether it is written.
+        let discard_loads = discard::mode().0;
+        let mut drawn: [Option<(Handle, u16, u16, u64)>; 8] = [None; 8];
+        let mut drawn_depth: Option<(Handle, u16, u16, u64, [bool; 2])> = None;
         let mut colors = Vec::with_capacity(color_meta.len());
         let mut formats = [0u64; 8];
         for (i, entry) in color_meta.into_iter().enumerate() {
@@ -1596,6 +1628,13 @@ impl Recording {
                 Some((mut a, t, slice_count, view_format)) => {
                     let orig_tex = a.texture;
                     let orig_slice = a.slice;
+                    if discard_loads != Act::Off
+                        && t.kind != crate::metal::texture::kind::THREE
+                        && let Some(d) = drawn.get_mut(i)
+                    {
+                        let texel = format::texel_bytes(view_format).unwrap_or(4) * u64::from(t.samples.max(1));
+                        *d = Some((t.handle, a.level, orig_slice, texel));
+                    }
                     let mut cval = [0.0; 4];
                     if let Some(pos) = self.pending_clears.iter().position(|c| {
                         !c.depth
@@ -1625,9 +1664,16 @@ impl Recording {
             colors.push((a, clear_color));
         }
         self.pass_formats = formats;
-        let depth = depth.take().map(|(mut a, t, view_format, stencil)| {
+        let depth_words = self.depth.map(|r| r.key().1);
+        let mut depth = depth.take().map(|(mut a, t, view_format, stencil)| {
             let orig_tex = a.texture;
             let orig_slice = a.slice;
+            if discard_loads != Act::Off && t.kind != crate::metal::texture::kind::THREE {
+                // A view that only reads a plane loads it, whatever was said of it.
+                let written = |flag: u32| depth_words.is_some_and(|w| w[0] == 0 || w[3] & flag == 0);
+                let texel = if t.format == format::mtl::DEPTH16_UNORM { 2 } else { 4 } * u64::from(t.samples.max(1));
+                drawn_depth = Some((t.handle, a.level, orig_slice, texel, [written(1), written(2)]));
+            }
             let mut d_load = 0u8;
             let mut s_load = 0u8;
             let mut dval = 1.0f32;
@@ -1667,6 +1713,35 @@ impl Recording {
             let rest = std::mem::take(&mut self.pending_clears);
             for c in rest {
                 self.emit_clear(c, "another pass opens");
+            }
+        }
+        // After the clears above: one that ran by itself is loaded.
+        if discard_loads != Act::Off {
+            // Whether the load became the odd clear of `check`.
+            let left = |r: &mut Self, texture: Handle, level: u16, slice: u16, plane: u32, texel: u64, a: &mut Attachment| {
+                let bytes = u64::from(size.0) * u64::from(size.1) * u64::from(layers) * texel;
+                let target = Part::target(u32::from(level), u32::from(slice), layers, plane);
+                let before = a.load;
+                a.load = r.discards.load(discard_loads, texture, target, before, bytes);
+                before == 0 && a.load == 1
+            };
+            for (target, (a, colour)) in drawn.iter().zip(&mut colors) {
+                if let Some((texture, level, slice, texel)) = *target
+                    && left(self, texture, level, slice, 0, texel, a)
+                {
+                    *colour = [1.0, 0.0, 1.0, 1.0];
+                }
+            }
+            if let (Some((texture, level, slice, texel, written)), Some((d, dval, s))) = (drawn_depth, &mut depth) {
+                if written[0] && left(self, texture, level, slice, 0, texel, d) {
+                    *dval = 0.123;
+                }
+                if let Some((s, sval)) = s
+                    && written[1]
+                    && left(self, texture, level, slice, 1, 1, s)
+                {
+                    *sval = 0xa5;
+                }
             }
         }
         if colors.iter().all(|(a, _)| a.texture == 0) && depth.is_none() {
@@ -2968,6 +3043,7 @@ fn dispatch_with(this: This, asked: [u32; 3], flags: u32) {
         }
         r.note_hair_rows(p);
         r.flush_pending_clears("dispatch_with");
+        r.discards.dispatched();
         r.end_pass();
         r.thread_counts = threads;
         r.pending_twin_uses.clear();
@@ -3050,6 +3126,7 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 }
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barrier) -> u32 {
+    discards_everything(this);
     let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
     let mut touched: Vec<This> = Vec::new();
     let mut global_barrier = count == 0 || barriers.is_null();
@@ -3503,7 +3580,7 @@ const GROUP_BUFFER: u32 = 2;
 /// A record's size and where its resource is: `D3D12_TEXTURE_BARRIER` (sync, access and layout before and
 /// after, the resource, the subresource range, the flags) and `D3D12_BUFFER_BARRIER` (sync and access before
 /// and after, the resource, offset, size).
-const TEXTURE_RECORD: (usize, usize) = (64, 24);
+const TEXTURE_RECORD: (usize, usize) = (discard::Record::BYTES, 24);
 const BUFFER_RECORD: (usize, usize) = (40, 16);
 /// Groups and records a call is read up to (the title's batch holds 256 groups); more, and it is about
 /// everything.
@@ -3869,7 +3946,89 @@ fn after_group_census(p: &crate::pipeline::metal::MetalPipeline, group: (u64, u6
     }
 }
 
+/// A barrier that may be about any texture: nothing thrown away before it counts.
+fn discards_everything(this: This) {
+    if discard::mode().0 != Act::Off {
+        with_state(this, |r| r.discards.everything());
+    }
+}
+
+/// `WINMAC_METAL_DISCARD_LOADS`: what `groups` throw away, and what they make void of what was.
+///
+/// # Safety
+/// Each group's `records` is null or `count` records of its kind; the resources named are live.
+unsafe fn discards_of(r: &mut Recording, groups: &[BarrierGroup]) {
+    let (act, unflagged) = discard::mode();
+    for g in groups.iter().filter(|g| g.count != 0) {
+        if !matches!(g.kind, GROUP_TEXTURE | GROUP_BUFFER) || g.records.is_null() || g.count > RECORDS_READ {
+            r.discards.everything();
+            return;
+        }
+        if g.kind == GROUP_BUFFER {
+            continue;
+        }
+        for i in 0..g.count as usize {
+            // SAFETY: `g.count` records of 64 bytes, the resource at +24.
+            let (record, resource) = unsafe {
+                let base = g.records.add(i * TEXTURE_RECORD.0);
+                (discard::Record::read(base), base.add(TEXTURE_RECORD.1).cast::<This>().read_unaligned())
+            };
+            discard::note_record(&record, unflagged);
+            if resource.is_null() {
+                r.discards.everything();
+                return;
+            }
+            // Most records throw nothing away while nothing waits: those need no texture looked up.
+            if r.discards.is_empty() && !record.throws_away(unflagged) {
+                continue;
+            }
+            let Some(t) = crate::metal::texture::texture(resource) else { continue };
+            discard_record(r, act, unflagged, &record, resource, &t);
+        }
+    }
+}
+
+fn discard_record(r: &mut Recording, act: Act, unflagged: bool, record: &discard::Record, resource: This, t: &Arc<MetalTexture>) {
+    let volume = t.kind == crate::metal::texture::kind::THREE;
+    let shape = Shape {
+        levels: t.mips.max(1),
+        slices: if volume { 1 } else { t.depth_or_layers.max(1) },
+        planes: if format::has_depth(t.format) && format::has_stencil(t.format) { 2 } else { 1 },
+    };
+    // With its finest levels left out, the title's level numbers are not the texture's.
+    let volume = volume || t.drop != 0;
+    r.discards.barrier(record, unflagged, (t.clone(), t.handle, resource as usize), shape, volume);
+    if format::has_depth(t.format)
+        && !volume
+        && record.throws_away(unflagged)
+        && discard::part(&record.range, shape) == Some(Part::whole(shape))
+    {
+        discard::note_depth_whole();
+        if act != Act::Count {
+            r.depth_thrown_away(t);
+        }
+    }
+    // A group that ends no pass (`WINMAC_METAL_BARRIER_FILTER`): the open one goes on drawing into its targets.
+    if r.pass.is_some() && r.discards.holds(t.handle) {
+        let open = r.colors.iter().flatten().chain(&r.depth);
+        if open.filter_map(|c| crate::metal::texture::texture(c.resource)).any(|o| o.handle == t.handle) {
+            r.discards.used(t.handle);
+        }
+    }
+}
+
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    barrier_groups_ordered(this, count, groups);
+    if discard::mode().0 != Act::Off && count != 0 && count <= GROUPS_READ && !groups.is_null() {
+        // SAFETY: the title passes `count` groups, each with its records, of live textures.
+        let groups = unsafe { std::slice::from_raw_parts(groups.cast::<BarrierGroup>(), count as usize) };
+        // After the barrier's own work: a clear that waited has run or waits on, and what the groups throw away is
+        // gone after both.
+        with_state(this, |r| unsafe { discards_of(r, groups) });
+    }
+}
+
+fn barrier_groups_ordered(this: This, count: u32, groups: *const u8) {
     GROUP_COUNTS[0].fetch_add(1, Ordering::Relaxed);
     if count == 0 || count > GROUPS_READ || groups.is_null() {
         barrier(this, 0, std::ptr::null());
@@ -4244,6 +4403,7 @@ impl Recording {
             };
             self.note_hair_rows(p);
             self.flush_pending_clears("indirect");
+            self.discards.dispatched();
             self.end_pass();
             // Group counts come from the records: user data reads 0, every lane.
             self.thread_counts = [0; 3];
@@ -5325,6 +5485,7 @@ extern "system" fn sync(this: This, _flags: u32, _control: u32, _address: u64, _
     }
     with_state(this, |r| {
         r.flush_pending_clears("sync");
+        r.discards.everything();
         r.end_pass();
         r.current.stream.barrier();
     });
@@ -5473,6 +5634,218 @@ mod tests {
         r[12..16].copy_from_slice(&after.to_le_bytes());
         r[24..32].copy_from_slice(&resource.to_le_bytes());
         r
+    }
+
+    /// Two colour targets of four bytes a texel and a depth array of four slices, made by no device, and the
+    /// recorder with `WINMAC_METAL_DISCARD_LOADS` as `act` and `unflagged` say.
+    fn discard_recorder(act: Act, unflagged: bool) -> (Recording, [This; 3]) {
+        discard::TEST_MODE.set(Some((act, unflagged)));
+        let names = [(); 3].map(|_| {
+            static NEXT: AtomicU64 = AtomicU64::new(0x7e57_0000);
+            NEXT.fetch_add(0x100, Ordering::Relaxed)
+        });
+        let made = [(28, format::mtl::RGBA8_UNORM, 1), (28, format::mtl::RGBA8_UNORM, 1), (40, format::mtl::DEPTH32_FLOAT, 4)];
+        let textures = std::array::from_fn(|i| {
+            let (dxgi, mtl, slices) = made[i];
+            let resource = test_texture(64, 64, dxgi, 1);
+            crate::metal::texture::test_target(resource, names[i], mtl, slices, 1);
+            resource
+        });
+        (Recording::default(), textures)
+    }
+
+    const ALL_OF_IT: [u32; 6] = [u32::MAX, 0, 0, 0, 0, 0];
+
+    /// A texture record out of the undefined layout into `after`, with the discard flag or not.
+    fn thrown_away(resource: This, after: u32, range: [u32; 6], flag: bool) -> [u8; 64] {
+        let mut r = access_record(resource as usize, BARRIER_ACCESS_NO_ACCESS, 0x8);
+        r[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        r[20..24].copy_from_slice(&after.to_le_bytes());
+        for (at, word) in r[32..56].chunks_exact_mut(4).zip(range) {
+            at.copy_from_slice(&word.to_le_bytes());
+        }
+        r[56..60].copy_from_slice(&u32::from(flag).to_le_bytes());
+        r
+    }
+
+    fn group_of(r: &mut Recording, records: &[[u8; 64]]) {
+        let records = records.concat();
+        let groups = [BarrierGroup { kind: GROUP_TEXTURE, count: (records.len() / 64) as u32, records: records.as_ptr() }];
+        // SAFETY: the records above, of live textures.
+        unsafe { discards_of(r, &groups) };
+    }
+
+    /// Opens a pass on `colour` (all of it) and slice `slice` of `depth`: the load actions of colour and depth.
+    fn pass_on(r: &mut Recording, colour: Option<This>, depth: Option<(This, u32)>) -> (u64, u64) {
+        r.end_pass();
+        r.colors = colour.map(|c| Some(crate::descriptor::RtvRecord::test(c, None))).into_iter().collect();
+        // A 2D array view: format, dimension, flags, level, first slice, slices.
+        r.depth = depth.map(|(d, slice)| crate::descriptor::RtvRecord::test(d, Some([40, 4, 0, 0, slice, 1])));
+        let from = r.current.stream.words().len();
+        assert!(r.pass());
+        let words = &r.current.stream.words()[from..];
+        let (mut at, mut last) = (0, None);
+        while at < words.len() {
+            let len = (words[at] >> 16 & 0xffff) as usize;
+            if words[at] & 0xffff == crate::metal::stream::Kind::Pass as u64 {
+                last = Some(&words[at + 1..at + len]);
+            }
+            at += len;
+        }
+        let o = last.expect("a pass");
+        (o[2] & 0xff, o[42] & 0xff)
+    }
+
+    /// `WINMAC_METAL_DISCARD_LOADS` from the barrier's bytes to the pass's load action, and what keeps the load.
+    #[test]
+    fn a_pass_does_not_load_what_the_title_threw_away() {
+        const TARGET: u32 = 2;
+        const DEPTH_WRITE: u32 = 4;
+        let (mut r, [a, b, d]) = discard_recorder(Act::Leave, false);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 0, "nothing said");
+        group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, true), thrown_away(d, DEPTH_WRITE, ALL_OF_IT, true)]);
+        // The pass on `a` was still open at that barrier: it may go on drawing there.
+        assert_eq!(pass_on(&mut r, Some(b), Some((d, 0))), (0, 2));
+        assert_eq!(pass_on(&mut r, Some(a), Some((d, 1))), (0, 2), "each slice by itself");
+        assert_eq!(pass_on(&mut r, Some(b), Some((d, 0))), (0, 0), "drawn into");
+        r.end_pass();
+        group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, true)]);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 2);
+        assert_eq!(pass_on(&mut r, Some(b), None).0, 0);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 0, "the first pass's drawing is loaded");
+
+        // Without the flag only `2` takes it.
+        r.end_pass();
+        group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, false)]);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 0);
+        discard::TEST_MODE.set(Some((Act::Leave, true)));
+        r.end_pass();
+        group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, false)]);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 2);
+    }
+
+    #[test]
+    fn what_comes_between_keeps_the_load() {
+        const TARGET: u32 = 2;
+        let (mut r, [a, b, d]) = discard_recorder(Act::Leave, false);
+        let depth = crate::metal::texture::texture(d).unwrap();
+        type Between = Box<dyn Fn(&mut Recording)>;
+        let cases: [(&str, Between); 7] = [
+            ("another barrier on it", Box::new(move |r| group_of(r, &[access_record(a as usize, 8, 8)]))),
+            ("a copy, a resolve, an upscale or a clear of rectangles", Box::new(move |r| r.flush_clears_for(a))),
+            ("the segment's end", Box::new(|r| r.close())),
+            ("a pass on it, then another", Box::new(move |r| assert_eq!(pass_on(r, Some(a), None).0, 2))),
+            ("a global group", Box::new(|r| {
+                let globals = [0u8; 16];
+                // SAFETY: a group of one record.
+                unsafe { discards_of(r, &[BarrierGroup { kind: 0, count: 1, records: globals.as_ptr() }]) }
+            })),
+            ("a group not read", Box::new(|r| {
+                // SAFETY: null records.
+                unsafe { discards_of(r, &[BarrierGroup { kind: GROUP_BUFFER, count: 1, records: std::ptr::null() }]) }
+            })),
+            // A clear that waited runs as a pass of its own when another pass opens: its colour is loaded.
+            ("a clear that ran by itself", Box::new(move |r| {
+                let (target, tex, size, slice_count, view_format) =
+                    attachment(&crate::descriptor::RtvRecord::test(a, None), false).unwrap();
+                r.pending_clears.push(PendingClear {
+                    resource: a, a: target, tex, size, slice_count, view_format,
+                    depth: false, flags: 0, color: [0.5; 4], dval: 1.0, sval: 0,
+                });
+                pass_on(r, Some(b), None);
+            })),
+        ];
+        for (what, between) in cases {
+            r.end_pass();
+            group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, true)]);
+            between(&mut r);
+            assert_eq!(pass_on(&mut r, Some(a), None).0, 0, "{what}");
+        }
+        // A program that reads the depth texture, or writes it through its twin.
+        for write in [false, true] {
+            r.end_pass();
+            group_of(&mut r, &[thrown_away(d, 4, ALL_OF_IT, true)]);
+            r.pending_twin_uses.push((depth.clone(), write));
+            r.apply_pending_twin_uses();
+            assert_eq!(pass_on(&mut r, None, Some((d, 0))).1, 0, "write {write}");
+        }
+        // A buffer group and another texture's record are nothing to it.
+        r.end_pass();
+        group_of(&mut r, &[thrown_away(a, TARGET, ALL_OF_IT, true)]);
+        group_of(&mut r, &[access_record(b as usize, 8, 0x80)]);
+        // SAFETY: an empty group.
+        unsafe { discards_of(&mut r, &[BarrierGroup { kind: GROUP_BUFFER, count: 0, records: std::ptr::null() }]) };
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 2);
+    }
+
+    #[test]
+    fn a_waiting_clear_wins_over_a_discard_and_count_and_check_keep_to_their_word() {
+        let (mut r, [a, _, d]) = discard_recorder(Act::Leave, false);
+        let wait = |r: &mut Recording| {
+            let (target, tex, size, slice_count, view_format) =
+                attachment(&crate::descriptor::RtvRecord::test(a, None), false).unwrap();
+            r.pending_clears.push(PendingClear {
+                resource: a, a: target, tex, size, slice_count, view_format,
+                depth: false, flags: 0, color: [0.5; 4], dval: 1.0, sval: 0,
+            });
+        };
+        group_of(&mut r, &[thrown_away(a, 2, ALL_OF_IT, true)]);
+        wait(&mut r);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 1);
+        assert_eq!(pass_on(&mut r, None, Some((d, 0))).1, 0);
+        assert_eq!(pass_on(&mut r, Some(a), None).0, 0, "the clear used the discard up");
+        for (act, load) in [(Act::Count, 0), (Act::Check, 1)] {
+            discard::TEST_MODE.set(Some((act, false)));
+            r.end_pass();
+            group_of(&mut r, &[thrown_away(a, 2, ALL_OF_IT, true), thrown_away(d, 4, ALL_OF_IT, true)]);
+            assert_eq!(pass_on(&mut r, Some(a), Some((d, 0))), (load, load), "{act:?}");
+        }
+        // A depth view that only reads loads it.
+        discard::TEST_MODE.set(Some((Act::Leave, false)));
+        r.end_pass();
+        group_of(&mut r, &[thrown_away(d, 4, ALL_OF_IT, true)]);
+        r.colors.clear();
+        r.depth = Some(crate::descriptor::RtvRecord::test(d, Some([40, 4, 1, 0, 0, 1])));
+        assert!(r.pass());
+        assert_eq!(pass_on(&mut r, None, Some((d, 0))).1, 2, "and does not use the discard up");
+    }
+
+    /// A depth texture thrown away whole needs no copy from its twin, in this segment and at its submission; one of
+    /// its slices thrown away changes nothing.
+    #[test]
+    fn a_depth_texture_thrown_away_needs_no_copy_of_its_other_side() {
+        use crate::metal::texture::{BOTH, DEPTH, TWIN};
+        let (mut r, [_, _, d]) = discard_recorder(Act::Leave, false);
+        let t = crate::metal::texture::texture(d).unwrap();
+        let state = |r: &Recording| {
+            let u = &r.twin_uses[&(Arc::as_ptr(&t) as usize)];
+            (u.first, u.late, u.last)
+        };
+        r.use_depth_twin(&t, TWIN, true);
+        group_of(&mut r, &[thrown_away(d, 4, [0, 1, 0, 1, 0, 1], true)]);
+        assert_eq!(state(&r), (TWIN, None, Some(TWIN)));
+        group_of(&mut r, &[thrown_away(d, 4, ALL_OF_IT, true)]);
+        assert_eq!(state(&r), (TWIN, None, Some(BOTH)));
+        r.use_depth_twin(&t, DEPTH, true);
+        assert_eq!(state(&r), (TWIN, None, Some(DEPTH)));
+        assert!(r.current.stream.is_empty());
+
+        // First in its segment: whichever side the last segment left newer.
+        r.twin_uses.clear();
+        group_of(&mut r, &[thrown_away(d, 3, ALL_OF_IT, true)]);
+        let (first, late, last) = state(&r);
+        for newer in [BOTH, DEPTH, TWIN] {
+            assert_eq!(twin_submitted(first, late, last, newer), (None, BOTH));
+        }
+        r.use_depth_twin(&t, TWIN, true);
+        let (first, late, last) = state(&r);
+        assert_eq!(twin_submitted(first, late, last, DEPTH), (None, TWIN));
+
+        // Counting alone leaves it as it was.
+        discard::TEST_MODE.set(Some((Act::Count, false)));
+        r.twin_uses.clear();
+        group_of(&mut r, &[thrown_away(d, 4, ALL_OF_IT, true)]);
+        assert!(r.twin_uses.is_empty());
     }
 
     /// The textures a group takes out of unordered access, once each: not those that go into it, stay in it or
@@ -6102,6 +6475,71 @@ mod tests {
         }
         m.release(pipeline.handle);
         assert_eq!(ordered, [true, true], "RTV clear lacks Dispatch-to-Dispatch visibility (direct, indirect)");
+    }
+
+    /// Copies between several depth textures and their twins with nothing between them, as a barrier about several
+    /// records them: each brings its own texels, one by one or as one group (`WINMAC_METAL_TWIN_JOIN=1`).
+    #[test]
+    fn depth_twin_copies_in_a_row_keep_to_their_own_textures() {
+        let name = "depth_twin_copies_in_a_row_keep_to_their_own_textures";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        // D16_UNORM and D32_FLOAT_S8X24_UINT in turn, of other sizes and depths.
+        let textures: Vec<_> = (0..5u32)
+            .map(|i| {
+                let stencil = i % 2 == 1;
+                let resource = test_texture(16 << i, 16, if stencil { 20 } else { 55 }, 1);
+                let t = crate::metal::texture::texture(resource).expect("depth metal texture");
+                (t, stencil, 0.125 + 0.125 * i as f32, 0x51 + i)
+            })
+            .collect();
+        let size = |t: &MetalTexture| u64::from(t.width) | u64::from(t.height) << 32;
+        let mut s = Stream::default();
+        let fill = |s: &mut Stream, zero: bool| {
+            for (t, stencil, depth, st) in &textures {
+                let twin = t.depth_twin().expect("depth twin");
+                let texel = if twin.is_u16 { (depth * 65535.0) as u32 } else { depth.to_bits() };
+                for (plane, value) in twin.planes.iter().zip([texel, *st]).take(1 + usize::from(*stencil)) {
+                    let v = plane.view((plane.format, crate::metal::texture::kind::TWO, 0, 1, 0, 1, 0)).expect("a view");
+                    s.clear_uav(2, v.handle, 0, size(t), 1, [if zero { 0 } else { value }, 0, 0, 0]);
+                }
+            }
+            s.barrier();
+        };
+        fill(&mut s, false);
+        for (t, ..) in &textures {
+            assert!(t.record_twin_sync(true, &mut s));
+        }
+        s.barrier();
+        fill(&mut s, true);
+        for (t, ..) in &textures {
+            assert!(t.record_twin_sync(false, &mut s));
+        }
+        s.barrier();
+        let mut read = Vec::new();
+        for (t, stencil, depth, st) in &textures {
+            let twin = t.depth_twin().expect("depth twin");
+            let (texel, wide) = if twin.is_u16 { ((depth * 65535.0) as u32, 2) } else { (depth.to_bits(), 4) };
+            for (plane, value, bytes) in [(0, texel, wide), (1, *st, 1usize)].into_iter().take(1 + usize::from(*stencil)) {
+                let row = (t.width as usize * bytes).next_multiple_of(256);
+                let out = m.new_buffer(65536).expect("readback");
+                s.download(twin.planes[plane].handle, 0, 0, [0, 0, 0], [t.width, 16, 1], out.handle, 0, row as u64, row as u64 * 16);
+                read.push((out, value, bytes, row, t.width as usize));
+            }
+        }
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial);
+        assert_eq!(m.errors(), 0);
+        for (i, (out, value, bytes, row, width)) in read.into_iter().enumerate() {
+            for (x, y) in [(0, 0), (width - 1, 0), (width / 2, 7), (0, 15), (width - 1, 15)] {
+                // SAFETY: inside the 64 KiB; the GPU has finished.
+                let texel = unsafe { std::slice::from_raw_parts((out.cpu + y * row + x * bytes) as *const u8, bytes) };
+                assert_eq!(texel, &value.to_le_bytes()[..bytes], "copy {i} at {x},{y}");
+            }
+            m.release(out.handle);
+        }
     }
 
     /// Verifies blit-based depth-twin sync (twin -> depth/stencil -> twin) for
