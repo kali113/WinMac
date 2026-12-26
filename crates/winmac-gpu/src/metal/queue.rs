@@ -208,6 +208,10 @@ static SUBMIT_CV: Condvar = Condvar::new();
 static PENDING_PRESENTS: Mutex<u64> = Mutex::new(0);
 static PRESENT_CV: Condvar = Condvar::new();
 static COMPLETION: Mutex<CompletionState> = Mutex::new(CompletionState { owed: VecDeque::new(), last: 0 });
+/// Held from taking finished work off `owed` until it is paid, so serials are paid in order whichever thread
+/// pays. Only the completion thread may block on it: a title thread or the submit thread that did could close a
+/// lock cycle.
+static PAYING: Mutex<()> = Mutex::new(());
 /// Wakes the completion thread when something is owed, or work stays held.
 static OWING: Condvar = Condvar::new();
 static STREAM_ERRORS: AtomicU64 = AtomicU64::new(0);
@@ -454,34 +458,57 @@ pub(crate) fn flush_submits() {
     }
 }
 
+/// [`PAYING`]: `None` if another thread pays and `wait` is not set.
+fn paying(lock: &Mutex<()>, wait: bool) -> Option<std::sync::MutexGuard<'_, ()>> {
+    if wait {
+        return Some(lock.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+    match lock.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// Pays what every finished serial owes outside any queue lock; returns whether
-/// anything was finished.
-fn complete() -> bool {
+/// anything was finished. While another thread pays, `wait` (the completion
+/// thread only) waits for it; without it this returns at once and leaves the
+/// rest to the completion thread.
+fn complete(wait: bool) -> bool {
     let Some(m) = super::metal() else { return false };
     let started = stats_timing_on().then(std::time::Instant::now);
     advance_finished_tokens();
-    let done = m.completed();
+    let paid = pay_finished(&PAYING, &COMPLETION, wait, m.completed(), pay);
+    if let Some(t) = started {
+        COMPLETE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
+    paid
+}
+
+fn pay_finished(
+    lock: &Mutex<()>,
+    completion: &Mutex<CompletionState>,
+    wait: bool,
+    done: u64,
+    pay: impl FnMut(Owed),
+) -> bool {
+    // Nothing finished: do not hold `lock`, or the submit thread's try could miss for no reason.
+    let ready = |c: &CompletionState| c.owed.front().is_some_and(|(serial, _)| *serial <= done);
+    if !ready(&completion.lock().unwrap_or_else(|e| e.into_inner())) {
+        return false;
+    }
+    let Some(_paying) = paying(lock, wait) else { return false };
     let finished: Vec<Owed> = {
-        let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = completion.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
-        while c.owed.front().is_some_and(|(serial, _)| *serial <= done) {
+        while ready(&c) {
             out.push(c.owed.pop_front().unwrap().1);
         }
         out
     };
-    if finished.is_empty() {
-        if let Some(t) = started {
-            COMPLETE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        }
-        return false;
-    }
-    for owed in finished {
-        pay(owed);
-    }
-    if let Some(t) = started {
-        COMPLETE_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-    }
-    true
+    let any = !finished.is_empty();
+    finished.into_iter().for_each(pay);
+    any
 }
 
 fn pay(owed: Owed) {
@@ -782,7 +809,7 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
         SHADOW_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     upload_viewed();
-    complete();
+    complete(false);
     let mut s = state();
     for &list in lists {
         for segment in crate::list::metal::segments(list) {
@@ -945,7 +972,7 @@ pub(crate) fn queue_uploads(mut uploads: super::Stream, mut staging: Vec<super::
 /// submitted has run.
 pub(crate) fn signal(queue: This, fence: This, value: u64) {
     workers();
-    complete();
+    complete(false);
     let mut s = state();
     if s.held.holds_work(queue as usize) {
         crate::fence::keep(fence);
@@ -962,7 +989,7 @@ pub(crate) fn wait(queue: This, fence: This, value: u64) {
     if crate::fence::value(fence) >= value {
         return;
     }
-    complete();
+    complete(false);
     let mut s = state();
     s.held.push(queue as usize, Item::FenceWait(fence as usize, value));
     pump(&mut s);
@@ -970,7 +997,7 @@ pub(crate) fn wait(queue: This, fence: This, value: u64) {
 
 /// Runs what may run now (PresentX, a fence's CPU Signal).
 pub(crate) fn run_ready() {
-    complete();
+    complete(false);
     let mut s = state();
     pump(&mut s);
 }
@@ -1084,18 +1111,20 @@ fn workers() {
                             let (pay_now, last) = {
                                 let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
                                 let last = c.last;
-                                let p = if can_pay_immediately(&c.owed, m.completed(), last) {
-                                    Some(owed)
-                                } else {
-                                    owe(&mut c.owed, last, owed);
-                                    OWING.notify_one();
-                                    None
+                                let p = match pay_at_once(&PAYING, &c.owed, m.completed(), last) {
+                                    Some(paying) => Some((paying, owed)),
+                                    None => {
+                                        owe(&mut c.owed, last, owed);
+                                        OWING.notify_one();
+                                        None
+                                    }
                                 };
                                 (p, last)
                             };
                             record_committed_token(seq, last);
-                            if let Some(owed) = pay_now {
+                            if let Some((paying, owed)) = pay_now {
                                 pay(owed);
+                                drop(paying);
                                 let mut s = state();
                                 pump(&mut s);
                             }
@@ -1154,11 +1183,10 @@ fn workers() {
                         record_committed_token(seq, s);
                     }
                     SubmitJob::Signal { fence, value, pending_id } => {
-                        let immediate = {
+                        let paying = {
                             let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
-                            if can_pay_immediately(&c.owed, m.completed(), c.last) {
-                                true
-                            } else {
+                            let paying = pay_at_once(&PAYING, &c.owed, m.completed(), c.last);
+                            if paying.is_none() {
                                 let last = c.last;
                                 owe(
                                     &mut c.owed,
@@ -1170,10 +1198,10 @@ fn workers() {
                                     },
                                 );
                                 OWING.notify_one();
-                                false
                             }
+                            paying
                         };
-                        if immediate {
+                        if paying.is_some() {
                             crate::fence::set(fence as This, value);
                             finish_pending(&[pending_id]);
                         }
@@ -1235,7 +1263,7 @@ fn workers() {
                     c.owed.front().map_or(0, |(serial, _)| *serial)
                 };
                 m.wait(next, Duration::from_millis(100));
-                if complete() {
+                if complete(true) {
                     let mut s = state();
                     pump(&mut s);
                 }
@@ -1264,6 +1292,16 @@ fn step_barrier(any_commands: bool, pending_barrier: &mut bool, need_barrier: bo
 /// in `owed` waiting for the completion thread to pay them.
 fn can_pay_immediately(owed: &VecDeque<(u64, Owed)>, completed: u64, last: u64) -> bool {
     owed.is_empty() && completed >= last
+}
+
+/// [`can_pay_immediately`], and no thread still pays what it took off `owed`: the guard to hold while paying.
+fn pay_at_once<'a>(
+    lock: &'a Mutex<()>,
+    owed: &VecDeque<(u64, Owed)>,
+    completed: u64,
+    last: u64,
+) -> Option<std::sync::MutexGuard<'a, ()>> {
+    if can_pay_immediately(owed, completed, last) { paying(lock, false) } else { None }
 }
 
 #[cfg(test)]
@@ -1327,5 +1365,30 @@ mod tests {
 
         owed.pop_front();
         assert!(can_pay_immediately(&owed, 5, 5));
+    }
+
+    /// A thread that took serial 10 and has not paid it yet: nobody pays a later one before it.
+    #[test]
+    fn a_later_serial_is_not_paid_while_an_earlier_one_is_being_paid() {
+        let owes = |value| Owed { signals: vec![(1, value)], ..Default::default() };
+        let lock = Mutex::new(());
+        let completion = Mutex::new(CompletionState { owed: VecDeque::from([(10, owes(1))]), last: 10 });
+        let fence = AtomicU64::new(0);
+        let set = |owed: Owed| fence.store(owed.signals[0].1, Ordering::Release);
+
+        // The completion thread takes serial 10; while it pays, serial 11 finishes and a title thread calls.
+        assert!(pay_finished(&lock, &completion, true, 10, |first| {
+            assert!(completion.lock().unwrap().owed.is_empty());
+            assert!(pay_at_once(&lock, &VecDeque::new(), 10, 10).is_none(), "the submit thread overtakes");
+            owe(&mut completion.lock().unwrap().owed, 11, owes(2));
+            assert!(!pay_finished(&lock, &completion, false, 11, set), "the title's thread overtakes");
+            set(first);
+        }));
+        assert_eq!(fence.load(Ordering::Acquire), 1);
+
+        // Left for the completion thread, which pays it next.
+        assert!(pay_finished(&lock, &completion, true, 11, set));
+        assert_eq!(fence.load(Ordering::Acquire), 2);
+        assert!(pay_at_once(&lock, &VecDeque::new(), 11, 11).is_some());
     }
 }
