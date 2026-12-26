@@ -24,10 +24,10 @@ mod ambient;
 #[cfg(windows)]
 mod ambient_estimate;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ambient_estimate_set;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ambient_set;
 #[cfg(windows)]
 mod alias;
@@ -204,7 +204,7 @@ mod physical_runs;
 #[cfg(any(windows, test))]
 mod ranges;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ray_skip;
 #[cfg(any(windows, test))]
 mod recent;
@@ -232,6 +232,8 @@ pub mod pager;
 mod sampler;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod shader_cache;
+#[cfg(any(windows, target_os = "macos"))]
+mod light_limits;
 
 /// Translation settings shared by a launch and its offline shader pass.
 #[cfg(any(windows, target_os = "macos"))]
