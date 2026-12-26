@@ -331,21 +331,6 @@ pub fn run(
         };
         winmac_gpu::heap_reports::hooked(image.base(), size, done, wanted);
     }
-    // macOS port: a way out of a title lookup that can loop forever
-    // (winmac_loader::probe_guard); off unless asked for.
-    let guard_lookup = std::env::var("WINMAC_GUARD_LOOKUP").as_deref() == Ok("1");
-    if guard_lookup {
-        match crate::tables::probe_guard(None) {
-            Ok((table, origin)) => match winmac_loader::probe_guard::patch(image.base() as u64, &table) {
-                Ok(()) => println!(
-                    "lookup guard   on: the lookup whose probe loop ends at +{:#x} gives up when its key is absent ({origin})",
-                    table.site.0
-                ),
-                Err(why) => println!("lookup guard   not applied: {why} ({origin})"),
-            },
-            Err(why) => println!("lookup guard   not applied: {why}"),
-        }
-    }
     // macOS port: the title's time budget for placing map pieces, made
     // larger (winmac_loader::map_budget); off unless asked for.
     if let Some(k) = winmac_loader::map_budget::wanted(std::env::var(winmac_loader::map_budget::SWITCH).ok().as_deref())
@@ -819,12 +804,12 @@ pub fn run(
         println!("not executing (pass --execute to start the title)");
         return Ok(0);
     }
-    // The supported build's range allocator and rain height range races
-    // (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`), plus opt-in dynamic
-    // weather progression (`WINMAC_WEATHER_FIX=1`) and free-roam rain
-    // (`WINMAC_RAIN_FIX=1`).
+    // Two races in the title's own code (`WINMAC_RANGE_FIX`, `WINMAC_RAIN_RANGE_FIX`; on unless `0`).
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { crate::title_fixes::install(image.base()) };
+    unsafe {
+        crate::slot_lock::install(image.base(), image.info().size_of_image as usize);
+        crate::rain_volume::install(image.base(), image.info().size_of_image as usize);
+    }
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };
@@ -834,9 +819,23 @@ pub fn run(
     // Three loops of title code with less work (`WINMAC_TITLE_LOOPS`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::title_loops::install(image.base(), image.info().size_of_image as usize) };
-    // Opt-in supported-build instance handle-table guard & lookup fix (`WINMAC_HANDLE_FIX=1`).
+    // The title's instance table is not emptied under its readers (`WINMAC_HANDLE_FIX=1`), and a lookup in it ends.
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { crate::handle_table::install(image.base()) };
+    let lookups_end = unsafe { crate::instance_table::install(image.base(), image.info().size_of_image as usize) };
+    // The small guard of the same lookup (`WINMAC_GUARD_LOOKUP=1`, winmac_loader::probe_guard) patches the same
+    // instructions: only where the fix above is off or could not be placed.
+    if !lookups_end && std::env::var("WINMAC_GUARD_LOOKUP").as_deref() == Ok("1") {
+        match crate::tables::probe_guard(None) {
+            Ok((table, origin)) => match winmac_loader::probe_guard::patch(image.base() as u64, &table) {
+                Ok(()) => println!(
+                    "lookup guard   on: the lookup whose probe loop ends at +{:#x} gives up when its key is absent ({origin})",
+                    table.site.0
+                ),
+                Err(why) => println!("lookup guard   not applied: {why} ({origin})"),
+            },
+            Err(why) => println!("lookup guard   not applied: {why}"),
+        }
+    }
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
@@ -887,9 +886,8 @@ pub fn run(
     winmac_loader::report_crashes();
     winmac_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     winmac_hle::runtime::use_console_timers();
-    if guard_lookup {
-        winmac_loader::probe_guard::watch();
-    }
+    // Watches only where the small lookup guard was placed.
+    winmac_loader::probe_guard::watch();
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);
     let late = LateDlls {

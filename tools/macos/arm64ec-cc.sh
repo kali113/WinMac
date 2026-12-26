@@ -16,6 +16,9 @@ fi
 CC_BIN="${BIN:+$BIN/}arm64ec-w64-mingw32-clang"
 CXX_BIN="${BIN:+$BIN/}arm64ec-w64-mingw32-clang++"
 
+# What every M chip has, as .cargo/config.toml says for Rust; a flag of the caller's comes later and wins.
+set -- -mcpu=apple-m1 "$@"
+
 # libmimalloc-sys wraps static.c in mimalloc-static.cc on *-windows-msvc solely
 # for MSVC's lack of C11 <stdatomic.h>. Compile it as pure C11 under Clang so it
 # matches gnullvm and avoids pulling in MinGW C++ exception personality symbols.

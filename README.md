@@ -130,6 +130,7 @@ Everything below has a working default; change it only if your Mac or your taste
 | **Render quality** | **Settings → Render quality** or `WINMAC_UPSCALER_MODE=quality` for the game’s original render size | Balanced (58%) |
 | **Output size** | `WINMAC_OUTPUT=1280x720` (or `1664x936`) | the title's own, 1920x1080 |
 | **Frame generation** | F10 > Frame generation (MetalFX, macOS 26 or newer), or `WINMAC_METALFX_FG=0` | on |
+| **HDR** | F10 > HDR page: on or off, brightness, dark areas and more, or `WINMAC_HDR=1` | off |
 | **Mouse look** | Click the window to capture the mouse; **F6** or **Option+Esc** releases it. F10 > Mouse look speed | on |
 | **Frame-rate counter** | F10 > Frame-rate counter, or `WINMAC_METAL_FPS_OVERLAY=0` | on |
 | **16 GB Macs** | `WINMAC_SET=16gb` before the launcher | Macs with 32 GB or less get a Metal budget of 45 % of memory automatically |
@@ -262,7 +263,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 - Black or flickering surfaces after a cutscene or a new area (from 21 Dec 2026 render targets the title gave up are released, so memory no longer climbs across scenes; played on Apple family 10, M5 Pro, only): `WINMAC_METAL_TARGET_EVICT_ANY=0`.
 - Dark specks around tyres, under the bumper or where things touch the ground, with `RAYS=1`: set `WINMAC_CONES_SMOOTH=1`. Applies to: Apple family 10 (M5), measured on an M5 Pro only; untested on other chips.
 - Dark lines or black blocks around overhead wires, or wires drawn in front of things that should hide them (from 21 Dec 2026 power lines are drawn again at full resolution after the upscale, so they are no longer thin and broken; played on Apple family 10, M5 Pro, only): `WINMAC_WIRE_OVERLAY=0`.
-- HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Settings → HDR (HDR10)**, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. If the picture stops at the start screen (seen once in two launches), or looks too dark or bright, turn it off, or try `WINMAC_HDR_PAPER_WHITE=150` or `300`.
+- HDR10 (opt-in from 22 Dec 2026: **WinMac.app → Settings → HDR (HDR10)**, the **HDR** page of the F10 menu, or `WINMAC_HDR=1`; played on Apple family 10, M5 Pro, only): on a screen with HDR headroom the game renders HDR10. Too dark or bright: change **HDR brightness** and **HDR dark areas** on the F10 menu's HDR page while you play ([how](docs/tuning.md#hdr-in-winmacapp-and-in-the-game)). If the picture stops at the start screen (seen once in two launches), turn it off.
 - **macOS 26 only:** the game ends at the start with `0xc0000094` in the log (#484, #516). The Metal 4 pipeline compiler is off by default there now; on v0.1.12 to v0.1.15 set `WINMAC_METAL_MTL4_COMPILER=0`. If it still ends, also try `WINMAC_METALFX_FG=0`. Reported on Apple family 9 (M3 Max, M4) and confirmed by one M4 user; not reproduced on macOS 27.
 - **M3 or M4 (Apple family 9) on v0.1.16:** GPU errors with `iogpu=3` in the log, freezes of the game or the whole Mac (#663). Set `WINMAC_MTL4_ALIAS_VISIBILITY=0 WINMAC_NATIVE_ATOMICS=0 WINMAC_METAL_BUF_HEAP_MB=256`, the values of v0.1.15; later versions set them on this family. One M4 Max had no GPU error with them in 3 minutes; the cause is not known. Far scenery can blink without the first: `WINMAC_WAIT_FOR_CULL=1`.
 - **After updating to v0.1.16**, "Prepare all pipelines" fails with `the library has ABI 38 and the caller 41`, or the game starts at a few fps with scrambled or missing parts while it makes thousands of pipelines (every Apple family, #664): quit the game, run `rm -f target/metal*/arm64-unix/winmac_metal.dylib` and then `./setup.sh` in the WinMac folder, and prepare all pipelines again. Later versions repair it by themselves.
@@ -476,3 +477,12 @@ One fix per commit, and new behaviour behind a `WINMAC_*` switch. See [DEVELOPIN
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+**Using WinMac's code in your project?** You are welcome to, under the same licence and with credit. The credit is a condition of the licence ([NOTICE](NOTICE), GPL section 7 b), for forks, single functions and ported code alike. Put these two lines in your NOTICE or README:
+
+```text
+Contains code from WinMac by sahib453 and the WinMac contributors
+https://github.com/sahib453/WinMac
+```
+
+Porting more than once? Please name the commit each time, too: `Ported from sahib453/WinMac, commit <id>`. If WinMac only gave you an idea, a mention is not required, but appreciated.

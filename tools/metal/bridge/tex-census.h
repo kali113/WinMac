@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // The private textures alive now, by shape (WINMAC_METAL_MEMLOG, which the launch scripts set): a line a minute with
 // the groups holding the most bytes and the groups that grew most since the last line. `say_memory`'s "by kind" line
 // has the heaps' sums; this one says what is in them, so a pool that only grows can be traced to what it holds.

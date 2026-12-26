@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 //! Wine can signal that spatial audio is ready before a full period fits.
 //! Retry just that failure briefly so the title can keep its existing stream.
 //! The Mac launcher sets WINMAC_AUDIO_STEADY. Diagnostics can also observe
