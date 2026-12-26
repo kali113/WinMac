@@ -1,4 +1,5 @@
 #!/bin/bash
+# WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 # Maintainer only: make the Radicle mirror a copy of GitHub's branches and tags. Needs the `rad` remote that
 # `rad init` adds and a running Radicle node (`rad node start`), which announces the push to the seeds.
 set -euo pipefail

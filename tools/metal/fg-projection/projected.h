@@ -30,9 +30,11 @@ typedef struct {
 _Static_assert(sizeof(FGProjectParams) == 48, "metal motion layout");
 static id<MTLComputePipelineState> fg_project_pso, fg_synthesize_pso, fg_camera_pso, fg_risk_pso;
 static id<MTLComputePipelineState> fg_settle_pso; // nil unless WINMAC_METALFX_FG_SETTLE is on
+static id<MTLComputePipelineState> fg_around_pso; // its helper, there with it
 static id<MTLBuffer> fg_project_map, fg_project_camera;
 static id<MTLTexture> fg_project_depth, fg_project_motion;
 static BOOL fg_project_failed, fg_project_ready;
+static BOOL fg_project_no_depth; // the last picture's depth was not kept: the settle step does without
 static FGProjectParams fg_project_previous;
 
 static id<MTLTexture> fg_project_plane(id<MTLDevice> d, id<MTLTexture> src)
@@ -90,10 +92,20 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"    float z = clamp(reverse ? d : 1.0f - d, 0.0f, 1.0f);\n"
             @"    return 1u + ((max(0x30000000u, as_type<uint>(z)) - 0x30000000u) >> 18);\n"
             @"}\n"
+            @"// These programs are compiled with exact maths, where a division costs some 30 instructions. With r = 1 / d, itself rounded\n"
+            @"// right, a product and one correction give the same number to the last bit. recip is that r on Apple family 10, the only\n"
+            @"// one that runs this: tools/macos/tests/fg-settle.sh tries every float. Not for d = 0.\n"
+            @"inline float quot(float n, float d, float r) { float q = n * r; return fma(fma(-d, q, n), r, q); }\n"
+            @"inline float2 quot(float2 n, float2 d, float2 r) { float2 q = n * r; return fma(fma(-d, q, n), r, q); }\n"
+            @"inline float3 quot(float3 n, float3 d, float3 r) { float3 q = n * r; return fma(fma(-d, q, n), r, q); }\n"
+            @"inline float recip(float d) { float r = fast::divide(1.0f, d); return fma(fma(-d, r, 1.0f), r, r); }\n"
+            @"inline float divided(float n, float d) { return quot(n, d, recip(d)); }\n"
+            @"inline float2 divided(float2 n, float d) { float r = recip(d); return quot(n, float2(d), float2(r)); }\n"
+            @"inline float3 divided(float3 n, float3 d) { return quot(n, d, float3(recip(d.x), recip(d.y), recip(d.z))); }\n"
             @"inline float2 velocity(texture2d<float, access::read> m, uint2 p, constant MotionParams &a)\n"
             @"{\n"
             @"    float2 v = m.read(p).xy * float2(a.sx, a.sy);\n"
-            @"    return all(isfinite(v)) && all(abs(v) <= float2(a.w, a.h)) ? v : float2(0);\n"
+            @"    return all(abs(v) <= float2(a.w, a.h)) ? v : float2(0); // (no for what is not a number)\n"
             @"}\n"
             @"// For pure axis rotation about a possibly displaced pivot, let k be\n"
             @"// tan(angle/2), f the focal length, and x,y centred pixel coordinates.\n"
@@ -168,14 +180,14 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"    float2 q = p + (view.z > 0.0f ? v.yx : v);\n"
             @"    float denom = a.f + view.x * q.x;\n"
             @"    if (denom <= 0.4f * a.f) return float2(0);\n"
-            @"    float r = (a.f - view.x * p.x) / denom;\n"
+            @"    float r = divided(a.f - view.x * p.x, denom);\n"
             @"    if (r < 0.55f || r > 1.8f) return float2(0);\n"
             @"    float z = 1.0f + r + view.y * (q.x * r - p.x) * a.invF;\n"
             @"    if (z < 0.8f) return float2(0);\n"
-            @"    float2 corr = (p + r * q - float2(view.y * (r - 1.0f) * a.f, 0)) / z - 0.5f * (p + q);\n"
+            @"    float2 corr = divided(p + r * q - float2(view.y * (r - 1.0f) * a.f, 0), z) - 0.5f * (p + q);\n"
             @"    float residual = abs(p.y - r * q.y);\n"
             @"    corr *= 1.0f - smoothstep(1.0f, 4.0f, residual);\n"
-            @"    return (view.z > 0.0f ? corr.yx : corr) / metric;\n"
+            @"    return quot(view.z > 0.0f ? corr.yx : corr, metric, 1.0f / metric);\n"
             @"}\n"
             @"// At long range an angular displacement alone predicts where the pixel\n"
             @"// moves. Check this against the actual game vectors before using the\n"
@@ -190,8 +202,8 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"    float c = 1.0f - k * k, s = 2.0f * k;\n"
             @"    float z = c - s * p.x * a.invF;\n"
             @"    if (z < 0.25f) return pixel;\n"
-            @"    float2 v = float2(c * p.x + s * a.f, p.y * (1.0f + k * k)) / z;\n"
-            @"    return center + (axis > 0.0f ? v.yx : v) / metric;\n"
+            @"    float2 v = divided(float2(c * p.x + s * a.f, p.y * (1.0f + k * k)), z);\n"
+            @"    return center + quot(axis > 0.0f ? v.yx : v, metric, 1.0f / metric);\n"
             @"}\n"
             @"inline bool atInfinity(float2 center, float2 mv, float4 view, constant MotionParams &a)\n"
             @"{\n"
@@ -210,7 +222,7 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"    if (p.x >= a.w || p.y >= a.h) return;\n"
             @"    float4 view = *camera;\n"
             @"    float2 center = float2(p) + 0.5f;\n"
-            @"    if (a.flags & 1u) {\n"
+            @"    if ((a.flags & 3u) == 1u) {\n" // 2: the settle step follows, which does not read this second half
             @"        float2 past = velocity(oldM, p, a);\n"
             @"        float2 r = atInfinity(center, velocity(m, p, a), view, a)\n"
             @"                       ? rotateEye(center, -view.y, view.z, a)\n"
@@ -244,7 +256,8 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"inline uint2 location(uint key, constant MotionParams &a)\n"
             @"{\n"
             @"    uint id = key & 0x3fffffu;\n"
-            @"    return uint2(id % a.w, id / a.w);\n"
+            @"    uint y = uint(quot(float(id) + 0.5f, float(a.w), 1.0f / float(a.w))); // (22 bits: exact in a float)\n"
+            @"    return uint2(id - y * a.w, y);\n"
             @"}\n"
             @"// This kernel only reads the atlas, after a buffer barrier. The depth\n"
             @"// and velocity of the previous image are stored in independent planes.\n"
@@ -371,7 +384,10 @@ static BOOL fg_project_compile(id<MTLDevice> d)
         fg_risk_pso = risk ? [d newComputePipelineStateWithFunction:risk error:&err] : nil;
         id<MTLFunction> settle = fg_settle_mode() ? [lib newFunctionWithName:@"wmSettle"] : nil;
         fg_settle_pso = settle ? [d newComputePipelineStateWithFunction:settle error:&err] : nil;
-        if (fg_settle_mode() && (!fg_settle_pso || fg_settle_pso.maxTotalThreadsPerThreadgroup < 128)) {
+        id<MTLFunction> around = fg_settle_mode() ? [lib newFunctionWithName:@"wmAround"] : nil;
+        fg_around_pso = around ? [d newComputePipelineStateWithFunction:around error:&err] : nil;
+        if (fg_settle_mode() && (!fg_settle_pso || fg_settle_pso.maxTotalThreadsPerThreadgroup < 128 ||
+                                 !fg_around_pso || fg_around_pso.maxTotalThreadsPerThreadgroup < 128)) {
             fprintf(stderr, "winmac_metal: FG settle unavailable: %s\n", err.localizedDescription.UTF8String ?: "shape");
             fg_settle_pso = nil;
         }
@@ -479,7 +495,7 @@ static BOOL fg_project_encode(
             fg_project_previous.reverse == (uint32_t)reverse && fg_project_previous.sx == sx &&
             fg_project_previous.sy == sy;
     float focal = 0.5f * h / tanf(fov * (float)(M_PI / 360.0));
-    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal) valid = NO;
+    if (fabsf(focal - fg_project_previous.f) > 0.05f * focal || fg_project_no_depth) valid = NO;
     FGProjectParams args = {
         (uint32_t)w,
         (uint32_t)h,
@@ -533,6 +549,7 @@ static BOOL fg_project_encode(
     [copy copyFromTexture:mv toTexture:fg_project_motion];
     [copy updateFence:gate];
     [copy endEncoding];
+    fg_project_no_depth = NO;
     fg_project_previous = args;
     fg_project_ready = YES;
     return YES;

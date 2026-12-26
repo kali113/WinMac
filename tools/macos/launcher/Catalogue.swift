@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import Foundation
 
 // What the app knows about switches and chips. Both come from files in data/, which Build Launcher.command copies into
@@ -135,7 +136,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     private static let pictureKeys = ["WINMAC_OUTPUT", "WINMAC_UPSCALER_MODE", "WINMAC_FIDELITYFX_METALFX", "RAYS", "WINMAC_COMPUTE_PACK",
                                   "WINMAC_BVH_BRANCH", "RAYS_PLUS", "WINMAC_METALFX_FG", "WINMAC_METALFX_FG_CLEAN", "WINMAC_CONSOLE",
-                                  "WINMAC_HDR", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
+                                  "WINMAC_HDR", "WINMAC_HDR_SCENE_WHITE", "WINMAC_HDR_SHADOWS", "WINMAC_METAL_ASPECT_16_9", "WINMAC_METAL_PRESENT_FILTER", "WINMAC_METAL_RETINA"]
     private static let gameKeys = ["WINMAC_SETTINGS_MENU", "WINMAC_METAL_FPS_OVERLAY", "WINMAC_METAL_HUD_SCALE"]
     private static let speedKeys = ["WINMAC_WINE_RUNTIME", "WINMAC_SET", "WINMAC_PREWARM"]
 
@@ -155,6 +156,67 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 // `world` inside the enum is its own case.
 private var winmacWorld: [Option] { world }
+
+// MARK: - One switch
+
+extension Settings {
+    /// The launcher's own options keep their value in `values`; every other switch keeps it in `extra`.
+    static let optionKeys = PadOptions.keys.union(allOptions.map(\.id))
+
+    /// The player's own value of a switch, nil at its default.
+    func chosen(_ key: String) -> String? { Self.optionKeys.contains(key) ? values[key] : extra[key] }
+
+    mutating func choose(_ key: String, _ value: String?) {
+        guard Self.optionKeys.contains(key) else { extra[key] = value; return }
+        if PadOptions.keys.contains(key) { selectPad(key, value) } else { values[key] = value }
+        if let size = values["WINMAC_OUTPUT"], !supportsOutput(size) { values["WINMAC_OUTPUT"] = nil }
+    }
+
+    /// Why the game would not get this switch with the settings as they are, or nil when it does.
+    func blocked(_ key: String) -> String? {
+        if ignoredOverrides.contains(key) { return "Hardware rays decides this one, so your value is left out." }
+        if PadOptions.keys.contains(key) {
+            // The DualSense dialog says where an option is in the dialog. Here every option is in one list.
+            return padDisabledReason(key)?.replacingOccurrences(of: #" (above|under [^.]*)\.$"#, with: ".", options: .regularExpression)
+                .replacingOccurrences(of: "Native input", with: "Native DualSense input")
+        }
+        // Without a shader folder of the player's own Hybrid runs as Hardware rays (`environment`).
+        if hybrid.contains(where: { $0.id == key }), values["RAYS"] == "hybrid", environment["RAYS"] != "hybrid" {
+            return "Hybrid needs your own shader folder (WINMAC_SHADERS_DIR)."
+        }
+        guard Self.optionKeys.contains(key), !active.contains(where: { $0.id == key }) else { return nil }
+        if compute.contains(where: { $0.id == key }) { return "Works when Lighting is set to Compute rays." }
+        if hybrid.contains(where: { $0.id == key }) {
+            return hardwareRays ? "Hardware rays turns this on by itself." : "Works when Lighting is set to Hybrid."
+        }
+        if key == wineRuntime.id { return "Needs macOS 27." }
+        if key.hasPrefix("WINMAC_METALFX_FG") {
+            if !Self.frameGeneration { return "Needs macOS 26." }
+            return values["WINMAC_METALFX_FG"] == "0" ? "Turn on Frame generation first." : "Needs FSR 4 or MetalFX temporal as the upscaler."
+        }
+        return "The Xbox control layout decides this one."
+    }
+}
+
+// MARK: - HDR with frame generation
+
+/// Frame generation is on by default. Where WinMac makes the frames itself (M5 and later) they show much less tearing in HDR, as
+/// the HUD is kept out of them (WINMAC_METALFX_FG_SCENE), so a player who has not chosen about HDR is asked once.
+enum HDRAdvice {
+    static let title = "Turn on HDR?"
+    static let text = "Frame generation is on. With HDR, the frames it adds show much less tearing, and lights and the sky look brighter. "
+        + "Your screen can show HDR."
+    static let later = "You can change this at any time: in the game press F10 and open the HDR page, or use Settings → Picture here."
+
+    /// `f10`: what is saved in settings.ini. `screen`: whether a connected screen has room for HDR.
+    static func wanted(_ settings: Settings, f10: [String: String], chips: ChipTable, family: Int?, screen: Bool) -> Bool {
+        guard screen, chips.families.first(where: { $0.family == family })?.ownFrameGeneration == true,
+              settings.chosen("WINMAC_HDR") == nil, f10["hdr"] == nil else { return false }
+        // The launcher's own choice beats F10 here, as in the game.
+        let made = settings.chosen("WINMAC_METALFX_FG") ?? (["off", "0"].contains(f10["frame_generation"]?.lowercased()) ? "0" : "1")
+        return made != "0" && settings.blocked("WINMAC_METALFX_FG") == nil
+    }
+}
 
 // MARK: - Goals
 
