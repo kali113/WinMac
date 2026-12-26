@@ -33,8 +33,10 @@ static u64 hand_out(id obj) { abort(); }
 OBJC
     bridge="$root/tools/macos/metal-bridge.sh"
     sed -n '/^static int format_supports_shader_atomic(/,/^}/p
-            /^static MTLTextureUsage sanitize_texture_usage(/,/^}/p
-            /^struct placed_args {/,/^}/p' "$bridge"
+            /^static MTLTextureUsage sanitize_texture_usage(/,/^}/p' "$bridge"
+    sed -n '/^struct placed_args {/p' "$root/tools/metal/bridge/direct-textures.h"
+    echo 'static void direct_textures(struct placed_args *a) { abort(); }'
+    sed -n '/^static NTSTATUS placed(/,/^}/p' "$bridge"
     cat <<'OBJC'
 int main(void)
 {
