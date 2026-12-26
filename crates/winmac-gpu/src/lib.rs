@@ -139,6 +139,7 @@ mod flicker;
 #[cfg(any(windows, test))]
 mod placed_read;
 pub mod frame;
+pub mod pause;
 mod hold;
 #[cfg(windows)]
 mod host;
