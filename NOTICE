@@ -23,6 +23,9 @@ Included third-party material
   (MIT licence, notice kept in the file).
 - crates/winmac-formats/src/texture.rs: tiling rules derived from AMD addrlib
   (MIT licence, notice kept in the file).
+- tools/metal/fsr4/simd_kernels.metal: the simdgroup kernels of the FSR 4 Metal
+  port that tools/macos/fsr4/install.sh downloads, changed for speed (MIT
+  licence, notice kept in the file).
 - tools/macos/patches/wineserver-view-tree.patch: a Wine patch written by
   UwUCammie against Wine 11.22 (LGPL-2.1-or-later, as Wine). The other
   patches in tools/macos/patches apply to CodeWeavers' CrossOver Wine source

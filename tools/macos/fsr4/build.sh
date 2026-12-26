@@ -14,6 +14,7 @@ elif [ "$#" -ne 2 ] || [ ! -d "$1/src" ] || [ ! -d "$1/build" ]; then
     exit 2
 fi
 root=$(cd "$1" && pwd -P)
+here=$(cd "$(dirname "$0")" && pwd -P)
 out=$2
 tmp=--check
 if [ "$check" = 0 ]; then
@@ -27,7 +28,7 @@ fi
 # the tag also carry the reduced-grid path (WINMAC_FSR4_MODE=lite-rg, full-rg).
 # Copy only verified sources. Insert the upstream encoder into WinMac's
 # existing fence chain and disallow running graph preparation subprocesses.
-python3 - "$root" "$tmp" <<'PY'
+python3 - "$root" "$tmp" "$here" <<'PY'
 import hashlib
 from pathlib import Path
 import sys
@@ -161,6 +162,12 @@ for old, new in [
     if source.count(old) != 1:
         sys.exit("WinMac FSR4 encountered an incompatible runtime layout")
     source = source.replace(old, new)
+if v5:
+    # WinMac's version of the simdgroup kernels (M1 to M4): the same output byte for byte in less time.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, sys.argv[3])
+    from simd_kernels import patch
+    source = patch(source, Path(sys.argv[3]).parents[1] / "metal/fsr4", out)
 start = source.index("    bool run(NSArray<NSString *> *args,")
 end = source.index("\n    }", start)
 source = source[:start] + """    bool run(NSArray<NSString *> *, std::string &error) {
