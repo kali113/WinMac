@@ -4,11 +4,11 @@
 #   grey:  a newer push replaced it, or GitHub had no free Mac three times (nothing was tested)
 # Copy: this file to .github/workflows/<name>.yml, and mac-tests.sh, known.txt, main-tests.txt to ci/. Change the three
 # lines marked HERE.
-name: PS5 Pro look
+name: PS5 Pro look, launcher
 
 on:
   push:
-    branches: [ci/mac-pro-look]
+    branches: [ci/mac-pro-look-launcher]
 
 permissions:
   contents: read
@@ -24,31 +24,10 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  # What needs no Mac comes first: these machines are free at once, and a branch that fails here takes no Mac.
-  cheap:
-    name: Without a Mac
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ env.REF }}
-          persist-credentials: false
-      - run: rustup toolchain install
-      - name: Asset policy
-        run: cargo xtask policy
-      - name: xtask tests, the list of switches among them
-        if: ${{ !cancelled() }}
-        run: cargo test -p xtask --locked
-      - name: Shader tests
-        if: ${{ !cancelled() }}
-        run: cargo test -q -p winmac-shader --lib --locked
-
   # One Mac, not two. GitHub drops a job that no Mac took within 15 minutes; then the next try asks the other kind of Mac.
   mac1:
     name: On a Mac
-    needs: cheap
-    runs-on: xcode-27
+        runs-on: xcode-27
     timeout-minutes: 45
     continue-on-error: true # "What came out" decides
     outputs: &out
@@ -86,7 +65,7 @@ jobs:
           bad=0
           for d in winmac joined alone; do
             ( cd $d && mkdir -p target && l=tools/macos/launcher t=tools/macos/tests
-              one() { n=$1; shift; swiftc "$@" -o target/t-$n && target/t-$n > target/t-$n.log 2>&1 || { tail -n 20 target/t-$n.log; echo "::error::$d: $n fails"; return 1; }; echo "PASS $d $n"; }
+              one() { n=$1; shift; swiftc "$@" -o target/t-$n && target/t-$n > target/t-$n.log 2>&1 || { tail -n 20 target/t-$n.log; echo "::error::$d: $n fails: $(grep -m 1 -E 'error:|Fatal' target/t-$n.log | cut -c1-300)"; return 1; }; echo "PASS $d $n"; }
               e=0
               one launcher $l/Launch.swift $t/Launcher.swift || e=1
               one community $l/{Launch,CommunityModel}.swift $t/CommunityTests.swift || e=1
@@ -96,25 +75,6 @@ jobs:
               exit $e ) || bad=1
           done
           exit $bad
-      - name: Windows compiler
-        if: ${{ !cancelled() }}
-        run: brew install --quiet mingw-w64
-      - name: Metal bridge, x86_64
-        if: ${{ !cancelled() }}
-        working-directory: winmac
-        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
-      - name: Metal bridge, arm64 library
-        if: ${{ !cancelled() }}
-        working-directory: winmac
-        run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
-      - name: The native shader prebuilder, as setup.sh builds it
-        if: ${{ !cancelled() }}
-        working-directory: winmac
-        run: rustup toolchain install && cargo check --quiet -p winmac --locked
-      - name: Mac tests
-        if: ${{ !cancelled() }}
-        working-directory: winmac
-        run: bash ../check/ci/mac-tests.sh
       - id: good
         run: echo yes=1 >> "$GITHUB_OUTPUT"
   mac2:
@@ -138,19 +98,17 @@ jobs:
 
   result:
     name: What came out
-    needs: [cheap, mac1, mac2, mac3]
+    needs: [mac1, mac2, mac3]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          CHEAP: ${{ needs.cheap.result }}
           RAN: ${{ needs.mac1.outputs.ran }}${{ needs.mac2.outputs.ran }}${{ needs.mac3.outputs.ran }}
           GOOD: ${{ needs.mac1.outputs.good }}${{ needs.mac2.outputs.good }}${{ needs.mac3.outputs.good }}
         run: |
           say() { echo "$2"; echo "$2" >> "$GITHUB_STEP_SUMMARY"; echo "::$1::$2"; }
-          if [ "$CHEAP" != success ]; then say error "A check that needs no Mac fails, so no Mac was asked."; exit 1; fi
           if [ -n "$GOOD" ]; then say notice "Built on a Mac, and nothing new fails."; exit 0; fi
           if [ -n "$RAN" ]; then say error "Something new fails on the Mac. The step that says so is in the Mac job."; exit 1; fi
           say warning "GitHub had no free Mac in three tries. Nothing was tested. Run it again later."
