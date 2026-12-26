@@ -20,7 +20,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  REF: test/everything
+  REF: test/everything-textures
   CARGO_TERM_COLOR: never
 
 jobs:
