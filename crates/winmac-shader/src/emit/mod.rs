@@ -313,6 +313,8 @@ mod lower;
 #[cfg(test)]
 mod clean_tests;
 #[cfg(test)]
+mod loop_exit_tests;
+#[cfg(test)]
 mod mac_tests;
 #[cfg(test)]
 mod mark_tests;
@@ -1163,7 +1165,9 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// A way to a join brings the value its own branch chose. Not in [`ALL`].
+    pub const SETTLED: u32 = super::bitcode::opt::SETTLED;
+    /// Every pass that runs unless some are named.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 
