@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use opus_pure::OpusDecoder;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+use windows_sys::Win32::System::Threading::CreateEventW;
 
 use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use super::xgameruntime::{HRESULT, S_OK};
@@ -502,8 +502,8 @@ fn spawn_workers(
                     job.slot.complete(result);
                     ready.fetch_add(1, Ordering::Release);
                     if job.id.options & SIGNAL != 0 && event_addr != 0 {
-                        // SAFETY: event handle stays valid until `XApuDisconnect` joins workers.
-                        unsafe { SetEvent(event_addr as HANDLE) };
+                        // The event handle stays valid until `XApuDisconnect` joins workers.
+                        super::own_events::signal(event_addr as HANDLE);
                     }
                 }
             })
@@ -602,6 +602,7 @@ pub extern "system" fn XApuDisconnect(handle: *mut Connection) -> HRESULT {
         let _ = worker.join();
     }
     if !connection.event.is_null() {
+        super::own_events::forget(connection.event);
         // SAFETY: our event.
         unsafe { CloseHandle(connection.event) };
     }
@@ -677,8 +678,7 @@ pub extern "system" fn XApuEnqueueCommand(
         slot.complete(result);
         connection.ready.fetch_add(1, Ordering::Release);
         if id.options & SIGNAL != 0 && !connection.event.is_null() {
-            // SAFETY: our event.
-            unsafe { SetEvent(connection.event) };
+            super::own_events::signal(connection.event);
         }
     }
 

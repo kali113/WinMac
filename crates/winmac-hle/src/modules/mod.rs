@@ -32,6 +32,8 @@ pub mod media;
 pub mod net;
 #[cfg(windows)]
 pub mod frame_waits;
+#[cfg(windows)]
+pub mod own_events;
 pub mod sleep_direct;
 pub mod read_stats;
 pub mod rpcrt4;
@@ -103,6 +105,11 @@ pub(crate) fn all() -> Vec<HleModule> {
     } else if sleep_direct::on() {
         // macOS port: the title's Sleep without Wine's yield (the counting module passes its own on).
         all.push(sleep_direct::module());
+    }
+    // mac: the title's events kept in the process (off unless asked for), but not while the diagnostics have the waits.
+    #[cfg(windows)]
+    if own_events::on() && !frame_waits::on() {
+        all.push(own_events::module());
     }
     all
 }

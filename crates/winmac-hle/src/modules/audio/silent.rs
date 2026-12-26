@@ -40,7 +40,6 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX, CoTaskMemAlloc, STGM};
-use windows::Win32::System::Threading::SetEvent;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::{
     BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, Result, implement,
@@ -108,8 +107,8 @@ fn tick(clock: &Clock, event: usize, period: Duration) {
         }
         let now = Instant::now();
         if now >= next {
-            // SAFETY: the title's event handle, valid while it keeps the stream.
-            let _ = unsafe { SetEvent(HANDLE(event as *mut c_void)) };
+            // The title's event handle, valid while it keeps the stream.
+            super::super::own_events::signal(event as *mut c_void);
             next += period;
             // After a long stall (a suspended host) skip the missed
             // periods; the title only needs the event to keep coming.

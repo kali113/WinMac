@@ -64,10 +64,12 @@ pub(crate) extern "system" fn create(
 
 fn set_event(event: usize) {
     #[cfg(windows)]
-    // SAFETY: the title passed an event handle.
-    unsafe {
-        windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void)
-    };
+    if crate::title_events::on() {
+        crate::title_events::set(event as *mut c_void);
+    } else {
+        // SAFETY: the title passed an event handle.
+        unsafe { windows_sys::Win32::System::Threading::SetEvent(event as *mut c_void) };
+    }
     #[cfg(not(windows))]
     let _ = event;
 }
