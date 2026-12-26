@@ -22,6 +22,15 @@ for size in [16, 32, 128, 256, 512] {
             peak.line(to: NSPoint(x: x, y: y))
         }
         peak.fill()
+        // The test version's own mark: an orange band along the bottom, so that the two apps are not mistaken in the Dock.
+        NSGraphicsContext.current!.cgContext.saveGState()
+        tile.addClip()
+        NSColor(srgbRed: 1, green: 0.58, blue: 0.2, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 100, height: 25).fill()
+        let word = NSAttributedString(string: "TEST", attributes: [
+            .font: NSFont.systemFont(ofSize: 14, weight: .heavy), .foregroundColor: NSColor(srgbRed: 0.1, green: 0.07, blue: 0.03, alpha: 1)])
+        word.draw(at: NSPoint(x: 50 - word.size().width / 2, y: 7))
+        NSGraphicsContext.current!.cgContext.restoreGState()
         NSGraphicsContext.restoreGraphicsState()
         let name = "icon_\(size)x\(size)" + (scale == 2 ? "@2x" : "") + ".png"
         try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(name))

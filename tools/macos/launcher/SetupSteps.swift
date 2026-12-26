@@ -33,7 +33,6 @@ struct SetupSteps: View {
     let open: (Page) -> Void
     @State private var mac: MacCheck?
     @State private var replace = false
-    @State private var fromSource = false
     @State private var gameProblem: String?
     @State private var dropping = false
     private let clock = Timer.publish(every: 4, on: .main, in: .common).autoconnect()
@@ -68,11 +67,10 @@ struct SetupSteps: View {
                     }
                 } else if current == 4 {
                     HStack {
-                        Button("Go to Play") { open(.play) }.buttonStyle(Primary())
+                        Button("Go to Tests") { open(.tests) }.buttonStyle(Primary())
                         Button("Install the engine again…") { replace = true }.disabled(s.running)
                     }.padding(.top, 4)
                 }
-                if fromSource && !engineReady { SetupGuide(s: s, part: .source) { open(.log) } }
             }
         }
         .task { await look() }
@@ -171,14 +169,11 @@ struct SetupSteps: View {
             Button("View the log") { open(.log) }
         } else {
             Text(s.engineOutdated ? "This version of WinMac needs its own engine. Your settings and saves stay."
-                 : "The engine comes ready-built: Wine, WinMac and the Metal parts. No Homebrew or Xcode tools are needed.").wraps()
+                 : "The engine is in this folder already. Only Apple’s files are added to it. No Homebrew or Xcode tools are needed.").wraps()
             if let failure = s.engineFailure { line(failure, false) }
             HStack(spacing: 14) {
                 Button(s.engineFailure == nil ? "Install the engine" : "Try again") { s.installEngine(dmg: toolkit, replace: s.engine != nil) }
                     .buttonStyle(Primary()).disabled(s.running)
-                if s.engine == nil {
-                    Button(fromSource ? "Hide building from source" : "Build it from source instead") { fromSource.toggle() }.buttonStyle(.link)
-                }
             }
         }
     }

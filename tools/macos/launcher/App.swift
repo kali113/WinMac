@@ -3,11 +3,10 @@ import SwiftUI
 @main
 struct WinMacApp: App {
     @StateObject private var session = Session()
-    @StateObject private var updater = Updater()
+    @StateObject private var tests = TestsModel()
     var body: some Scene {
-        Window("WinMac", id: "main") {
-            Launcher(s: session, updater: updater)
-                .onAppear { if !session.profile.isolated { updater.check() } }
+        Window("WinMac Test, Petre's version", id: "main") {
+            Launcher(s: session, tests: tests)
                 .frame(minWidth: 1000, minHeight: 640)
                 .tint(mint)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.cleanUp() }
@@ -16,24 +15,19 @@ struct WinMacApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             SidebarCommands()
-            CommandGroup(after: .appInfo) {
-                Button(updater.checking ? "Checking for Updates…" : "Check for Updates…") {
-                    updater.check(manual: true)
-                    NSApp.windows.first { $0.title == "WinMac" }?.makeKeyAndOrderFront(nil)
-                }.disabled(updater.checking || updater.installing)
-            }
         }
     }
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case play = "Play", settings = "Settings", controls = "Controls", configs = "Configs", benchmarks = "Benchmarks"
+    case tests = "Tests", play = "Play", settings = "Settings", controls = "Controls", configs = "Configs", benchmarks = "Benchmarks"
     case setup = "Setup", switches = "All switches", log = "Log", help = "Help"
     var id: String { rawValue }
-    static let main: [Page] = [.play, .settings, .controls, .configs, .benchmarks]
+    static let main: [Page] = [.tests, .play, .settings, .controls, .configs, .benchmarks]
     static let tools: [Page] = [.setup, .switches, .log, .help]
     var icon: String {
         switch self {
+        case .tests: "checklist"
         case .play: "play.fill"
         case .settings: "slider.horizontal.3"
         case .controls: "gamecontroller"
@@ -47,6 +41,7 @@ enum Page: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
+        case .tests: "Each run changes its own switches and nothing else"
         case .settings: "Saved as you change them. Used the next time you play."
         case .configs: "Settings that players share"
         case .switches: "For testing and fine tuning. Most players only need Settings."
@@ -57,8 +52,8 @@ enum Page: String, CaseIterable, Identifiable {
 
 struct Launcher: View {
     @ObservedObject var s: Session
-    @ObservedObject var updater: Updater
-    @State private var page: Page? = .play
+    @ObservedObject var tests: TestsModel
+    @State private var page: Page? = .tests
     @State private var option: String?
     @State private var reset = false
     @State private var copied = false
@@ -69,7 +64,6 @@ struct Launcher: View {
             sidebar.navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 280)
         } detail: {
             detail
-                .safeAreaInset(edge: .top, spacing: 0) { update }
                 .navigationTitle((page ?? .play).rawValue)
                 .navigationSubtitle((page ?? .play).subtitle)
                 .toolbar {
@@ -84,10 +78,6 @@ struct Launcher: View {
             if firstVisit && s.needsSetup { page = .setup }
             firstVisit = false
         }
-        .disabled(updater.installing)
-        .alert("WinMac Updates", isPresented: Binding(get: { updater.notice != nil }, set: { if !$0 { updater.notice = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(updater.notice ?? "") }
         .alert("WinMac", isPresented: Binding(get: { s.error != nil }, set: { if !$0 { s.error = nil } })) {
             Button("View log") { page = .log }
             Button("OK", role: .cancel) {}
@@ -113,7 +103,7 @@ struct Launcher: View {
         List(selection: $page) {
             Section { ForEach(Page.main, id: \.self) { item($0) } }
             Section("This Mac") { ForEach(Page.tools, id: \.self) { item($0) } }
-            Section("WinMac") {
+            Section("WinMac by sahib453") {
                 link("Community", "person.2", "https://fluxer.gg/z1ZmC3sG")
                 link("Buy Me a Coffee", "cup.and.saucer", "https://buymeacoffee.com/sahib453")
                 link("GitHub Sponsors", "heart", "https://github.com/sponsors/sahib453")
@@ -140,7 +130,7 @@ struct Launcher: View {
             HStack {
                 Text(s.status)
                 Spacer()
-                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String { Text("v" + version) }
+                if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String { Text("test of v" + version) }
             }
         }
         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -153,6 +143,7 @@ struct Launcher: View {
 
     @ViewBuilder private var detail: some View {
         switch page ?? .play {
+        case .tests: TestsPage(s: s, model: tests) { page = $0 }
         case .play: PlayPage(s: s) { page = $0 }
         case .settings: SettingsPage(s: s, open: { page = $0 }, selection: $option)
         case .controls:
@@ -183,32 +174,6 @@ struct Launcher: View {
         }
     }
 
-    @ViewBuilder private var update: some View {
-        if let release = updater.available {
-            HStack {
-                if updater.installing {
-                    ProgressView().controlSize(.small)
-                    Text(release.mirror == nil ? "Installing \(release.tag_name)… Keep WinMac open."
-                         : "Building \(release.tag_name) from the mirror (a few minutes)… Keep WinMac open.")
-                    Spacer()
-                } else {
-                    Text("WinMac \(release.tag_name) is available.").bold()
-                    if release.mirror != nil {
-                        Text("From the mirror, as GitHub didn’t answer.").foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if release.mirror == nil {
-                        Link("Release notes", destination: URL(string: "https://github.com/sahib453/WinMac/releases/latest")!)
-                    }
-                    Button("Later") { updater.available = nil }
-                    Button("Update & Restart") { updater.install() }
-                        .disabled(s.profile.isolated || s.running || updater.checking)
-                        .help("Finish setup or stop the game before updating.")
-                }
-            }.padding(.horizontal, 20).padding(.vertical, 10).background(mint.opacity(0.15)).background(.bar)
-        }
-    }
-
     func path(_ label: String, _ value: String, _ kind: String) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -224,11 +189,7 @@ struct Launcher: View {
     var system: some View {
         Group {
             SetupSteps(s: s) { page = $0 }
-            // First the one engine that every player needs.
-            if !s.needsSetup || s.settings.wineArm64 {
-                Heading("Optional parts")
-                SetupGuide(s: s, part: .extras) { page = .log }
-            }
+            // FSR 4 and Native ARM64 Wine are built on the Mac and are no part of the test version.
             Heading("Files")
             Panel {
                 path("Game executable", s.settings.exe, "exe")
@@ -240,7 +201,7 @@ struct Launcher: View {
             Panel {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Saves folder").bold()
+                        Text("Saves folder of the test version").bold()
                         Text(s.savesFolder.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(s.savesFolder.path)
                     }
                     Spacer()
@@ -252,7 +213,7 @@ struct Launcher: View {
                     Button("Change…") { s.chooseSavesFolder() }.disabled(s.running)
                 }
                 Text(s.savesShared
-                     ? "Saves, in-game settings and controls, shared by Rosetta 2 and Native ARM64 Wine. Changing the folder copies everything into the new one and leaves the old one as it is; when two copies differ, the newest saves are used and the other copy goes to Backups in the folder."
+                     ? "Copied from your normal WinMac at the first start. What you do here never goes back there. Changing the folder copies everything into the new one and leaves the old one as it is; when two copies differ, the newest saves are used and the other copy goes to Backups in the folder."
                      : "WINMAC_DATA_DIR, WINMAC_SAVES_FOLDER=0 or data_dir in winmac.toml keeps saves elsewhere, so this folder is not used.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

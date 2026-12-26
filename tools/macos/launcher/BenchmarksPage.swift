@@ -226,7 +226,6 @@ struct BenchmarksPage: View {
             }
             Menu {
                 Button("Use its settings") { use(run) }.disabled(s.running || r.switches == nil)
-                Button("Share it with its result…") { share(run) }.disabled(!r.scored || r.switches == nil || r.scene?.version == nil)
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([run.folder]) }
                 Divider()
                 Button("Move to the Trash", role: .destructive) { store.remove(run) }

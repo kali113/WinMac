@@ -39,6 +39,11 @@ final class Session: ObservableObject {
             FileHandle.standardError.write(Data("Cannot open launcher preset. Check its path and settings.\n".utf8))
             exit(EXIT_FAILURE)
         }
+        // The first start of the test version: a copy of the normal WinMac's game and settings, which stay as they are.
+        if !profile.isolated, defaults.data(forKey: profile.key) == nil,
+           let normal = Settings.fromNormalWinMac(UserDefaults(suiteName: "com.sahib453.winmac.launcher")?.data(forKey: "settings")) {
+            defaults.set(normal, forKey: profile.key)
+        }
         settings = profile.restore(defaults.data(forKey: profile.key))
         // Bring the Wine prefixes' saves and controls into the saves folder before the Controls page reads them.
         if savesShared { SavesFolder.run(root: root, ["prepare"], environment: launchEnvironment) }
@@ -113,22 +118,42 @@ final class Session: ObservableObject {
         guard !running else { return }
         if let issue = settings.problem(root: root) { error = issue; return }
         if needsSetup { error = "Missing components. See Setup for what is left to do."; return }
-        // Apple's Python comes with the command line tools; without them this path only offers to install them.
+        guard hasPython() else { return }
+        benchmarking = true
+        benchmarkStopped = false
+        run(settings.benchmarkProcess(root: root, scene: scene, name: name), setup: false)
+        if !running { benchmarking = false }
+    }
+
+    /// Starts one run of a test (TestsPage.swift) with the process it made. `done` gets the run's log and exit code.
+    func startTest(_ p: Process, settings: Settings, scene: Bool, done: @escaping (URL?, Int32) -> Void) -> Bool {
+        guard !running else { return false }
+        if let issue = settings.problem(root: root) { error = issue; return false }
+        if needsSetup { error = "Missing components. See Setup for what is left to do."; return false }
+        if scene, !hasPython() { return false }
+        benchmarking = scene
+        benchmarkStopped = false
+        testDone = done
+        run(p, setup: false)
+        if !running { (benchmarking, testDone) = (false, nil) }
+        return running
+    }
+    private var testDone: ((URL?, Int32) -> Void)?
+
+    /// Apple's Python comes with the command line tools; without them its path only offers to install them.
+    private func hasPython() -> Bool {
         let tools = Process()
         tools.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
         tools.arguments = ["-p"]
         tools.standardOutput = FileHandle.nullDevice
         tools.standardError = FileHandle.nullDevice
-        guard (try? tools.run()) != nil else { return }
+        guard (try? tools.run()) != nil else { return false }
         tools.waitUntilExit()
         guard tools.terminationStatus == 0 else {
             error = "Benchmarks need Apple’s command line tools, for the Python in them. Run xcode-select --install in Terminal, then try again."
-            return
+            return false
         }
-        benchmarking = true
-        benchmarkStopped = false
-        run(settings.benchmarkProcess(root: root, scene: scene, name: name), setup: false)
-        if !running { benchmarking = false }
+        return true
     }
 
     /// The runner closes the game when it is asked to stop, as at the end of a scene.
@@ -219,7 +244,7 @@ final class Session: ObservableObject {
     private func run(_ p: Process, setup: Bool) {
         cleanUp()
         do {
-            temporary = !setup && !settings.keepLog
+            temporary = !setup && !settings.keepLog && testDone == nil
             let dir = temporary ? fm.temporaryDirectory : logs
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appendingPathComponent("winmac-\(UUID().uuidString).log")
@@ -238,6 +263,13 @@ final class Session: ObservableObject {
                     self.running = false
                     self.task = nil
                     self.settingUp = false
+                    if let done = self.testDone {
+                        self.testDone = nil
+                        self.benchmarking = false
+                        self.status = "Test run ended"
+                        done(self.log, proc.terminationStatus)
+                        return
+                    }
                     if self.benchmarking {
                         self.benchmarking = false
                         // The Benchmarks page shows the result, or why there is none.

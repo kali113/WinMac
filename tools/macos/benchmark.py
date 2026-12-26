@@ -5,7 +5,7 @@
 
 A scene file describes a route. The game plays it by itself with a private copy of the saves folder, closes after the
 measured time, and a report is written outside the repository, under
-~/Library/Application Support/WinMac/Benchmarks/<scene id>/runs/.
+~/Library/Application Support/WinMac Test/Benchmarks/<scene id>/runs/.
 
 While it runs it prints "PHASE preparing|loading|measuring|done" and "PROGRESS <seconds> <of>" for WinMac.app.
 """
@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SUPPORT = Path.home() / "Library" / "Application Support" / "WinMac"
+SUPPORT = Path.home() / "Library" / "Application Support" / "WinMac Test"
 DEFAULT_DIR = SUPPORT / "Benchmarks"
 SIGNERS = ROOT / "tools" / "macos" / "launcher" / "release-signers.txt"
 # What the run itself sets, so that nobody has to be at the keyboard. It is not part of the player's settings.

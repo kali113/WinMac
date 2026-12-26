@@ -24,11 +24,14 @@ if [ -z "${WINMAC_REVISION:-}" ] && [ -e "$ROOT/.git" ]; then
     _rev=$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || true)
     _branch=$(git -C "$ROOT" symbolic-ref -q --short HEAD 2>/dev/null || echo detached)
     [ -n "$_rev" ] && export WINMAC_REVISION="$_rev ($_branch)"
+elif [ -z "${WINMAC_REVISION:-}" ] && [ -f "$ROOT/target/engine/engine.json" ]; then
+    export WINMAC_REVISION="Petre's test version $(sed -n 's/.*"commit": "\([0-9a-f]\{7\}\).*/\1/p' "$ROOT/target/engine/engine.json")"
 fi
 TARGET=x86_64-pc-windows-gnullvm
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 if [ -z "${WINE:-}" ]; then
     if [ "${WINMAC_WINE_ARM64:-0}" = 1 ]; then
+        [ "${WINMAC_TEST_ARM64:-0}" = 1 ] || { echo "The test version runs with Rosetta 2 only. Leave out WINMAC_WINE_ARM64." >&2; exit 1; }
         for cand in "$ROOT/target/wine-arm64/bin/wine" "$HOME/Library/Caches/winmac-macos-arm64/target/wine-arm64/bin/wine"; do
             [ -x "$cand" ] && { WINE="$cand"; break; }
         done
@@ -39,7 +42,7 @@ if [ -z "${WINE:-}" ]; then
         fi
     else
         WINE="$ROOT/target/wine-cx/bin/wine"
-        [ -x "$WINE" ] || WINE="$HOME/Library/Caches/winmac-macos/target/wine-cx/bin/wine"
+        # The test version never borrows the Wine of another WinMac on this Mac.
     fi
 fi
 [ -x "$WINE" ] || { echo "no Wine at $WINE: run tools/macos/build-crossover-wine.sh (or tools/macos/setup-arm64.sh for ARM64) first" >&2; exit 1; }

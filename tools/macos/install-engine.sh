@@ -47,11 +47,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-step 2 "Downloading the engine"
+step 2 "Checking the engine"
+# The test version brings its engine along and downloads nothing.
+if [ -z "$archive" ] && [ -z "${WINMAC_ENGINE_URL:-}" ]; then
+    archive=$root/WinMac-test-engine.tar.xz
+    [ -f "$archive" ] || fail "WinMac-test-engine.tar.xz is missing from this folder. Unpack the whole download again."
+fi
 if [ -z "$archive" ]; then
     name=WinMac-engine-v$version.tar.xz
     base=${WINMAC_ENGINE_URL:-https://github.com/sahib453/WinMac/releases/download/v$version}
-    cache=$HOME/Library/Caches/WinMac
+    cache="$HOME/Library/Caches/WinMac Test"
     archive=$cache/$name
     mkdir -p "$cache"
     want=$(curl -fsSL --retry 3 "$base/$name.sha256" | cut -c1-64) ||

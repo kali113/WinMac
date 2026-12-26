@@ -446,11 +446,10 @@ struct SetupGuide: View {
                 Button("Check again") { revision += 1 }
             }
             if root.path.contains("/AppTranslocation/") {
-                Text("macOS is running a temporary copy of WinMac because the downloaded folder is still quarantined, so WinMac can’t see setup.sh. Quit WinMac, run this in Terminal (adjust the path if you extracted the folder elsewhere), then open WinMac.app again:")
-                command("xattr -dr com.apple.quarantine \(originalFolder ?? "~/Downloads/WinMac")")
+                Text("macOS is running a temporary copy of WinMac because the downloaded folder is still quarantined, so WinMac can’t see setup.sh. Quit WinMac, run this in Terminal (adjust the path if you extracted the folder elsewhere), then open WinMac Test.app again:")
+                command("xattr -dr com.apple.quarantine \(originalFolder ?? "~/Downloads/'WinMac Test'")")
             } else if !source {
-                Text("WinMac can’t find its source files. Extract the entire WinMac folder to a writable location. Keep WinMac.app beside setup.sh. If you only have the app, download the complete project.")
-                Link("Get WinMac on GitHub ↗", destination: URL(string: "https://github.com/sahib453/WinMac")!)
+                Text("WinMac Test can’t find its files. Unpack the whole download and keep WinMac Test.app in the folder that it came in.")
             } else {
                 ForEach(files, id: \.0) { name, ok in
                     row(name, ok)

@@ -30,6 +30,8 @@ struct BenchmarkResult: Codable, Equatable {
         var fps_min: Double?
         var fps_p10: Double?
         var fps_median: Double?
+        var p95_ms_median: Double?
+        var worst_ms_max: Double?
         var gpu_ms_mean: Double?
         var p99_ms_median: Double?
         var hitches: Int?
@@ -75,8 +77,8 @@ struct BenchmarkRun: Identifiable, Equatable {
 }
 
 enum BenchmarkStore {
-    static let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac/Benchmarks")
-    static let scenes = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac/Scenes")
+    static let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac Test/Benchmarks")
+    static let scenes = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac Test/Scenes")
 
     /// Every saved run, newest first.
     static func runs(in folder: URL = folder) -> [BenchmarkRun] {

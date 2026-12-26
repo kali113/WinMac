@@ -70,7 +70,7 @@ enum ConfigFacts {
 
 /// The last list from the server, so that Settings can say what others use without asking the server itself.
 enum ConfigCache {
-    static let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/WinMac/community-configs.json")
+    static let file = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches/WinMac Test/community-configs.json")
 
     static func save(_ configs: [CommunityConfig], to file: URL = file) {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

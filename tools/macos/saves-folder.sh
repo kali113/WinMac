@@ -9,14 +9,17 @@
 #   tools/macos/saves-folder.sh set <folder>   copies the current folder's contents into <folder>, then uses it
 #   tools/macos/saves-folder.sh reset          the same, back to the default folder
 #
-# The default is ~/Library/Application Support/WinMac/Saves; `set` records another in
-# ~/Library/Application Support/WinMac/saves-folder. Nothing here deletes or overwrites a save: when two copies of a
+# This is the test version: it has a folder of its own, and the first time it copies the saves of a normal WinMac into
+# it. Those stay where they are, and nothing is ever written there.
+# The default is ~/Library/Application Support/WinMac Test/Saves; `set` records another in
+# ~/Library/Application Support/WinMac Test/saves-folder. Nothing here deletes or overwrites a save: when two copies of a
 # title's saves differ, the one with the newest save file is used and the other is copied to Backups/ in the saves
 # folder. A Wine prefix's own copy is left where it was. Each prefix is brought in once (listed in
-# ~/Library/Application Support/WinMac/imported-prefixes), so a prefix's older saves never come back later.
+# ~/Library/Application Support/WinMac Test/imported-prefixes), so a prefix's older saves never come back later.
 set -eu
 
-support="${WINMAC_SUPPORT_DIR:-$HOME/Library/Application Support/WinMac}"
+support="${WINMAC_SUPPORT_DIR:-$HOME/Library/Application Support/WinMac Test}"
+normal="${WINMAC_NORMAL_DIR:-$HOME/Library/Application Support/WinMac}"  # A normal WinMac's. Only read.
 pointer="$support/saves-folder"
 imported="$support/imported-prefixes"
 stamp=$(date +%Y%m%d-%H%M%S)
@@ -110,6 +113,13 @@ merge() {
 # The winmac data folders of every Wine prefix this checkout or the shared ARM64 cache has, the current one too.
 prefixes() {
     root=$(cd "$(dirname "$0")/../.." && pwd -P)
+    # The normal WinMac's saves folder comes first, wherever it was moved to.
+    data="$normal/Saves"
+    if [ -s "$normal/saves-folder" ]; then
+        moved=$(head -n 1 "$normal/saves-folder")
+        case "$moved" in /*) data=$moved ;; esac
+    fi
+    if [ -d "$data" ]; then (cd "$data" && pwd -P); fi
     for pfx in "$root"/target/wineprefix-play "$root"/target/wineprefix-arm64-play \
                "$root"/target/wineprefix-arm64-play-crossarch \
                "$HOME"/Library/Caches/winmac-macos-arm64/target/wineprefix-arm64-play \
@@ -145,7 +155,8 @@ prepare() {
     while IFS= read -r data; do
         [ -n "$data" ] && [ "$data" != "$dest" ] || continue
         grep -Fxq "$data" "$imported" && continue
-        label=$(printf '%s' "$data" | sed -E 's#.*/(wineprefix[^/]*)/drive_c/users/([^/]*)/.*#\1-\2#; s#[^A-Za-z0-9._-]#_#g')
+        label=normal-WinMac
+        case "$data" in */drive_c/users/*) label=$(printf '%s' "$data" | sed -E 's#.*/(wineprefix[^/]*)/drive_c/users/([^/]*)/.*#\1-\2#; s#[^A-Za-z0-9._-]#_#g') ;; esac
         if ! merge "$data" "$label"; then
             say "could not copy the saves of $data; left them there"
             return 1

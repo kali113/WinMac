@@ -134,11 +134,6 @@ struct ConfigsPage: View {
         .searchable(text: $search, prompt: "Chip, setting or name")
         .toolbar {
             ToolbarItem {
-                Button("Share my settings…") { sharing = SavedConfig(name: "", from: s.settings) }
-                    .disabled(!store.online || ConfigMapping.switches(from: s.settings).isEmpty)
-                    .help("Share the settings you play with now")
-            }
-            ToolbarItem {
                 Button { Task { await store.load() } } label: { Label("Load again", systemImage: "arrow.clockwise") }.disabled(store.loading)
             }
             ToolbarItem {
@@ -267,7 +262,7 @@ struct ConfigsPage: View {
             ContentUnavailableView {
                 Label("No config fits", systemImage: "line.3.horizontal.decrease.circle")
             } description: {
-                Text("Choose any chip and any memory to see more, or share your own.")
+                Text("Choose any chip and any memory to see more.")
             } actions: {
                 Button("Show all") { filter = ConfigFilter(); search = "" }
             }
@@ -329,10 +324,6 @@ struct ConfigsPage: View {
                             .buttonStyle(Primary()).help(s.running ? "Stop the game first." : "Your settings are kept, so you can go back")
                     }
                     HStack {
-                        Button { Task { await store.prefer(c) } } label: {
-                            Label(c.preferred ? "Preferred" : "Prefer", systemImage: c.preferred ? "hand.thumbsup.fill" : "hand.thumbsup")
-                        }.disabled(!store.online || c.mine)
-                            .help(c.mine ? "Your own config" : "Tell others that it works well for you. Once per Mac.")
                         Button("Save") {
                             store.save(SavedConfig(name: c.name, switches: c.switches))
                             store.message = "Saved under My configs."
@@ -341,8 +332,6 @@ struct ConfigsPage: View {
                         Menu {
                             Button("Copy the switch line") { copy(c.line) }
                             Button("Copy link") { copy(store.client.link(c.id).absoluteString) }
-                            if store.online && !c.mine { Button("Report…") { reporting = c } }
-                            if c.mine { Button("Remove from the community", role: .destructive) { Task { await store.unshare(c) } } }
                         } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More")
                     }
                     if !c.note.isEmpty { Text(c.note).wraps().textSelection(.enabled) }
@@ -418,9 +407,6 @@ struct ConfigsPage: View {
                         store.message = "You now play with “\(c.name)”. Your earlier settings are in My configs."
                     }.buttonStyle(Primary()).disabled(s.running)
                     HStack {
-                        Button("Share…") { sharing = c }
-                            .disabled(line.isEmpty || c.sharedID != nil || !store.online)
-                            .help(c.sharedID != nil ? "Already shared" : "Share it with the community")
                         Button("Rename…") { newName = c.name; renaming = c }
                         Spacer()
                         Menu {

@@ -2,7 +2,7 @@
 # Sets up the optional FSR 4 upscaler for WinMac (tools/macos/fsr4/README.md):
 #   sh tools/macos/fsr4/install.sh
 # It downloads the community Metal port's v4.7 release, which carries the FSR 4 model data, into
-# ~/Library/Application Support/WinMac/fsr4-native-macos-v4.7 (WINMAC_FSR4_ROOT names another folder), compiles the
+# ~/Library/Application Support/WinMac Test/fsr4-native-macos-v4.7 (WINMAC_FSR4_ROOT names another folder), compiles the
 # graphs every WINMAC_FSR4_MODE needs with the port's own tools, checks each on the GPU and builds the bridge in
 # target/metal-fsr4, which notes the folder in target/metal-fsr4/fsr4-root for the launchers.
 # An install of the v3.2 release from before (in ~/Library/Application Support/fsr4-native-macos, where the port's
@@ -24,7 +24,7 @@ case "$port" in
     3.2) sha=fe224feb7a7a716ff54ff728292a48991d2c0f9edca345e0f89acd07468d44a3; size=30 ;;
     *) echo "fsr4: WINMAC_FSR4_PORT is 4.7 or 3.2" >&2; exit 1 ;;
 esac
-own="$HOME/Library/Application Support/WinMac/fsr4-native-macos-v$port"
+own="$HOME/Library/Application Support/WinMac Test/fsr4-native-macos-v$port"
 url=https://github.com/UzenUPoZiTiV4ik/fsr4-native-macos/releases/download/crossover-v$port/fsr4-mac-v$port-crossover.zip
 supported() { sh "$here/build.sh" --check "$1" >/dev/null 2>&1; }
 if [ -n "${WINMAC_FSR4_ROOT:-}" ]; then
@@ -159,6 +159,6 @@ if [ -x "$arm64_cc" ] && { [ -d "$repo/target/metal-arm64" ] || [ -x "$repo/targ
 fi
 case " $modes " in *" lite-rg "*) ;; *) echo "fsr4: this is the port's v3.2 release, without the reduced-grid modes (lite-rg, full-rg) of v4.7" ;; esac
 # A copy from before stays where it is: the other folder may be the port's own app's.
-old="$HOME/Library/Application Support/WinMac/fsr4-native-macos-v3.2"
+old="$HOME/Library/Application Support/WinMac Test/fsr4-native-macos-v3.2"
 if [ "$root" != "$old" ] && [ -d "$old" ]; then echo "fsr4: the v3.2 copy in $old is not used any more and can be deleted (about 120 MB)"; fi
 echo "fsr4: ready. WinMac.app uses it by default (on M1 to M4 it costs more GPU time than on M5; Graphics, Upscaler has MetalFX temporal). On the command line put WINMAC_FSR4=1 in front of a launcher."

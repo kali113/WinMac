@@ -5,7 +5,7 @@ import Foundation
 enum SavesFolder {
     static func support(_ environment: [String: String] = [:]) -> URL {
         environment["WINMAC_SUPPORT_DIR"].map { URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac")
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/WinMac Test")
     }
 
     static func defaultFolder(environment: [String: String] = [:]) -> URL {

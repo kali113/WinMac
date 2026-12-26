@@ -356,7 +356,7 @@ main() {
         given=$(switches "$game"); echo "${given:-could not be read}"
     } | scrub > "$out" || { say "Could not write $out"; return 1; }
     say "The file is $out"
-    open -R "$out" 2>/dev/null
+    [ -n "${CPU_SAMPLE_QUIET:-}" ] || open -R "$out" 2>/dev/null
     return 0
 }
 main "$@"

@@ -433,8 +433,9 @@ struct Settings: Codable {
 
     /// Native ARM64 Wine requires macOS 27 (for Apple's cross-architecture-support entitlement).
     /// A variable so that the launcher test covers both cases on any Mac.
-    static var arm64Supported = ProcessInfo.processInfo.isOperatingSystemAtLeast(
-        .init(majorVersion: 27, minorVersion: 0, patchVersion: 0))
+    /// The test version comes with the engine for Rosetta 2 only: the other one lives in a folder that it would share with
+    /// a normal WinMac.
+    static var arm64Supported = false
 
     var wineArm64: Bool {
         Self.arm64Supported && values[wineRuntime.id]?.hasPrefix("arm64-") == true
@@ -634,7 +635,7 @@ struct Settings: Codable {
             }
         }
         if !fm.isExecutableFile(atPath: root.appendingPathComponent(arguments[0]).path) {
-            return "Keep WinMac.app in the main WinMac folder next to setup.sh."
+            return "Keep WinMac Test.app in the folder that it came in."
         }
         if exe.isEmpty || !exe.lowercased().hasSuffix(".exe") { return "Choose your game’s .exe file." }
         if folder.isEmpty { return "Choose your game folder." }
@@ -723,7 +724,7 @@ struct Settings: Codable {
     /// Where tools/macos/fsr4/install.sh downloads the FSR 4 runtime: WinMac's own folder, since the port's own
     /// app keeps another version in `fsr4-native-macos` beside it.
     static let fsrDownload = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/WinMac/fsr4-native-macos-v4.7")
+        .appendingPathComponent("Library/Application Support/WinMac Test/fsr4-native-macos-v4.7")
 
     /// The runtime folder the FSR 4 bridge was built against: install.sh notes it beside the bridge. An install
     /// from before that used the port's folder.
