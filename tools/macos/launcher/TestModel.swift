@@ -389,5 +389,4 @@ struct TestReport {
         var seen = Set<String>()
         return found.map { RunNumbers.plain($0) }.filter { seen.insert($0).inserted }
     }
-    }
 }
