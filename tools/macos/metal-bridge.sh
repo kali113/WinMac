@@ -3100,6 +3100,8 @@ static void prune_empty_tex_heaps(void);
 static void keep_heaps(NSUInteger out[3]);
 struct release_args { u64 handle; };
 #include "shadow-blur.h"
+#include "pass-reuse.h"
+#include "release-kind.h"
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
@@ -3110,24 +3112,26 @@ static NTSTATUS release_handle(void *p)
     struct release_args *a = p;
     conc_drop(a->handle);
     shadowRelease(a->handle);
+    pass_reuse_release(a->handle);
     @autoreleasepool {
         id object = (__bridge_transfer id)(void *)(uintptr_t)a->handle;
         // Heap-backed resources stay resident via their owning MTLHeap and are
         // never added to or removed from the residency set individually.
-        int from_heap = [object conformsToProtocol:@protocol(MTLResource)] && [(id<MTLResource>)object heap] != nil;
-        int is_tex = [object conformsToProtocol:@protocol(MTLTexture)];
+        const unsigned kind = release_kind(object);
+        int from_heap = (kind & IS_RESOURCE) && [(id<MTLResource>)object heap] != nil;
+        int is_tex = (kind & IS_TEXTURE) != 0;
         // Texture views and typed buffer views inherit residency from their parent
         // resource and are never added to the residency set individually.
         int is_view = is_tex && (((id<MTLTexture>)object).parentTexture != nil || ((id<MTLTexture>)object).buffer != nil);
-        if (!from_heap && !is_view && [object conformsToProtocol:@protocol(MTLAllocation)]) {
+        if (!from_heap && !is_view && (kind & IS_ALLOCATION)) {
             unresident(object);
         }
-        if ([object conformsToProtocol:@protocol(MTLHeap)] && ((id<MTLHeap>)object).type == MTLHeapTypePlacement) {
+        if ((kind & IS_HEAP) && ((id<MTLHeap>)object).type == MTLHeapTypePlacement) {
             atomic_fetch_sub(&placed_heaps, 1);
             atomic_fetch_sub(&placed_heap_bytes, (long long)((id<MTLHeap>)object).size);
         }
         if (!from_heap) {
-            if ([object conformsToProtocol:@protocol(MTLBuffer)]) {
+            if (kind & IS_BUFFER) {
                 u64 n = ((id<MTLBuffer>)object).length;
                 atomic_fetch_sub([((id<MTLBuffer>)object).label isEqualToString:@"w"] ? &mem_wrap : &mem_buf, (long long)n);
             } else if (is_tex && !is_view) {

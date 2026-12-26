@@ -53,36 +53,9 @@ static void mtl4_dispatch_clamp_batch(
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
 }
 
-static int mtl4_pass_has_inpass_split(const u64 *w, u64 from, u64 words)
-{
-    int saw_draw = 0;
-    for (u64 i = from; i < words;) {
-        u64 h = w[i], k = h & 0xffff, l = (h >> 16) & 0xffff;
-        if (!l || l > words - i) break;
-        if (k == K_END_PASS || k == K_PASS) break;
-        if (k == K_DRAW || k == K_DRAW_INDEXED || k == K_DRAW_MESH || k == K_DRAW_GEOMETRY
-            || (k == K_INDIRECT && l == 17 && w[i + 1] != 2)) {
-            saw_draw = 1;
-        } else if (k == K_BARRIER && saw_draw) {
-            u64 bf = (l == 2) ? w[i + 1] : (0x0fULL | (0x0fULL << 4) | (1ULL << 8));
-            if (!((bf & 8ULL) && (bf & 128ULL))) { i += l; continue; }
-            u64 j = i + l;
-            while (j < words && (w[j] & 0xffff) == K_BARRIER) {
-                u64 jl = (w[j] >> 16) & 0xffff;
-                if (!jl || jl > words - j) break;
-                j += jl;
-            }
-            if (j < words) {
-                u64 nk = w[j] & 0xffff;
-                if (nk != K_END_PASS && nk != K_PASS) return 1;
-            }
-        }
-        i += l;
-    }
-    return 0;
-}
+#include "pass-scan.h"
 
-static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
+static MTL4RenderPassDescriptor *mtl4_new_render_pass_desc(
     const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
 {
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
@@ -133,6 +106,17 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
     pass.defaultRasterSampleCount = o[50] ? (NSUInteger)o[50] : 1;
     if (o[51] > 1) pass.renderTargetArrayLength = (NSUInteger)o[51];
     return pass;
+}
+
+static id mtl4_make_pass(const u64 *o, u64 flags) API_AVAILABLE(macos(26.0))
+{
+    return mtl4_new_render_pass_desc(o, (flags & 1) != 0, (flags & 2) != 0);
+}
+
+static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
+    const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
+{
+    return pass_reuse(o, (reopen_load ? 1 : 0) | (will_split ? 2 : 0), mtl4_make_pass);
 }
 
 static int mtl4_shadow_encode(
@@ -250,9 +234,13 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         int has_indirect_draws = 0;
         u64 rect_expands = 0, rect_scratch_bytes = 0;
         u64 rt_scratch_bytes = 0, rt_scratch_one = 0;
+        static struct pass_scan pass_scan; // what each pass holds, by its place among the submission's
+        pass_scan_begin(&pass_scan);
+        u64 pass_no = 0;
         for (u64 i = 0; i < a->words;) {
             u64 h = w[i], k = h & 0xffff, l = (h >> 16) & 0xffff;
             if (!l || l > a->words - i) break;
+            pass_scan_step(&pass_scan, k, l, w + i + 1);
             if (k == K_DISPATCH && l == 12) {
                 tlab_bytes += (w[i + 5] + 15) & ~15ull;
             } else if (k == K_ARGS && l == 6) {
@@ -1315,6 +1303,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             }
             case K_PASS: {
                 if (len != 53) { ok = 0; break; }
+                const unsigned pass_has = pass_scan_has(&pass_scan, pass_no++);
                 if (profile_cpu) {
                     atomic_fetch_add(&bp_passes, 1);
                     if (prev_begin && adj) {
@@ -1473,7 +1462,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     // Scan current pass first; only hoist into subsequent passes if this pass has
                     // unclamped indirect draws or ce4 is already open.
                     u64 pass0_jobs = 0;
-                    for (u64 i = at + len, k = indirect_seen; i < a->words;) {
+                    for (u64 i = at + len, k = indirect_seen; (pass_has & PASS_INDIRECT) && i < a->words;) {
                         u64 h = w[i], l = (h >> 16) & 0xffff, kk = h & 0xffff;
                         if (l == 0 || kk == K_END_PASS || kk == K_PASS) break;
                         if (kk == K_INDIRECT && l == 17) {
@@ -1572,7 +1561,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                         ce4_stages_dirty |= MTLStageDispatch;
                         M4_RESET_C();
                     }
-                    if (rect_scratch && rect_offs) {
+                    if (rect_scratch && rect_offs && (pass_has & PASS_RECTS)) {
                         u64 n_rects_pass = 0;
                         for (u64 i = at + len; i < a->words;) {
                             u64 h = w[i], l = (h >> 16) & 0xffff;
@@ -1664,7 +1653,8 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     }
                 }
                 M4_END_CE4();
-                BOOL will_split = mtl4_pass_has_inpass_split(w, at + len, a->words) ? YES : NO;
+                BOOL will_split = (pass_has & PASS_UNKNOWN) ? mtl4_pass_has_inpass_split(w, at + len, a->words) != 0
+                                                            : (pass_has & PASS_SPLITS) != 0;
                 MTL4RenderPassDescriptor *rpd4 = mtl4_make_render_pass_desc(o, NO, will_split);
                 if (gt4_heap && gt_n < GT_MAX) {
                     [cb4 writeTimestampIntoHeap:(id<MTL4CounterHeap>)gt4_heap atIndex:(NSUInteger)(2 * gt_n)];
