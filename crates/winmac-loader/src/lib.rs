@@ -51,6 +51,8 @@ pub mod wide;
 mod patch;
 pub mod prepare;
 pub(crate) mod publish;
+#[cfg(any(windows, test))]
+mod whole_pages;
 pub mod resolve;
 #[cfg(windows)]
 mod stacks;

@@ -16,6 +16,15 @@ for a in "$@"; do
     esac
     shift
 done
+# LINK_PAGES=1 (off by default) puts each section of a program at a whole page of its file. Wine then maps it, where
+# it copies any other into memory of the process's own; the line tables alone are about a hundred megabytes.
+if [ "${LINK_PAGES:-0}" = 1 ]; then
+    linking=1
+    for a in "$@"; do
+        case "$a" in -c | -E | -S) linking=0 ;; esac
+    done
+    [ "$linking" = 0 ] || set -- "$@" -Wl,--file-alignment=4096
+fi
 exec "$LLVM/bin/clang" --target=x86_64-w64-windows-gnu -Qunused-arguments \
     --sysroot="$M/x86_64-w64-mingw32" -fuse-ld="$LLD/bin/ld.lld" \
     -L"$GCC_LIB" -L"$M/x86_64-w64-mingw32/lib" "$@"
