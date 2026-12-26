@@ -161,6 +161,8 @@ struct SwitchesPage: View {
                 if current.isEmpty {
                     Text("An empty value is sent as it is. Some switches use that to turn something off.")
                         .font(.callout).foregroundStyle(.secondary).wraps()
+                } else if let doubt = info.doubt(current) {
+                    Label(doubt, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(warning).wraps()
                 }
             }
         }

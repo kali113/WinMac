@@ -36,6 +36,17 @@ struct CatalogueTests {
         let toggle = c["WINMAC_METALFX_FG"]!
         precondition(toggle.isToggle && toggle.label("1") == "On" && toggle.label("0") == "Off" && toggle.label("unset") == "Not set")
         precondition(c["WINMAC_METAL_BUDGET_GB"]!.choices == nil)
+        // A typed value that can't be meant is pointed out; what the catalogue leaves open is not judged.
+        var typed = c["WINMAC_CROWD_DENSITY"]!
+        for (values, good, bad) in [("0 to 10", ["0", "10", " 2.5 ", ""], ["11", "-1", "abc", "1,5"]), ("32 to 4096 MB", ["32"], ["31", "64 MB"]),
+                                    ("number of MB (1536 when unset)", ["1", "1e3"], ["abc", "2 GB"]), ("number", ["3"], ["three"]),
+                                    ("number of jobs, 0 = off", ["0"], ["off"]), ("two numbers: x,y", ["1,2", "abc"], []),
+                                    ("6 to 8; 5 keeps the game's own", ["5"], []), ("folder path", ["/x"], [])] {
+            typed.values = values
+            precondition(good.allSatisfy { typed.doubt($0) == nil } && bad.allSatisfy { typed.doubt($0) != nil }, values)
+        }
+        // No switch doubts the value it starts from.
+        precondition(c.switches.allSatisfy { $0.choices != nil || $0.doubt($0.startValue(family: nil)) == nil })
         precondition(c["WINMAC_METAL_BUDGET_GB"]!.startValue(family: nil) == "" && c["WINMAC_CROWD_DENSITY"]!.startValue(family: nil) == "0.5")
         precondition(c["WINMAC_CONSOLE"]!.label("series-s") == "Series S" && c["WINMAC_OUTPUT"]!.label("1920x1080") == "1920 × 1080")
     }
