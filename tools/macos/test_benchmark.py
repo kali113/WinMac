@@ -1,3 +1,4 @@
+# WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 """Synthetic tests for tools/macos/benchmark.py (no game or Wine needed)."""
 from pathlib import Path
 import importlib.util

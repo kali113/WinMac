@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 """Run and compare WinMac's benchmark scenes (docs/scenes.md).
 
     benchmark.py scene <scene.json> --exe <game.exe> [--name baseline] [--from-env]
