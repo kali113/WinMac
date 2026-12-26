@@ -18,6 +18,8 @@
 #define M4_CE_ALL3 (MTLStageDispatch | MTLStageBlit | MTLStageAccelerationStructure)
 #define M4_ALL_RENDER (MTLStageVertex | MTLStageFragment | MTLStageObject | MTLStageMesh)
 
+#include "barrier-chains.h"
+
 // Title memory often has more than one GPU address: the wrap of a commit, and the buffer of a span over several commits
 // (crates/winmac-gpu/src/metal/memory.rs), are separate MTLBuffers over the same pages. A write through one stays unseen
 // through the other behind MTL4VisibilityOptionDevice or a fence alone (measured on Apple10). ResourceAlias makes it seen.
@@ -37,6 +39,8 @@ static int mtl4_alias_on(void)
 // encoder; and render passes with programs that write buffers (the title's light and fog grids), once for the compute
 // encoder and once for the render pass that comes next.
 static int mtl4_alias_due = 0, mtl4_alias_due_render = 0, mtl4_alias_due_pass = 0;
+
+#include "pass-waits.h"
 
 static void mtl4_dispatch_clamp_batch(
     id<MTL4ComputeCommandEncoder> ce4, id<MTL4ArgumentTable> at_c,
@@ -218,11 +222,18 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         const int rt_overlap = rt_overlap_on();
         const int blit_coal = mtl4_blit_coalesce_mode();
         const int tbdr_pipe = mtl4_tbdr_pipe_on();
+        const int pass_waits = pass_waits_on();
+        if (pass_waits) {
+            pass_waits_start();
+            if (profile_cpu) pass_waits_report(now_ns());
+        }
         const int mesh_war = mtl4_mesh_war_mode();
         const MTL4VisibilityOptions alias_vis = mtl4_alias_on() ? MTL4VisibilityOptionResourceAlias : 0;
         const int rt_split = mtl4_rt_split_n();
         const int gt_level = gt_env_level();
         const int gt_split = (gt_level >= 2);
+        const int chains = barrier_chains_on();
+        if (chains && profile_cpu) barrier_chains_report(now_ns());
 
         static int serial_compute = -1;
         if (serial_compute < 0) {
@@ -551,6 +562,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
         } else { gt_cur = NULL; } \
         ce4 = [cb4 computeCommandEncoder]; \
         if (!ce4) { ok = 0; break; } \
+        barrier_chains_reset(); \
         [ce4 setArgumentTable:at_c]; \
         [ce4 waitForFence:mtl4_fence beforeEncoderStages:M4_CE_ALL3]; \
         if (mtl4_rfence_armed) [ce4 waitForFence:mtl4_rfence beforeEncoderStages:M4_CE_ALL3]; \
@@ -747,6 +759,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 && (kind == K_DRAW || kind == K_DRAW_INDEXED || kind == K_DRAW_MESH || kind == K_DRAW_GEOMETRY))
                 gt_cur->calls++;
 
+            if (pass_waits) pass_waits_note(kind, len, o);
             switch (kind) {
             case K_DISPATCH: {
                 if (len != 12) { ok = 0; break; }
@@ -822,6 +835,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
             case K_BARRIER: {
                 if (len != 1 && len != 2) { ok = 0; break; }
                 u64 bflags = (len == 2) ? o[0] : (0x0fULL | (0x0fULL << 4) | (1ULL << 8));
+                if (chains && ce4) bflags = barrier_chains(bflags);
                 MTLStages b_ce = 0, a_ce = 0;
                 if (bflags & 1ULL) b_ce |= MTLStageDispatch;
                 if (bflags & 2ULL) b_ce |= MTLStageBlit;
@@ -1581,6 +1595,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             compute_dirty = 0;
                         }
                         mtl4_dispatch_clamp_batch(ce4, at_c, scratch, jobs_off, ji);
+                        if (pass_waits) pass_waits_name(PW_COMPUTE, 1);
                         ce4_stages_dirty |= MTLStageDispatch;
                         M4_RESET_C();
                     }
@@ -1593,6 +1608,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                             i += l;
                         }
                         if (n_rects_pass > 0) {
+                            if (pass_waits) pass_waits_name(PW_COMPUTE, 1);
                             id<MTLComputePipelineState> ep = expand_rects_pipeline(0);
                             id<MTLComputePipelineState> rp = expand_rects_pipeline(1);
                             M4_PREP_DISPATCH();
@@ -1688,14 +1704,22 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 r4 = [cb4 renderCommandEncoderWithDescriptor:rpd4];
                 if (!r4) { ok = 0; break; }
                 M4_RESET_R();
-                [r4 waitForFence:mtl4_fence beforeEncoderStages:M4_ALL_RENDER];
+                // WINMAC_MTL4_PASS_WAITS: only the pixels wait here, the vertex work behind the queue barrier below.
+                const unsigned first_half = pass_waits ? pass_waits_take(w, at + len, a->words) : 0;
+                const MTLStages waiting = pass_waits ? MTLStageFragment : M4_ALL_RENDER;
+                [r4 waitForFence:mtl4_fence beforeEncoderStages:waiting];
                 if (tbdr_pipe && mtl4_last_was_render && mtl4_rfence_armed && !render_bar_pending) {
                     // TBDR fragment-only wait on prior render pass; vertex/mesh/object still wait on mtl4_fence.
                     [r4 waitForFence:mtl4_rfence beforeEncoderStages:MTLStageFragment];
                     pass_waited_all_render = 0;
                 } else {
-                    if (mtl4_rfence_armed) [r4 waitForFence:mtl4_rfence beforeEncoderStages:M4_ALL_RENDER];
+                    if (mtl4_rfence_armed) [r4 waitForFence:mtl4_rfence beforeEncoderStages:waiting];
                     pass_waited_all_render = 1;
+                }
+                if (first_half) {
+                    [r4 barrierAfterQueueStages:(first_half & PW_COMPUTE ? M4_CE_ALL3 : 0) | (first_half & PW_RENDER ? M4_ALL_RENDER : 0)
+                                   beforeStages:M4_ALL_RENDER & ~MTLStageFragment
+                              visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
                 }
                 render_bar_pending = 0;
                 if (mtl4_need_queue_bar || atomic_exchange(&mtl4_post_fault_bar, 0)) {
@@ -1705,7 +1729,7 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                     mtl4_alias_due = 0; mtl4_alias_due_pass = 0;
                 }
                 if (alias_vis && (mtl4_alias_due || mtl4_alias_due_pass)) {
-                    [r4 barrierAfterQueueStages:M4_CE_ALL3 | (mtl4_alias_due_pass ? M4_ALL_RENDER : 0) beforeStages:M4_ALL_RENDER
+                    [r4 barrierAfterQueueStages:M4_CE_ALL3 | (mtl4_alias_due_pass ? M4_ALL_RENDER : 0) beforeStages:waiting
                               visibilityOptions:MTL4VisibilityOptionDevice | alias_vis];
                     mtl4_alias_due = 0; mtl4_alias_due_pass = 0;
                 }
