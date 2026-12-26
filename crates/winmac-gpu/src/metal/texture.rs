@@ -189,6 +189,10 @@ pub(crate) struct MetalTexture {
     /// which placement of the pool its place is of (`super::poolheap`);
     /// `None`: memory of its own.
     pool: Option<(Arc<super::poolheap::PoolHeap>, u64)>,
+    /// mac (`WINMAC_DIRECT_TEXTURES`): it lies over its bytes in title
+    /// memory (`super::direct`), whose buffer it holds; nothing is uploaded
+    /// to it (`card` is set) and it takes no memory of its own.
+    direct: Option<super::direct::Placed>,
 }
 
 #[derive(Default)]
@@ -624,13 +628,17 @@ static STALE: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
 /// new pool), and lets those go that nothing else holds. A heap the new
 /// layout did not fit in goes back to the system with the last of them.
 fn evict_stale_pool() {
-    if !super::poolheap::share() {
+    // Slots the title left showing a texture whose memory it gave back let go of it first.
+    crate::descriptor::metal::sweep_ended(super::direct::due(false, crate::pager::handed_out));
+    // With `WINMAC_DIRECT_TEXTURES` alone the table is walked only where textures over title memory have ended.
+    let walk = super::direct::take_ended() || super::poolheap::share();
+    if !walk && STALE.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         return;
     }
     // Collect stale pool textures one shard at a time without holding `STALE`
     // so `STALE` is never nested with any shard lock.
     let mut newly_stale = Vec::new();
-    for s in TEXTURES.iter() {
+    for s in TEXTURES.iter().filter(|_| walk) {
         let old: Vec<(MemoryKey, u64)> = {
             let guard = s.0.read().unwrap_or_else(|e| e.into_inner());
             guard.map.iter().filter(|(_, t)| of_old_pool(t)).map(|(&k, _)| k).collect()
@@ -687,7 +695,7 @@ fn evict_stale_pool() {
         before - remade.len()
     };
     let gone = (stale_gone + remade) as u64;
-    if gone != 0 {
+    if gone != 0 && super::poolheap::share() {
         super::poolheap::count(super::poolheap::STALE_GONE, gone);
         tracing::info!(
             gone,
@@ -807,7 +815,8 @@ pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
         for (_, s) in TEXTURES.iter().enumerate().filter(|(i, _)| part.is_none_or(|p| *i as u64 % SWEEP == p)) {
             let guard = s.0.read().unwrap_or_else(|e| e.into_inner());
             for (&k, t) in &guard.map {
-                if t.target {
+                // One over title memory takes none that could be given back.
+                if t.target || t.direct.is_some() {
                     continue;
                 }
                 if t.live_slots.load(Ordering::Acquire) > 0 {
@@ -1381,6 +1390,9 @@ pub(crate) fn note_view_made(t: &MetalTexture, level: Option<u32>) {
 /// ([`queue_upload`]). Whether the slot waits for an upload (always false
 /// without the switch).
 pub(crate) fn add_slot(t: &Arc<MetalTexture>) -> bool {
+    if let Some(d) = &t.direct {
+        d.slot(true);
+    }
     if t.target || t.card {
         return false;
     }
@@ -1443,6 +1455,9 @@ pub(crate) fn take_stale_binds() -> u64 {
 
 /// Records that a live descriptor-heap slot stopped viewing `t`.
 pub(crate) fn remove_slot(t: &MetalTexture) {
+    if let Some(d) = &t.direct {
+        d.slot(false);
+    }
     if !t.target && !t.card {
         let f = crate::frame::current();
         if t.last_used.load(Ordering::Relaxed) != f {
@@ -2090,6 +2105,7 @@ fn synthetic(fmt: u64, w: u32, h: u32) -> MetalTexture {
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
         pool: None,
+        direct: None,
     }
 }
 
@@ -2215,7 +2231,9 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
             {
                 old.evicted.store(true, Ordering::Release);
                 s.remove_by_memory(old.memory, &key);
-                super::poolheap::count(super::poolheap::REPLACED, 1);
+                if old.pool.is_some() {
+                    super::poolheap::count(super::poolheap::REPLACED, 1);
+                }
                 stale_old = Some(old);
             }
             if let Some(t) = s.map.get(&key) {
@@ -2320,8 +2338,11 @@ fn texture_of(memory: usize, desc: &ResourceDesc, want: Option<u32>) -> Option<A
 
 /// Whether `t` is placed in the alias pool's heap of a placement the title
 /// has given back (`super::poolheap::stale`).
+///
+/// Or lies over title memory whose bytes are its no longer
+/// (`super::direct`).
 fn of_old_pool(t: &MetalTexture) -> bool {
-    t.pool.as_ref().is_some_and(|p| super::poolheap::stale(p.1))
+    t.pool.as_ref().is_some_and(|p| super::poolheap::stale(p.1)) || t.direct.as_ref().is_some_and(|d| d.ended())
 }
 
 /// Textures replaced by one with more usage (heap slots may still name them).
@@ -2497,6 +2518,23 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
     let layout =
         if target || card.is_some() { None } else { crate::resource::texture_layout(desc).map(|t| t.planes[0].layout.clone()) };
     let mips = crate::resource::mip_count(desc);
+    // mac (`WINMAC_DIRECT_TEXTURES`): over its bytes in title memory, where they are in the GPU's order.
+    let direct = layout.as_ref().filter(|_| super::direct::stands(memory)).and_then(|l| {
+        let whole = TextureArgs {
+            kind,
+            format,
+            width: desc.width,
+            height: desc.height.max(1).into(),
+            depth: 1,
+            layers: layers.into(),
+            levels: mips.into(),
+            samples: samples.into(),
+            usage,
+            ..Default::default()
+        };
+        super::direct::texture(memory, &whole, l.desc.element_bytes)
+    });
+    let layout = layout.filter(|_| direct.is_none());
     let depth = if desc.dimension == TEXTURE_3D { u32::from(desc.depth_or_array_size) } else { 1 };
     let slices = if desc.dimension == TEXTURE_3D { 1 } else { layers };
     let spans = layout.as_ref().map(|l| subresource_spans(l, slices, mips)).unwrap_or_default();
@@ -2516,12 +2554,14 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
     let sized = layout.is_some() && desc.width.max(u64::from(desc.height)) >= 256;
     let (floor, drop) = match card {
         Some(first) => (first.min(mips - 1), first.min(mips - 1)),
+        // Every level is there already.
+        None if direct.is_some() => (0, 0),
         None => {
             let floor = mip_drop(memory, desc, kind, samples, more, target, mips);
             (floor, floor.max(view_drop(memory, kind, samples, usage, target, sized, mips, want)))
         }
     };
-    let est_bytes = est_bytes >> (2 * drop);
+    let est_bytes = if direct.is_some() { 0 } else { est_bytes >> (2 * drop) };
     if !target {
         // mac (`WINMAC_METAL_GOVERNOR`): counted with the device's use until the governor's next look.
         super::governor::growing(est_bytes);
@@ -2550,9 +2590,11 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
             None
         }
     });
-    let (made, pool) = match placed {
-        Some((made, pool)) => (made, Some(pool)),
-        None => (m.texture(args)?, None),
+    let over_memory = direct.is_some();
+    let (made, pool, direct) = match (direct, placed) {
+        (Some((made, over)), _) => (made, None, Some(over)),
+        (None, Some((made, pool))) => (made, Some(pool), None),
+        (None, None) => (m.texture(args)?, None, None),
     };
     if super::wide_small::of(format, desc.format).is_some() {
         super::wide_small::made(desc);
@@ -2569,7 +2611,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         mips,
         samples,
         target,
-        card: card.is_some(),
+        card: card.is_some() || over_memory,
         gpu_written: AtomicBool::new(target),
         usage,
         memory,
@@ -2581,7 +2623,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         tracked_bit: AtomicU32::new(u32::MAX),
         tracked_len: std::sync::atomic::AtomicUsize::new(0),
         final_gen: AtomicU64::new(0),
-        tried: AtomicBool::new(false),
+        tried: AtomicBool::new(over_memory),
         min_viewed_mip: AtomicU8::new(u8::MAX),
         needs_mip_upload: AtomicBool::new(false),
         last_clamp: AtomicU8::new(u8::MAX),
@@ -2607,6 +2649,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, want: Option<u32>, car
         evicted: AtomicBool::new(false),
         reset_orphan: AtomicBool::new(false),
         pool,
+        direct,
     })
 }
 
@@ -3122,9 +3165,20 @@ impl MetalTexture {
         (self.live_slots.load(Ordering::Relaxed), self.slot_levels.each_ref().map(|n| n.load(Ordering::Relaxed)))
     }
 
-    /// Out of `TEXTURES`: a kept entry of a view of it is not used again.
+    /// Whether it lies over its bytes in title memory (`super::direct`): what the GPU writes in it is there.
+    pub(crate) fn over_memory(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    /// The record of its bytes in title memory, as `super::direct::due` names it (null: a texture of its own).
+    pub(crate) fn record(&self) -> *const super::direct::Record {
+        self.direct.as_ref().map_or(std::ptr::null(), super::direct::Placed::record)
+    }
+
+    /// Out of `TEXTURES`, or its bytes in title memory are its no longer
+    /// (`super::direct`): a kept entry of a view of it is not used again.
     pub(crate) fn is_evicted(&self) -> bool {
-        self.evicted.load(Ordering::Acquire)
+        self.evicted.load(Ordering::Acquire) || self.direct.as_ref().is_some_and(|d| d.ended())
     }
 
     /// A slot names it in frame `frame` (as [`add_slot`] notes).
@@ -3770,6 +3824,7 @@ fn read_span(dst: &mut [u8], start: usize, a: usize, b: usize, unmapped: &BTreeS
     let (a0, b0) = (start + a, start + b);
     if unmapped.is_empty() || unmapped.range(a0 / page..b0.div_ceil(page)).next().is_none() {
         crate::host::copy_mapped(dst[a..b].as_mut_ptr(), a0 as *const u8, b - a, false);
+        super::direct::patch(&mut dst[a..b], a0);
         return;
     }
     let mut cursor = a0;
@@ -3784,6 +3839,7 @@ fn read_span(dst: &mut [u8], start: usize, a: usize, b: usize, unmapped: &BTreeS
                 end = ((end / page) + 1).saturating_mul(page).min(b0);
             }
             crate::host::copy_mapped(dst[cursor - start..end - start].as_mut_ptr(), cursor as *const u8, end - cursor, false);
+            super::direct::patch(&mut dst[cursor - start..end - start], cursor);
             cursor = end;
         }
     }
@@ -3804,6 +3860,7 @@ fn sampled_sum(at: usize, len: usize) -> u64 {
         if !crate::host::read_into(at as *const u8, slice) {
             return 1;
         }
+        super::direct::patch(slice, at);
         let mut sum = 0x9e37_79b9_7f4a_7c15u64;
         for offset in (0..len.saturating_sub(8)).step_by(256) {
             let word = u64::from_le_bytes(slice[offset..offset + 8].try_into().unwrap());
@@ -4026,6 +4083,7 @@ impl MetalTexture {
                         evicted: AtomicBool::new(false),
                         reset_orphan: AtomicBool::new(false),
                         pool: None,
+                        direct: None,
                     }));
                 }
                 tracing::info!(
@@ -4251,6 +4309,9 @@ impl MetalTexture {
         self.written.store(crate::frame::current(), Ordering::Relaxed);
         self.gpu_written.store(true, Ordering::Relaxed);
         self.tried.store(true, Ordering::Relaxed);
+        if let Some(d) = &self.direct {
+            d.gpu_wrote();
+        }
     }
 
     /// Records into `stream` the upload of what the title wrote into the
@@ -4531,6 +4592,7 @@ impl MetalTexture {
                             off_hi - off_lo,
                             false,
                         );
+                        super::direct::patch(&mut tiled[off_lo..off_hi], memory + off_lo);
                         let new_hash = verify_page_hash(&tiled[off_lo..off_hi], st.page_hashes[pi], fast, &mut zero_hits);
                         if st.page_hashes[pi] == new_hash {
                             continue;
@@ -4852,7 +4914,7 @@ impl MetalTexture {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -5473,6 +5535,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A texture over title memory, as [`make_as`] leaves one, with no Metal object.
+    pub(crate) fn synthetic_direct(placed: super::super::direct::Placed) -> Arc<MetalTexture> {
+        let mut t = synthetic_twin_plane(0, 256, 256);
+        let made = Arc::get_mut(&mut t).unwrap();
+        (made.target, made.card, made.direct) = (false, true, Some(placed));
+        made.gpu_written = AtomicBool::new(false);
+        t
     }
 
     fn synthetic_twin_plane(fmt: u64, w: u32, h: u32) -> Arc<MetalTexture> {

@@ -819,6 +819,7 @@ pub struct MetalPhysicalHeap {
     gpu: u64,
     address: usize,
     len: usize,
+    placing: bool,
 }
 
 /// mac: live `MetalPhysicalHeap`s, (count, bytes), for the frame summary: a
@@ -845,16 +846,7 @@ impl MetalPhysicalHeap {
         if len == 0 || !len.is_multiple_of(PAGE) {
             return None;
         }
-        let buf = crate::metal::metal()?.new_buffer(len)?;
-        METAL_PHYSICAL_LIVE[0].fetch_add(1, Ordering::Relaxed);
-        METAL_PHYSICAL_LIVE[1].fetch_add(len as u64, Ordering::Relaxed);
-        METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((buf.cpu, len));
-        Some(Self {
-            handle: buf.handle,
-            gpu: buf.gpu,
-            address: buf.cpu,
-            len,
-        })
+        Some(Self::over(crate::metal::metal()?.new_buffer(len)?, len, false))
     }
 
     /// mac (`WINMAC_METAL_ALIAS_LAZY`): as [`MetalPhysicalHeap::new`], but
@@ -868,15 +860,41 @@ impl MetalPhysicalHeap {
         }
         let buf = crate::metal::metal()?.new_buffer_deferred(len)?;
         crate::metal::memory::section_lazy(buf.handle, len);
+        Some(Self::over(buf, len, false))
+    }
+
+    /// mac (`WINMAC_DIRECT_TEXTURES`): as [`MetalPhysicalHeap::new`], the
+    /// buffer lying over the whole of a placement heap of its own, in which
+    /// textures can be placed over its bytes (`crate::metal::direct`).
+    pub(crate) fn new_placing(len: usize) -> Option<Self> {
+        if len == 0 || !len.is_multiple_of(PAGE) {
+            return None;
+        }
+        Some(Self::over(crate::metal::metal()?.direct_heap(len)?, len, true))
+    }
+
+    /// The section of `buf`, counted while it lives.
+    fn over(buf: crate::metal::SharedBuffer, len: usize, placing: bool) -> Self {
         METAL_PHYSICAL_LIVE[0].fetch_add(1, Ordering::Relaxed);
         METAL_PHYSICAL_LIVE[1].fetch_add(len as u64, Ordering::Relaxed);
         METAL_PHYSICAL_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((buf.cpu, len));
-        Some(Self {
-            handle: buf.handle,
-            gpu: buf.gpu,
-            address: buf.cpu,
-            len,
-        })
+        Self { handle: buf.handle, gpu: buf.gpu, address: buf.cpu, len, placing }
+    }
+
+    /// One over a test's own memory at `address`: no Metal object.
+    #[cfg(test)]
+    pub(crate) fn for_test(address: usize, len: usize) -> Self {
+        Self::over(crate::metal::SharedBuffer { handle: 0, gpu: 0, cpu: address }, len, true)
+    }
+
+    /// Whether textures can be placed over its bytes ([`MetalPhysicalHeap::new_placing`]).
+    pub(crate) fn placing(&self) -> bool {
+        self.placing
+    }
+
+    /// Its bytes.
+    pub(crate) fn size(&self) -> usize {
+        self.len
     }
 
     /// The CPU view, valid for the lifetime of this heap.

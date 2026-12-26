@@ -3095,6 +3095,7 @@ struct release_args { u64 handle; };
 #include "pipeline-stats.h"
 #include "pass-reuse.h"
 #include "release-kind.h"
+#include "direct-textures.h"
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
@@ -3134,6 +3135,7 @@ static NTSTATUS release_handle(void *p)
                 atomic_fetch_sub(&mem_tex, (long long)((id<MTLTexture>)object).allocatedSize);
             }
         }
+        direct_released(object);
         object = nil;
         if (from_heap && is_tex) {
             atomic_fetch_add_explicit(&tex_heap_free_gen, 1, memory_order_release);
@@ -8749,7 +8751,8 @@ static NTSTATUS memory(void *p)
 //    handles of every texture in it are released;
 // 2: a texture of the description placed in `heap` at `offset` (`handle`, `resource_id` out). Metal has two textures
 //    whose ranges overlap share that memory ("implicitly aliased"): what one holds is undefined once the other is
-//    written. The caller keeps the offset on `align` and the range inside the heap.
+//    written. The caller keeps the offset on `align` and the range inside the heap;
+// 3 to 7: tools/metal/bridge/direct-textures.h.
 static int format_supports_shader_atomic(MTLPixelFormat fmt)
 {
     switch (fmt) {
@@ -8779,12 +8782,12 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
 
 #include "plain-textures.h"
 
-struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
     struct placed_args *a = p;
     @autoreleasepool {
         if (!device) return 0;
+        if (a->op >= 3) { direct_textures(a); return 0; }
         if (a->op == 1) {
             MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
             hd.type = MTLHeapTypePlacement;
