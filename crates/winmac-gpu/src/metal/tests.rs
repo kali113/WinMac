@@ -4084,3 +4084,74 @@ fn a_dispatch_conflicts_with_what_was_written_before_it_since_the_last_point_of_
     s.run_poison();
     assert!(s.run_conflicts(&[], &[]));
 }
+
+/// A program that reads a texture it also writes gives the same texels with its first read through a read-only view of
+/// the same heap entry (`WINMAC_UNFENCED_READS`), and its read after the write still sees that write.
+#[test]
+fn a_first_read_through_a_read_only_view_reads_the_same_texel() {
+    use winmac_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "a_first_read_through_a_read_only_view_reads_the_same_texel";
+    let Some(m) = bridge(name) else { return };
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::All }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(true),
+    };
+    let [fenced, first] = [false, true].map(winmac_shader::emit::first_reads_program::container);
+    assert!(fenced != first, "the read goes nowhere else");
+    let mut pipelines = Vec::new();
+    for program in [fenced, first] {
+        match m.compute_pipeline(&with_root_signature(&program, &layout.serialize()).expect("root signature")) {
+            Ok(p) => pipelines.push(p),
+            Err(e) if e.contains("WINMAC_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        }
+    }
+    const N: usize = 64;
+    // Four floats a texel, and what the shader reads or writes of a texture (usage 3).
+    let textures = [(); 3].map(|_| {
+        let (width, height) = (N as u64, N as u64);
+        let args = TextureArgs { kind: texture::kind::TWO, format: format::mtl::RGBA32_FLOAT, width, height, usage: 3, storage: 2, ..Default::default() };
+        m.texture(args).expect("a texture")
+    });
+    let heap = Memory::new(1 << 16);
+    for (k, t) in textures.iter().enumerate() {
+        // An entry is an address, a view and its least level: three 8-byte words.
+        let entry = [0, t.resource_id, 0].map(u64::to_le_bytes).concat();
+        heap.bytes()[24 * (k + 1)..][..24].copy_from_slice(&entry);
+    }
+    let wrapped = m.wrap(heap.at, heap.len).expect("wrap the heap");
+    let (row, image) = (16 * N as u64, (16 * N * N) as u64);
+    let io = m.new_buffer((4 * image).next_multiple_of(1 << 16) as usize).expect("buffer");
+    let given: Vec<f32> = (0..4 * N * N).map(|i| (i * 37 % 4001) as f32 / 8.0).collect();
+    for (which, pipeline) in pipelines.iter().enumerate() {
+        // SAFETY: the buffer's last image; the GPU is idle.
+        unsafe { std::slice::from_raw_parts_mut((io.cpu + 3 * image as usize) as *mut f32, given.len()) }.copy_from_slice(&given);
+        let mut s = Stream::default();
+        let size = [N as u32, N as u32, 1];
+        s.upload(io.handle, 3 * image, row, image, textures[1].handle, 0, 0, [0; 3], size);
+        s.barrier();
+        s.dispatch(pipeline.handle, pipeline.threads, (wrapped.handle, 0), &[0; 16], [N as u32 / 8, N as u32 / 8, 1]);
+        s.barrier();
+        for (k, t) in textures.iter().enumerate() {
+            s.download(t.handle, 0, 0, [0; 3], size, io.handle, k as u64 * image, row, image);
+        }
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "{name}: the GPU did not finish");
+        assert_eq!(m.errors(), 0, "{name}: a GPU error");
+        // SAFETY: the buffer's first three images; the GPU is done.
+        let got = unsafe { std::slice::from_raw_parts(io.cpu as *const f32, 3 * given.len()) };
+        for (i, old) in given.iter().enumerate() {
+            let (x, y) = (i / 4 % N, i / 4 / N);
+            let place = [x, y][i % 2] as f32;
+            let new = 0.5 * old + place;
+            let all = [0, 1, 2].map(|k| got[k * given.len() + i]);
+            assert_eq!(all, [place, new, old + new], "program {which}, texel {x}, {y}, channel {}", i % 4);
+        }
+    }
+    let handles = pipelines.iter().map(|p| p.handle).chain(textures.map(|t| t.handle)).chain([wrapped.handle, io.handle]);
+    handles.for_each(|h| m.release(h));
+}

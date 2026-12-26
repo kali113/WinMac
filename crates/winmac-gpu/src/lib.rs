@@ -121,6 +121,9 @@ pub mod frame_budget;
 mod rt;
 // mac: `WINMAC_EXPOSURE_REALTIME`; plain std, so its tests run everywhere.
 mod exposure_rate;
+// mac: `WINMAC_UNFENCED_READS`, off by default.
+#[cfg(any(windows, target_os = "macos"))]
+mod first_reads;
 // The defaults of the switches that name the title's shader programs: the
 // title profile's.
 pub mod title_defaults;
