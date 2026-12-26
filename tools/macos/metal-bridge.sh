@@ -3100,6 +3100,7 @@ static void prune_empty_tex_heaps(void);
 static void keep_heaps(NSUInteger out[3]);
 struct release_args { u64 handle; };
 #include "shadow-blur.h"
+#include "pass-reuse.h"
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
@@ -3110,6 +3111,7 @@ static NTSTATUS release_handle(void *p)
     struct release_args *a = p;
     conc_drop(a->handle);
     shadowRelease(a->handle);
+    pass_reuse_release(a->handle);
     @autoreleasepool {
         id object = (__bridge_transfer id)(void *)(uintptr_t)a->handle;
         // Heap-backed resources stay resident via their owning MTLHeap and are

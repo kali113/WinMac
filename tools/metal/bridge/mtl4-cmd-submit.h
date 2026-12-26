@@ -55,7 +55,7 @@ static void mtl4_dispatch_clamp_batch(
 
 #include "pass-scan.h"
 
-static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
+static MTL4RenderPassDescriptor *mtl4_new_render_pass_desc(
     const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
 {
     MTL4RenderPassDescriptor *pass = [MTL4RenderPassDescriptor new];
@@ -106,6 +106,17 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
     pass.defaultRasterSampleCount = o[50] ? (NSUInteger)o[50] : 1;
     if (o[51] > 1) pass.renderTargetArrayLength = (NSUInteger)o[51];
     return pass;
+}
+
+static id mtl4_make_pass(const u64 *o, u64 flags) API_AVAILABLE(macos(26.0))
+{
+    return mtl4_new_render_pass_desc(o, (flags & 1) != 0, (flags & 2) != 0);
+}
+
+static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
+    const u64 *o, BOOL reopen_load, BOOL will_split) API_AVAILABLE(macos(26.0))
+{
+    return pass_reuse(o, (reopen_load ? 1 : 0) | (will_split ? 2 : 0), mtl4_make_pass);
 }
 
 static int mtl4_shadow_encode(
