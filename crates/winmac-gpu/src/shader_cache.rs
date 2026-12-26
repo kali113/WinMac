@@ -484,6 +484,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_REMAT_CHEAP=1`; off, nothing.
+    let key = if options.remat_cheap {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"remat cheap v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -886,6 +895,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         light_descalar: crate::mac_switches::light_descalar(),
         lazy_mat_sink: crate::mac_switches::lazy_mat_sink(),
         remat_ro: crate::mac_switches::remat_ro(),
+        remat_cheap: crate::mac_switches::remat_cheap(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1677,6 +1687,13 @@ mod tests {
     fn the_cache_keys_on_remat_ro() {
         let off = winmac_shader::emit::Options::default();
         let on = winmac_shader::emit::Options { remat_ro: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_remat_cheap() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { remat_cheap: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
     }
 

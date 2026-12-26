@@ -375,6 +375,19 @@ pub(crate) fn remat_ro() -> bool {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::remat_cheap` applies: only with
+/// `WINMAC_REMAT_CHEAP=1`.
+pub(crate) fn remat_cheap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_REMAT_CHEAP").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_REMAT_CHEAP=1: cheap values are made again after crowded blocks of translated shaders");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

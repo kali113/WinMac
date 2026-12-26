@@ -92,6 +92,27 @@ impl Drop for RematRoScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::remat_cheap` for the programs this thread makes (mac).
+    static REMAT_CHEAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::remat_cheap` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct RematCheapScope(bool);
+
+impl RematCheapScope {
+    pub(crate) fn new(on: bool) -> Self {
+        RematCheapScope(REMAT_CHEAP.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for RematCheapScope {
+    fn drop(&mut self) {
+        REMAT_CHEAP.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -356,6 +377,8 @@ pub(crate) struct Shader {
     pub lazy_mat_sink: u8,
     /// `emit::Options::remat_ro`, from the thread's [`RematRoScope`] (mac).
     pub remat_ro: bool,
+    /// `emit::Options::remat_cheap`, from the thread's [`RematCheapScope`] (mac).
+    pub remat_cheap: bool,
 }
 
 impl Shader {
@@ -426,6 +449,7 @@ impl Shader {
             light_descalar: LIGHT_DESCALAR.with(|c| c.get()),
             lazy_mat_sink: LAZY_MAT_SINK.with(|c| c.get()),
             remat_ro: REMAT_RO.with(|c| c.get()),
+            remat_cheap: REMAT_CHEAP.with(|c| c.get()),
         }
     }
 
@@ -865,6 +889,10 @@ impl Shader {
         // Mac (`Options::remat_ro`): after the clean-up, which would undo it.
         if self.remat_ro {
             self.m.remat_ro(self.pixel);
+        }
+        // Mac (`Options::remat_cheap`): after the clean-up, which would undo it.
+        if self.remat_cheap {
+            self.m.remat_cheap();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

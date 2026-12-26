@@ -61,6 +61,7 @@ mod meet;
 mod meet_tests;
 mod need;
 mod remat_ro;
+mod remat_cheap;
 mod same;
 
 use super::{
@@ -2321,6 +2322,21 @@ mod tests {
         }
         g.k.m.terminate(g.cur, Term::Ret);
         g.k.m
+    }
+
+    #[test]
+    fn made_again_values_leave_what_random_programs_store() {
+        let mut moved = 0;
+        for seed in 1..=400u64 {
+            let mut m = random_program(seed);
+            let before: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+            moved += usize::from(m.remat_cheap_from(1));
+            check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            let after: Vec<_> = (0..6).map(|s| check::run(&m, s)).collect();
+            assert!(before == after, "seed {seed}");
+            m.write();
+        }
+        assert!(moved > 0, "no program had a value to move");
     }
 
     #[test]
