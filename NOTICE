@@ -17,6 +17,10 @@ projects, combined and changed for Apple Silicon Macs from 2026 onward. The
 copyright of their authors in the parts that come from them is kept; this
 release carries no change to their licence.
 
+The reflections at the full render size (apps/winmac/src/gi_ultra.rs and
+crates/winmac-shader/src/emit/full_reflections.rs) are adapted from work there
+by aqu1nex, Nerr, zeldapkmn, MarkPorohnja, PoolBoyVI and freyandere.
+
 Included third-party material
 -----------------------------
 - crates/winmac-shader/src/gfx10/opcodes.rs: opcode table derived from Mesa

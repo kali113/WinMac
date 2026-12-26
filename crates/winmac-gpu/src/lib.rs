@@ -246,6 +246,8 @@ mod shader_replace;
 /// Screen effects left out at the switches' request (the screen-effect rows).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod postfx;
+// `WINMAC_FULL_REFLECTIONS`; plain std, so its test runs everywhere.
+pub mod full_reflections;
 pub mod photo;
 // mac: native HDR10 output (`WINMAC_HDR=1`); its policy is plain std, so its tests run everywhere.
 pub mod hdr;
