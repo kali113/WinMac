@@ -515,6 +515,7 @@ If memory is tight or textures turn to coloured noise:
 | `WINMAC_DARK_EDGES` | `1` | `0` leaves out the screen gradient behind the dark screen edges (at night the top of the picture is multiplied by 0.1 and the bottom by 0.3), in the composite and in the local-exposure grid's copy of it together. 7 programs |
 | `WINMAC_VIGNETTE` | `1` | `0` leaves out the composite's vignette, the darker corners. 13 programs |
 | `WINMAC_HEAT_HAZE` | `1` | `0` takes the early composite's and the in-scattering programs' own no-heat-haze path: no shimmer, with the sky and haze kept. 6 programs |
+| `WINMAC_EFFECTS_AT_SOURCE` | off | `1`, with `WINMAC_DEPTH_OF_FIELD=0` or `WINMAC_HEAT_HAZE=0` (or the same settings of the F10 menu): the title itself leaves the effect out, so its passes are neither recorded nor run. Without it the passes run and the shaders make their result empty. An effect that is kept is not touched. Supported build only. Not measured on any Apple family yet |
 
 **Water and fog.** `WINMAC_WATER_FIX` and `WINMAC_FOG_FIX` come from earlier GPL-3.0-or-later projects (see [NOTICE](../NOTICE)), ported in `crates/winmac-shader/src/emit/water.rs`: stretches of a program's console code are replaced before translation, and only in the program whose code has the length and hash looked for; the resolve's fallback loads get the ray-ID test the program makes everywhere else. The first start after a change of either switch translates those programs again.
 

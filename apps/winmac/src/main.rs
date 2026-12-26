@@ -16,6 +16,7 @@ mod mods;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
 mod mips;
+mod effects_at_source;
 #[cfg(any(windows, target_os = "macos"))]
 mod prebuild;
 #[cfg(windows)]
