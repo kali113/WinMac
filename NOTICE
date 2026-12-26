@@ -29,6 +29,7 @@ Adapted code
     typed_fuse.rs
   and, written anew after it:
     crates/winmac-gpu/src/copy_direct.rs
+    crates/winmac-hle/src/modules/clock_direct.rs
   adapted from HybridMac (GPL-3.0-or-later), Copyright (C) 2026 bobaknabe, and
   changed for WinMac in December 2026. Under that project's additional term
   (GPL version 3, section 7 b):
