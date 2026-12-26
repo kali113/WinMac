@@ -26,6 +26,19 @@ static NSUInteger fg_flow_div(void)
 // size pictures 512 output pixels. In the quarter size ones three do: 128. What the flow speaks for stands nearly still.
 static int fg_flow_levels(void) { return fg_flow_div() == 4 ? 3 : FG_FLOW_LEVELS; }
 
+// WINMAC_METALFX_FG_BEHIND=1 (off by default): what something nearer covers in one of the two pictures is taken from the
+// other as it is, not mixed with it (wmSettle's `behind`).
+static BOOL fg_behind_wanted(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("WINMAC_METALFX_FG_BEHIND");
+        on = e && !strcmp(e, "1");
+        if (on) fprintf(stderr, "winmac_metal: FG settle: what is covered in one picture comes from the other (WINMAC_METALFX_FG_BEHIND=1)\n");
+    }
+    return on;
+}
+
 static void fg_flow_release(void)
 {
     for (int i = 0; i < 2; i++) {
