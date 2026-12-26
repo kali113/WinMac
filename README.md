@@ -296,7 +296,7 @@ If you see new GPU errors, crashes at start, flickering or wrong colours, add th
 **Applies to:** every Apple family unless a line says otherwise. Played on family 10 (M5 Pro) only.
 
 - **The first start prepares every shader again**, so it takes longer than usual. Updating also rebuilds the bridges (ABI 41) and brings Wine up to date with four new patches.
-- **Faster shaders, same picture.** Apple families 9 and 10 (M3, M4, M5): 34.2 to 36.3 fps on an M4 Max. With `RAYS=1` on family 10, ray structures are also updated in place: 25.3 to 27.0 fps with both on an M5 Pro. `WINMAC_SHADER_CLEAN_PASSES=31` and `WINMAC_METAL_RT_TOP_REFIT=0` turn them off.
+- **Faster shaders, same picture.** Apple families 7 (M1), 9 (M3, M4) and 10 (M5) run two extra cleanup passes by default. With `RAYS=0`, a base M1 (#667) and an M1 Max each gained about 3%. An M4 Max went from 34.2 to 36.3 fps. Set `WINMAC_SHADER_CLEAN_PASSES=31` to restore the earlier set. Changing passes translates shaders again on first use. With `RAYS=1` on family 10, ray structures are also updated in place (25.3 to 27.0 fps with both on an M5 Pro). Set `WINMAC_METAL_RT_TOP_REFIT=0` to turn off those updates.
 - **Frame generation** tears far less under and behind a moving car and at poles. Apple family 10 (M5) only; `WINMAC_METALFX_FG_SETTLE=0` turns it off.
 - **Black patches on faces and necks** with the Series X profile at 2304 × 1440 and Quality are gone: that size now renders at 1552 × 970.
 - **Native ARM64 setup** no longer stops with `Undefined symbols: _thread_set_x86_64_compat` where Xcode's SDK lacks that function (#649). Checked by linking only, not with the Xcode version it was reported on. Run the ARM64 setup again after updating.

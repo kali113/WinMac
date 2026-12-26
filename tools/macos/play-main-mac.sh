@@ -380,9 +380,13 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_HALVES_FAST_FIRST 1
   d WINMAC_HALVES_GROUP_SKIP 1
   d WINMAC_SHADER_CLEAN 1
-  # The clean-up passes from 64 up give the same results in less GPU time. Measured on Apple family 9 (M4 Pro) and 10
-  # (M5 Pro) only, so other families keep the passes they had.
-  case "$fg_family" in 1009|1010) ;; *) d WINMAC_SHADER_CLEAN_PASSES 31 ;; esac
+  # On Apple family 7 (M1 and M1 Max) add only the two measured passes, 64 and 128.
+  # Families 9 and 10 keep following the shader defaults.
+  case "$fg_family" in
+    1007) d WINMAC_SHADER_CLEAN_PASSES 223 ;;
+    1009|1010) ;;
+    *) d WINMAC_SHADER_CLEAN_PASSES 31 ;;
+  esac
   # With hardware rays the top-level structures are updated where they stand, 12 times in a row at most, in place of
   # being built each frame. Measured on Apple family 10 (M5 Pro) only.
   if [ "$fg_family" = 1010 ] && [ "${WINMAC_METAL_RT:-}" = only ]; then d WINMAC_METAL_RT_TOP_REFIT 12; fi
