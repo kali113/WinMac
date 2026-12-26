@@ -2089,6 +2089,7 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     let file = unsafe { &*request.source.cast::<Instance<File>>() }
         .state
         .reader();
+    let _wait = winmac_gpu::stall::scope(winmac_gpu::stall::Wait::FileRead);
     let started = std::time::Instant::now();
     let mut done = 0;
     let result = loop {

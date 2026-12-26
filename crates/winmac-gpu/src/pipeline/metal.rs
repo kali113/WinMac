@@ -681,6 +681,7 @@ impl MetalPipeline {
         g: Option<&GraphicsState>,
         prebuild: bool,
     ) -> Option<MetalPipeline> {
+        let _wait = crate::stall::scope(crate::stall::Wait::PipelineBuild);
         let m = crate::metal::metal()?;
         let find = |stage| shaders.iter().find(|s| s.stage == stage);
         let compute = match shaders {

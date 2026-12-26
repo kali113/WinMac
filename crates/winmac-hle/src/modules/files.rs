@@ -635,6 +635,7 @@ pub extern "system" fn ReadFile(
 ) -> i32 {
     use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError, SetLastError};
     let writing = winmac_gpu::kernel_will_write(buffer as usize, len as usize);
+    let wait = winmac_gpu::stall::scope(winmac_gpu::stall::Wait::FileRead);
     let done = host!("kernel32.dll", "ReadFile": extern "system" fn(*mut c_void, *mut u8, u32, *mut u32, *mut c_void) -> i32)(
         file, buffer, len, read, overlapped,
     );
@@ -656,6 +657,7 @@ pub extern "system" fn ReadFile(
         );
     }
     drop(writing);
+    drop(wait);
     if done == 0 && error != ERROR_IO_PENDING {
         failed_read(buffer, len, error);
     }

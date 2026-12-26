@@ -305,9 +305,11 @@ pub(crate) fn present(
         let depth = present_depth();
         let mut pending = PENDING_PRESENTS.lock().unwrap_or_else(|e| e.into_inner());
         let wait_start = (*pending >= depth && stats_timing_on()).then(std::time::Instant::now);
+        let wait = (*pending >= depth).then(|| crate::stall::scope(crate::stall::Wait::PresentQueue));
         while *pending >= depth {
             pending = PRESENT_CV.wait(pending).unwrap_or_else(|e| e.into_inner());
         }
+        drop(wait);
         if let Some(t) = wait_start {
             PRESENT_WAIT_NS.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
         }
@@ -445,6 +447,7 @@ pub(crate) fn flush_submits() {
         return;
     }
     workers();
+    let _wait = crate::stall::scope(crate::stall::Wait::SubmitFlush);
     let pair = Arc::new((Mutex::new(false), Condvar::new()));
     {
         let mut q = SUBMIT.lock().unwrap_or_else(|e| e.into_inner());

@@ -577,6 +577,7 @@ fn translate(
     container: &[u8],
     options: Option<winmac_shader::emit::Options>,
 ) -> (Result<Translated, String>, bool) {
+    let _wait = crate::stall::scope(crate::stall::Wait::Translate);
     let (host, cached) = match options.or_else(|| ray_clean_options(stage, container)) {
         Some(options) => crate::shader_cache::host_shader_with(container, options),
         None => crate::shader_cache::host_shader(container),

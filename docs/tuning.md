@@ -856,6 +856,11 @@ out. While `sample` looks inside, for 8 of those seconds, the game may stutter, 
 Under Rosetta 2 thread names and macOS's own functions are visible, the game's and WinMac's own Windows code isn't;
 the sampler in `crates/winmac-gpu/src/profile.rs` looks at that from inside the process. The regression test is
 `tools/macos/tests/cpu-sample.sh`. The script was tried on a virtual Mac with a stand-in for the game, not with the game.
+## Stutter log: what a long frame waited for
+
+`WINMAC_METAL_HITCH_MS=<n>` writes a `metal hitch` line for every frame longer than `n` ms
+(`tools/macos/play-logged.sh` sets 100). With `WINMAC_METAL_HITCH_WAITS=1` as well, the line
+also gets `waits`; `docs/macos.md` names them.
 
 ## Metal frame pacing diagnostics
 
