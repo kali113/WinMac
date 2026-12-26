@@ -53,6 +53,7 @@ use std::collections::HashMap;
 pub(crate) mod check;
 #[cfg(test)]
 mod group;
+mod join_reads;
 mod lazy_mat_sink;
 mod logic;
 mod light_descalar;
@@ -2126,7 +2127,13 @@ mod tests {
             let at = if self.next(2) == 0 {
                 k
             } else {
-                let x = self.reg();
+                let mut x = self.reg();
+                if self.next(2) == 0 {
+                    // An index of a table of rows.
+                    let row = 2 + self.next(3) as u32;
+                    let row = self.k.m.i32(row);
+                    x = self.k.m.bin(c, Bin::Shl, x, row);
+                }
                 let op = [Bin::Add, Bin::Or][self.next(2) as usize];
                 self.k.m.bin(c, op, x, k)
             };
@@ -2501,7 +2508,7 @@ mod tests {
     /// programs: what each leaves does what the program did.
     #[test]
     fn the_register_passes_together_leave_what_random_programs_do() {
-        let mut acted = [0usize; 7];
+        let mut acted = [0usize; 9];
         for seed in 1..=600u64 {
             let mut m = random_program_with(seed, true);
             check::ssa(&m).unwrap();
@@ -2518,8 +2525,10 @@ mod tests {
                     1 => m.sink_table_mux_loops() != 0,
                     2 => m.sink_rows() != 0,
                     3 => m.sink_loads(0) != 0,
-                    4 => m.remat_ro_within(false, near, near, near, usize::MAX),
-                    5 => m.remat_cheap_from(1),
+                    4 => m.join_reads(1) != 0,
+                    5 => m.join_reads(2) != 0,
+                    6 => m.remat_ro_within(false, near, near, near, usize::MAX),
+                    7 => m.remat_cheap_from(1),
                     _ => m.tgsm_spill_from(1 + (seed % 3 != 0) as u8, 32, true),
                 });
                 check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}, pass {pass}: {e}"));
