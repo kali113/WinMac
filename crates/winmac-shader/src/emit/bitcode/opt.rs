@@ -54,6 +54,7 @@ pub(crate) mod check;
 #[cfg(test)]
 mod group;
 mod logic;
+mod light_descalar;
 mod meet;
 #[cfg(test)]
 mod meet_tests;

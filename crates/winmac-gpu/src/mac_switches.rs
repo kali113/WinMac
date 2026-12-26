@@ -332,6 +332,19 @@ pub(crate) fn dxil_fast_math() -> bool {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::light_descalar` applies: only with
+/// `WINMAC_LIGHT_DESCALAR=1`.
+pub(crate) fn light_descalar() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_LIGHT_DESCALAR").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_LIGHT_DESCALAR=1: lanes of light loops in translated compute shaders take their own lights");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

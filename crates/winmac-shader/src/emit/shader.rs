@@ -29,6 +29,27 @@ impl Drop for CleanScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::light_descalar` for the programs this thread makes (mac).
+    static LIGHT_DESCALAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::light_descalar` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct LightDescalarScope(bool);
+
+impl LightDescalarScope {
+    pub(crate) fn new(on: bool) -> Self {
+        LightDescalarScope(LIGHT_DESCALAR.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for LightDescalarScope {
+    fn drop(&mut self) {
+        LIGHT_DESCALAR.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -287,6 +308,8 @@ pub(crate) struct Shader {
     /// ([`opt`], mac; 0: none, the module as lowering made it). From the
     /// thread's [`CleanScope`] when made.
     pub clean: u32,
+    /// `emit::Options::light_descalar`, from the thread's [`LightDescalarScope`] (mac).
+    pub light_descalar: bool,
 }
 
 impl Shader {
@@ -354,6 +377,7 @@ impl Shader {
             main,
             entry,
             clean: CLEAN.with(std::cell::Cell::get) | clean_in_tests(),
+            light_descalar: LIGHT_DESCALAR.with(|c| c.get()),
         }
     }
 
@@ -781,6 +805,10 @@ impl Shader {
             .then(|| opt::check::before(&mut self.m, passes, self.threads));
         if passes != 0 {
             self.m.optimise(passes);
+        }
+        // Mac (`Options::light_descalar`): after the clean-up, which would undo it.
+        if self.light_descalar && self.threads.is_some() && self.mesh.is_none() && self.gs.is_none() {
+            self.m.light_descalar();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.

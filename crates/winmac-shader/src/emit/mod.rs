@@ -906,6 +906,11 @@ pub struct Options {
     /// binary16 ALU rounds once to nearest even and keeps denormals. The shader
     /// cache keys on it. Mac.
     pub native_f16: bool,
+    /// In compute loops over light masks that the wave walks together, each lane
+    /// takes its own next light (`bitcode::opt::light_descalar`;
+    /// `WINMAC_LIGHT_DESCALAR=1`): the same results. The shader cache keys on it.
+    /// Mac.
+    pub light_descalar: bool,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1618,6 +1623,7 @@ fn emit_pruned(
     // Mac (`Options::shader_clean`): the modules made from here on get the
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
+    let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a

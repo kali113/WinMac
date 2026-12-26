@@ -456,6 +456,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_LIGHT_DESCALAR=1`; off, nothing.
+    let key = if options.light_descalar {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"light descalar v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -855,6 +864,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         native_f16_rne: crate::metal::on() && crate::mac_switches::native_f16_rne(),
         native_f16: crate::mac_switches::native_f16(),
         f16_lean: crate::mac_switches::f16_lean(),
+        light_descalar: crate::mac_switches::light_descalar(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1623,6 +1633,13 @@ mod tests {
         let on = winmac_shader::emit::Options { bvh_miss: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { bvh_miss: false, ..off }));
+    }
+
+    #[test]
+    fn the_cache_keys_on_light_descalar() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { light_descalar: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
     }
 
     #[test]
