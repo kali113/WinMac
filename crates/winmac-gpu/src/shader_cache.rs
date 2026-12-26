@@ -985,6 +985,8 @@ pub(crate) fn host_shader_with(
         options.frame_seconds_at =
             crate::exposure_rate::step_byte_for(rule, &blake3::hash(container).to_hex()[..16]);
     }
+    // The programs whose lanes go round what they do not need (`WINMAC_LANE_BRANCHES`).
+    options = crate::lane_branches::options_for(options, || *blake3::hash(container).as_bytes());
     // The screen effects left out at the switches' request (`crate::postfx`): only a program
     // they change is translated without them, under a key of its own (below).
     let strips = crate::postfx::strips(container);

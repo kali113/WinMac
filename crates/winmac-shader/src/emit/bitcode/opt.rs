@@ -34,6 +34,8 @@
 //! - [`MEET`]: the group does not meet at a barrier to hand over what
 //!   nothing reads, or to go round code together that each thread can go
 //!   round by itself ([`meet`]).
+//! - [`LANES`]: work whose result only some lanes need runs behind those
+//!   lanes' own branch ([`lanes`]).
 //!
 //! Which passes run is `emit::Options::shader_clean`
 //! (`WINMAC_SHADER_CLEAN=1`, `WINMAC_SHADER_CLEAN_PASSES`), part of the
@@ -53,8 +55,11 @@ use std::collections::HashMap;
 pub(crate) mod check;
 #[cfg(test)]
 mod group;
+mod lanes;
 mod logic;
 mod meet;
+#[cfg(test)]
+mod lanes_tests;
 #[cfg(test)]
 mod meet_tests;
 mod need;
@@ -83,11 +88,14 @@ pub const TABLES: u32 = 32;
 pub const NEED: u32 = 64;
 /// Meetings of the thread group at a barrier that nothing needs ([`meet`]).
 pub const MEET: u32 = 128;
+/// Work whose result only some lanes need, behind their own branch ([`lanes`]). Not one of a mask's: a few programs get it
+/// by name (`WINMAC_LANE_BRANCHES=1`).
+pub const LANES: u32 = 8192;
 /// The passes over the module.
-pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET;
-/// The passes a program gets when none are named: every pass but [`TABLES`], which measured no gain (Apple
-/// family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`).
-pub const ALL: u32 = MODULE & !TABLES;
+pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | TABLES | NEED | MEET | LANES;
+/// The passes a program gets when none are named: every pass but [`LANES`], which no Mac has measured, and [`TABLES`],
+/// which measured no gain (Apple family 10, one pair) and so stays one to ask for (`WINMAC_SHADER_CLEAN_PASSES=63`).
+pub const ALL: u32 = MODULE & !(TABLES | LANES);
 
 /// What makes two instructions without an effect the same value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -259,6 +267,15 @@ impl Module {
         }
         if passes & NEED != 0 && passes & DEAD != 0 {
             self.drop_dead();
+        }
+        // Last: what is left is what some lane needs. Behind the new branches their condition is known.
+        if passes & LANES != 0 && self.skip_unneeded() != 0 {
+            if passes & FACTS != 0 {
+                self.merge(passes);
+            }
+            if passes & DEAD != 0 {
+                self.drop_dead();
+            }
         }
     }
 
@@ -2322,7 +2339,7 @@ mod tests {
 
     #[test]
     fn every_pass_leaves_what_random_programs_store() {
-        let mut removed = 0;
+        let (mut removed, mut skips) = (0, 0);
         for seed in 1..=400u64 {
             let plain = random_program(seed);
             let inputs: Vec<Vec<u32>> = (0..6u32)
@@ -2360,6 +2377,8 @@ mod tests {
                 FOLD | FACTS,
                 FOLD | REUSE | DEAD,
                 ALL,
+                LANES,
+                ALL | LANES,
             ] {
                 let mut m = random_program(seed);
                 m.optimise(passes);
@@ -2372,7 +2391,23 @@ mod tests {
                 }
                 m.write();
             }
+            // Every branch of [`lanes`] there is, whatever it saves, on both forms.
+            for clean in [0, ALL] {
+                let mut m = random_program(seed);
+                m.optimise(clean);
+                skips += m.skip_unneeded_from(1);
+                check::ssa(&m).unwrap_or_else(|e| panic!("seed {seed}, own branches after {clean}: {e}"));
+                for (i, want) in inputs.iter().zip(&expected) {
+                    assert_eq!(&run(&m, i), want, "seed {seed}, own branches after {clean}");
+                }
+                m.optimise(ALL);
+                for (i, want) in inputs.iter().zip(&expected) {
+                    assert_eq!(&run(&m, i), want, "seed {seed}, own branches after {clean}, cleaned");
+                }
+                m.write();
+            }
         }
+        assert!(skips > 400, "{skips} own branches");
         // The programs are of the wasteful kind: the passes find work.
         assert!(removed > 4000, "{removed} instructions removed");
     }

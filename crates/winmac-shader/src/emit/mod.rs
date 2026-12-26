@@ -1163,7 +1163,10 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// Work whose result only some lanes need runs behind their own branch. Not in [`ALL`]: a few programs get it by name
+    /// (`WINMAC_LANE_BRANCHES=1`).
+    pub const LANES: u32 = super::bitcode::opt::LANES;
+    /// Every pass that is on unless named otherwise.
     pub const ALL: u32 = super::bitcode::opt::ALL;
 }
 

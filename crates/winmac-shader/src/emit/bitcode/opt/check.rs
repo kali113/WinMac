@@ -26,7 +26,7 @@ use std::collections::HashMap;
 
 use super::super::{Bin, Cast, Const, Inst, Op, Term, Ty, TypeDef, V, for_each_operand, pred};
 use super::group::{Did, Group, differs};
-use super::{Effect, MEET, Module, Tree, mask, signed};
+use super::{Effect, LANES, MEET, Module, Tree, mask, signed};
 
 /// The blocks run before [`run`] stops a program (loops whose count comes
 /// from made-up values run long).
@@ -135,6 +135,8 @@ pub(crate) struct Before {
     /// Its thread groups' runs, where it has any that hand something over.
     groups: Vec<Did>,
     size: [u32; 3],
+    /// See [`run_as`].
+    own: bool,
 }
 
 /// The groups run: the input, and whether the waves run last to first.
@@ -153,14 +155,15 @@ pub(crate) fn before(m: &mut Module, passes: u32, size: Option<[u32; 3]>) -> Bef
     let (shape, bytes, ssa) = (m.written_shape(), if armed() { m.write().len() } else { 0 }, ssa(m).err());
     let meets = passes & MEET != 0 && !m.meetings.is_empty();
     // (The smaller groups: one of 1024 threads takes seconds.)
-    let size = size.filter(|s| meets && s.iter().product::<u32>() <= 256);
+    let own = passes & LANES != 0;
+    let size = size.filter(|s| (meets || own) && s.iter().product::<u32>() <= 256);
     let groups = size.map_or(Vec::new(), |s| groups(m, s));
     if meets {
         m.optimise(MEET);
         m.meetings.clear();
     }
-    let runs = SEEDS.iter().map(|&s| run(m, s)).collect();
-    Before { shape, bytes, ssa, runs, groups, size: size.unwrap_or_default() }
+    let runs = SEEDS.iter().map(|&s| run_as(m, s, own)).collect();
+    Before { shape, bytes, ssa, runs, groups, size: size.unwrap_or_default(), own }
 }
 
 /// Compares `m` (after the passes) with what [`before`] found, and keeps the
@@ -177,12 +180,15 @@ pub(crate) fn after(m: &Module, before: Before, bitcode: &[u8], strict: bool) {
         ..Report::default()
     };
     for (n, (&seed, (want, cut))) in SEEDS.iter().zip(&before.runs).enumerate() {
-        let (got, cut_after) = run(m, seed);
+        let (got, cut_after) = run_as(m, seed, before.own);
         report.cut |= *cut || cut_after;
-        if &got != want || *cut != cut_after {
+        // (More blocks on the way, and a run ends earlier in the program.)
+        let n = if before.own && (*cut || cut_after) { want.len().min(got.len()) } else { usize::MAX };
+        let (want, got) = (&want[..n.min(want.len())], &got[..n.min(got.len())]);
+        if got != want || *cut != cut_after && n == usize::MAX {
             let at = want
                 .iter()
-                .zip(&got)
+                .zip(got)
                 .position(|(a, b)| a != b)
                 .unwrap_or(want.len().min(got.len()));
             report.differs = Some(format!(
@@ -566,6 +572,13 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
+    run_as(m, seed, false)
+}
+
+/// [`run`]; `own`: for comparing programs whose lanes go round work by themselves in one and not in the other
+/// ([`super::LANES`]). They meet again right behind it, so a wave operation is told the effects before it and not the blocks
+/// entered; which lanes it sees is for the whole groups to show ([`groups`]).
+fn run_as(m: &Module, seed: u64, own: bool) -> (Vec<Event>, bool) {
     let mut trace: Vec<Event> = Vec::new();
     if m.blocks.is_empty() {
         return (trace, false);
@@ -604,7 +617,7 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
     let mut path: Vec<usize> = Vec::new();
     for _ in 0..MAX_BLOCKS {
         let blk = &m.blocks[b];
-        lanes += 1;
+        lanes += u64::from(!own);
         // Joins take their values together, before any is assigned.
         let mut joined = Vec::with_capacity(blk.phis.len());
         for &p in &blk.phis {
