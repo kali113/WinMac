@@ -30,9 +30,11 @@ typedef struct {
 _Static_assert(sizeof(FGProjectParams) == 48, "metal motion layout");
 static id<MTLComputePipelineState> fg_project_pso, fg_synthesize_pso, fg_camera_pso, fg_risk_pso;
 static id<MTLComputePipelineState> fg_settle_pso; // nil unless WINMAC_METALFX_FG_SETTLE is on
+static id<MTLComputePipelineState> fg_around_pso; // its helper, there with it
 static id<MTLBuffer> fg_project_map, fg_project_camera;
 static id<MTLTexture> fg_project_depth, fg_project_motion;
 static BOOL fg_project_failed, fg_project_ready;
+static BOOL fg_project_no_depth; // the last picture's depth was not kept: the settle step does without
 static FGProjectParams fg_project_previous;
 
 static id<MTLTexture> fg_project_plane(id<MTLDevice> d, id<MTLTexture> src)
@@ -210,7 +212,7 @@ static BOOL fg_project_compile(id<MTLDevice> d)
             @"    if (p.x >= a.w || p.y >= a.h) return;\n"
             @"    float4 view = *camera;\n"
             @"    float2 center = float2(p) + 0.5f;\n"
-            @"    if (a.flags & 1u) {\n"
+            @"    if ((a.flags & 3u) == 1u) {\n" // 2: the settle step follows, which does not read this second half
             @"        float2 past = velocity(oldM, p, a);\n"
             @"        float2 r = atInfinity(center, velocity(m, p, a), view, a)\n"
             @"                       ? rotateEye(center, -view.y, view.z, a)\n"
@@ -371,7 +373,10 @@ static BOOL fg_project_compile(id<MTLDevice> d)
         fg_risk_pso = risk ? [d newComputePipelineStateWithFunction:risk error:&err] : nil;
         id<MTLFunction> settle = fg_settle_mode() ? [lib newFunctionWithName:@"wmSettle"] : nil;
         fg_settle_pso = settle ? [d newComputePipelineStateWithFunction:settle error:&err] : nil;
-        if (fg_settle_mode() && (!fg_settle_pso || fg_settle_pso.maxTotalThreadsPerThreadgroup < 128)) {
+        id<MTLFunction> around = fg_settle_mode() ? [lib newFunctionWithName:@"wmAround"] : nil;
+        fg_around_pso = around ? [d newComputePipelineStateWithFunction:around error:&err] : nil;
+        if (fg_settle_mode() && (!fg_settle_pso || fg_settle_pso.maxTotalThreadsPerThreadgroup < 128 ||
+                                 !fg_around_pso || fg_around_pso.maxTotalThreadsPerThreadgroup < 128)) {
             fprintf(stderr, "winmac_metal: FG settle unavailable: %s\n", err.localizedDescription.UTF8String ?: "shape");
             fg_settle_pso = nil;
         }
