@@ -76,12 +76,20 @@ impl RectDirect {
     }
 
     /// The pipeline for attachments of the formats `want`, or for the title's own (`None`), as
-    /// [`super::metal::MetalPipeline::handle_for`] has it.
+    /// [`super::metal::MetalPipeline::handle_for`] has it. `containers` gives the title's programs again, when one is
+    /// made.
     #[cfg(windows)]
-    pub(super) fn handle_for(&self, want: Option<[u64; 8]>, fragment: Option<&[u8]>, targets: &RenderTargets) -> Handle {
+    pub(super) fn handle_for(
+        &self,
+        want: Option<[u64; 8]>,
+        containers: impl FnOnce() -> Option<Vec<Vec<u8>>>,
+        targets: &RenderTargets,
+    ) -> Handle {
         let Some(want) = want else { return self.handle };
         let mut made = self.variants.lock().unwrap_or_else(|e| e.into_inner());
         *made.entry(want).or_insert_with(|| {
+            let Some(containers) = containers() else { return self.handle };
+            let fragment = containers.get(1).map(Vec::as_slice);
             let targets = RenderTargets { colors: want, ..*targets };
             let made = crate::metal::metal().map(|m| m.render_pipeline(Program::Vertex(&self.vertex), fragment, &targets, &[]));
             match made {

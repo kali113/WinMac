@@ -607,7 +607,7 @@ impl MetalPipeline {
     pub(crate) fn rect_handle_for(&self, attached: &[u64; 8]) -> Option<Handle> {
         let (direct, src) = (self.rect_direct.as_ref()?, self.variant_src.as_ref()?);
         let want = target_variants().then(|| retargeted(&src.targets.colors, attached)).flatten();
-        Some(direct.handle_for(want, src.containers.get(1).map(Vec::as_slice), &src.targets))
+        Some(direct.handle_for(want, || stage_containers(&self.stages, &self.layout), &src.targets))
     }
 
     /// A Metal pipeline for one compute shader, or vertex (or mesh) and
