@@ -773,6 +773,25 @@ impl Layout {
             + u64::from(self.axes()[0][(x % bw) as usize])
     }
 
+    /// For an addressable 2D layout: what each column of mip `mip` adds to
+    /// an element's byte offset, and each row (the rows' hold the mip's own
+    /// offset): their sum is [`Layout::offset`] in slice 0. For copies into
+    /// another tiled order (`crate::apple`).
+    pub(crate) fn axis_offsets(&self, mip: u32) -> (Vec<usize>, Vec<usize>) {
+        let m = &self.mips[mip as usize];
+        let n = u64::from(self.desc.element_bytes);
+        if self.desc.swizzle == Swizzle::LINEAR {
+            return (
+                (0..m.width).map(|x| (u64::from(x) * n) as usize).collect(),
+                (0..m.height).map(|y| (m.offset + u64::from(y) * u64::from(m.pitch) * n) as usize).collect(),
+            );
+        }
+        (
+            (0..m.width).map(|x| self.column(m, x) as usize).collect(),
+            (0..m.height).map(|y| (m.offset + self.row(m, y, 0)) as usize).collect(),
+        )
+    }
+
     /// The byte offsets inside a block of each coordinate, per axis, of an
     /// addressable tiled layout.
     fn axes(&self) -> &'static [Box<[u32]>; 3] {
