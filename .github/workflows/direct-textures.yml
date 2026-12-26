@@ -1,0 +1,23 @@
+# Questions about textures over shared memory. On a branch of its own, never part of a pull request.
+name: Direct textures
+on:
+  push:
+    branches: [ci/mac-direct-textures]
+permissions:
+  contents: read
+concurrency:
+  group: direct-textures
+  cancel-in-progress: true
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: swiftc -O probe/placed.swift -o placed && ./placed
