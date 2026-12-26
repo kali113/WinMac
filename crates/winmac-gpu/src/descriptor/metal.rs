@@ -3336,8 +3336,8 @@ fn texture_entry_of(
             } else {
                 format::mtl::R32_FLOAT
             };
-            let view = pt.view((view_format, kind, level, 1, slice, slices, 0))?;
-            return Some(Entry { gpu: 0, view: view.resource_id, metadata: 0 });
+            let view = pt.view_id((view_format, kind, level, 1, slice, slices, 0))?;
+            return Some(Entry { gpu: 0, view, metadata: 0 });
         }
     }
     // Single-sample RGB9E5_FLOAT textures are backed by R32_UINT so aliased
@@ -3355,8 +3355,8 @@ fn texture_entry_of(
         let swizzle = if unordered { 0 } else { srv_swizzle(format, 0x1688, no_alpha(t.console_format, format)) };
         if format != t.format || swizzle != 0 {
             let slices = if t.kind == 7 { 1 } else { t.depth_or_layers.max(1) };
-            let view = t.view((format, t.kind, 0, t.mips, 0, slices, swizzle))?;
-            return Some(Entry { gpu: 0, view: view.resource_id, metadata: 0 });
+            let view = t.view_id((format, t.kind, 0, t.mips, 0, slices, swizzle))?;
+            return Some(Entry { gpu: 0, view, metadata: 0 });
         }
         return Some(Entry { gpu: 0, view: t.resource_id, metadata: 0 });
     };
@@ -3447,7 +3447,7 @@ fn texture_entry_of(
     };
     let viewed = if dxgi == 0 { t.console_format } else { dxgi };
     let swizzle = if unordered { 0 } else { srv_swizzle(format, d[2], no_alpha(viewed, format)) };
-    let Some(view) = t.view((format, kind, level, levels, slice, slices, swizzle)) else {
+    let Some(view) = t.view_id((format, kind, level, levels, slice, slices, swizzle)) else {
         static VIEW_FAILS: AtomicU64 = AtomicU64::new(0);
         if VIEW_FAILS.fetch_add(1, Ordering::Relaxed) < 12 {
             tracing::warn!(
@@ -3478,7 +3478,7 @@ fn texture_entry_of(
             0
         }
     };
-    Some(Entry { gpu: 0, view: view.resource_id, metadata: u64::from(min_lod_bits) })
+    Some(Entry { gpu: 0, view, metadata: u64::from(min_lod_bits) })
 }
 
 /// A buffer view's entry: `len` bytes of title memory at `at`, as view

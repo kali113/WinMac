@@ -16,6 +16,7 @@ static int family;
 static int winmac_family(id gpu) { return family; }
 static id<MTLDevice> device;
 static MTLTextureUsage seen;
+static void tex_plain_apply(MTLTextureDescriptor *d) { (void)d; } // tests/plain-textures.sh
 static _Atomic long long placed_heaps, placed_heap_bytes;
 static void make_resident(id obj) { abort(); }
 static u64 hand_out(id obj) { abort(); }

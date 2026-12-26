@@ -336,6 +336,7 @@ static double pool_gib(NSMutableArray<id<MTLHeap>> *pool, int *n, double *used)
 // The alias pool's placement heaps alive now and their bytes (entry 21; WINMAC_METAL_ALIAS_SHARE).
 static _Atomic long long placed_heaps, placed_heap_bytes;
 static id<MTLBuffer> rt_diag_buf;
+static void view_pool_say(void);
 static void say_memory(const char *when)
 {
     int nt = 0, nr = 0, nb = 0;
@@ -350,6 +351,7 @@ static void say_memory(const char *when)
             mem_wrap / 1073741824.0, mem_buf / 1073741824.0, mem_tex / 1073741824.0, nt, gt, ut, nr, gr, ur, nb, gb, ub);
     if (atomic_load(&placed_heaps))
         fprintf(stderr, "winmac_metal: alias pool heaps %lld (%.2f GiB)\n", atomic_load(&placed_heaps), atomic_load(&placed_heap_bytes) / 1073741824.0);
+    view_pool_say();
     os_unfair_lock_lock(&residency_lock);
     u64 resident = residency.allocatedSize, count = residency.allocationCount;
     os_unfair_lock_unlock(&residency_lock);
@@ -3096,11 +3098,13 @@ struct release_args { u64 handle; };
 // Bumped whenever a heap-backed texture is released or a texture heap is
 // pruned, invalidating cached "heap too full" hints in `alloc_private_texture`.
 static _Atomic u64 tex_heap_free_gen = 1;
+#include "view-pool.h"
 
 static void conc_drop(u64 handle);
 static NTSTATUS release_handle(void *p)
 {
     struct release_args *a = p;
+    if (view_pool_release(a->handle)) return 0;
     conc_drop(a->handle);
     (void)ps_take(a->handle);
     shadowRelease(a->handle);
@@ -8775,6 +8779,8 @@ static MTLTextureUsage sanitize_texture_usage(MTLTextureUsage u, MTLPixelFormat 
     return u;
 }
 
+#include "plain-textures.h"
+
 struct placed_args { u64 op, heap, offset, size, align, type, format, width, height, depth, layers, levels, samples, usage, ok, handle, resource_id; };
 static NTSTATUS placed(void *p)
 {
@@ -8809,6 +8815,7 @@ static NTSTATUS placed(void *p)
         d.mipmapLevelCount = a->levels ? a->levels : 1;
         d.sampleCount = a->samples ? a->samples : 1;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = MTLStorageModePrivate;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
@@ -8847,6 +8854,7 @@ static NTSTATUS make_texture(void *p)
         d.sampleCount = a->samples ? a->samples : 1;
         const MTLTextureUsage kAtomic = (MTLTextureUsage)0x20;
         d.usage = sanitize_texture_usage((MTLTextureUsage)a->usage, d.pixelFormat, d.sampleCount);
+        tex_plain_apply(d);
         d.storageMode = (MTLStorageMode)a->storage;
         d.cpuCacheMode = MTLCPUCacheModeDefaultCache;
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
@@ -8960,16 +8968,21 @@ static NTSTATUS texture_region(void *p)
 
 // 14: a view of a texture in another format, type, range of levels and
 // slices, or channel order (`swizzle`: MTLTextureSwizzle red, green, blue,
-// alpha in bytes 0-3; 0 keeps the identity).
+// alpha in bytes 0-3; 0 keeps the identity). `ok` in: VIEW_ID_ONLY if the
+// resource id is all the caller uses (view-pool.h), else 0.
 struct view_args { u64 texture, format, type, level, levels, slice, slices, swizzle, ok, handle, resource_id; };
 static NTSTATUS make_view(void *p)
 {
     struct view_args *a = p;
+    int id_only = a->ok == VIEW_ID_ONLY;
+    a->ok = 0;
     @autoreleasepool {
         id<MTLTexture> t = OBJ(a->texture);
         MTLTextureSwizzleChannels s = MTLTextureSwizzleChannelsDefault;
         if (a->swizzle)
             s = MTLTextureSwizzleChannelsMake(a->swizzle & 0xff, a->swizzle >> 8 & 0xff, a->swizzle >> 16 & 0xff, a->swizzle >> 24 & 0xff);
+        if (id_only && (a->handle = view_pool_texture(t, (MTLPixelFormat)a->format, (MTLTextureType)a->type, NSMakeRange(a->level, a->levels),
+                                                      NSMakeRange(a->slice, a->slices), s, &a->resource_id))) { a->ok = 1; return 0; }
         id<MTLTexture> v = [t newTextureViewWithPixelFormat:(MTLPixelFormat)a->format textureType:(MTLTextureType)a->type
                                                      levels:NSMakeRange(a->level, a->levels)
                                                      slices:NSMakeRange(a->slice, a->slices)
@@ -8991,6 +9004,8 @@ struct buffer_view_args { u64 buffer, offset, width, format, bytes_per_texel, ok
 static NTSTATUS make_buffer_view(void *p)
 {
     struct buffer_view_args *a = p;
+    int id_only = a->ok == VIEW_ID_ONLY;
+    a->ok = 0;
     @autoreleasepool {
         id<MTLBuffer> b = OBJ(a->buffer);
         MTLTextureUsage usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
@@ -9003,6 +9018,7 @@ static NTSTATUS make_buffer_view(void *p)
                                                                                          width:a->width
                                                                                resourceOptions:b.resourceOptions
                                                                                          usage:usage];
+        if (id_only && (a->handle = view_pool_buffer(b, d, a->offset, a->width * a->bytes_per_texel, &a->resource_id))) { a->ok = 1; return 0; }
         id<MTLTexture> t = [b newTextureWithDescriptor:d offset:a->offset bytesPerRow:a->width * a->bytes_per_texel];
         if (!t && (usage & kAtomic)) {
             d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;

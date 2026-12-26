@@ -149,6 +149,21 @@ pub(crate) fn made() -> Option<&'static Metal> {
     METAL.get()?.as_ref()
 }
 
+/// mac, `WINMAC_METAL_VIEW_POOL=1` (off unless set; not measured on any Apple family yet): the views only heap entries
+/// name are places in Metal's texture view pools (macOS 26 or newer), not an object each
+/// (tools/metal/bridge/view-pool.h). Less processor work and memory where the title goes through many textures.
+#[cfg(windows)]
+pub(crate) fn view_pool_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_VIEW_POOL");
+        if on {
+            tracing::info!("WINMAC_METAL_VIEW_POOL=1: views for shaders are places in texture view pools where macOS has them (26 or newer)");
+        }
+        on
+    })
+}
+
 /// The Metal backend, made on first use; `None` when the bridge or the
 /// device is missing (said once, with why).
 pub(crate) fn metal() -> Option<&'static Metal> {
@@ -818,18 +833,19 @@ impl Metal {
         (desc.ok != 0).then_some(Object { handle: desc.handle, resource_id: desc.resource_id })
     }
 
-    /// A view of a texture (another format, type, levels, slices or
-    /// channel order).
     /// A typed buffer view: `width` texels of Metal pixel format `format`
     /// (`bytes` each) over buffer `buffer` from byte `offset` (16-byte
-    /// aligned).
+    /// aligned). For heap entries alone: its handle is for [`Self::release`] only ([`view_pool_on`]).
     pub(crate) fn buffer_view(&self, buffer: Handle, offset: u64, width: u64, format: u64, bytes: u64) -> Option<Object> {
-        let mut a = bridge::BufferViewArgs { buffer, offset, width, format, bytes_per_texel: bytes, ..Default::default() };
+        let ok = if view_pool_on() { bridge::VIEW_ID_ONLY } else { 0 };
+        let mut a = bridge::BufferViewArgs { buffer, offset, width, format, bytes_per_texel: bytes, ok, ..Default::default() };
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::BufferView, &mut a) };
         (a.ok != 0).then_some(Object { handle: a.handle, resource_id: a.resource_id })
     }
 
+    /// A view of a texture (another format, type, levels, slices or
+    /// channel order).
     pub(crate) fn texture_view(&self, mut desc: ViewArgs) -> Option<Object> {
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::View, &mut desc) };
