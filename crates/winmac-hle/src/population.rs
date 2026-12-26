@@ -14,14 +14,16 @@
 //! own value over it as it starts and again later in a run. The value
 //! found there is taken as the title's own, and the title's own times the
 //! switch is put in its place whenever the title stored again
-//! ([`DetailHold`], looked at sixty times a second by [`hold_detail`]). No
-//! title code is changed for it.
+//! ([`DetailHold`], looked at sixty times a second by [`hold_detail`], or
+//! at the input poll with `WINMAC_DETAIL_WITH_INPUT=1`). No title code is
+//! changed for it.
 //!
 //! Each switch is a part of 1 (`0.5`) or a percentage (`50%`); unset, empty
 //! or out of range leaves the title's own.
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 const MAX_DENSITY_SCALE: f32 = 1.5;
 const DRAW_SCALE_RANGE: (f32, f32) = (0.2, 1.5);
@@ -239,6 +241,51 @@ impl DetailHold {
     }
 }
 
+/// The hold while the game runs: what [`hold_detail`]'s thread and the input poll look with.
+struct Held {
+    at: usize,
+    launched: f32,
+    hold: DetailHold,
+    said: u32,
+}
+
+impl Held {
+    /// One look at the title's value, written over if it should be another.
+    fn look(&mut self) {
+        // SAFETY: `hold_detail`'s caller's global; read and written as the 32 bits the title stores.
+        let found = f32::from_bits(unsafe { (self.at as *const u32).read_volatile() });
+        if let Some(want) = self.hold.look(found, detail_scale(self.launched)) {
+            // SAFETY: as above.
+            unsafe { (self.at as *mut u32).write_volatile(want.to_bits()) };
+            if self.said < 16 {
+                self.said += 1;
+                tracing::info!("draw distance: the world detail scale set to {want} (the title had stored {found})");
+            }
+        }
+    }
+}
+
+/// `WINMAC_DETAIL_WITH_INPUT=1`: the hold, for the input poll to look with.
+static SHARED: Mutex<Option<Held>> = Mutex::new(None);
+/// Looks the input poll made.
+static BESIDE: AtomicU32 = AtomicU32::new(0);
+
+/// Called at every poll of the title's input (125 a second): with `WINMAC_DETAIL_WITH_INPUT=1` the
+/// look of [`hold_detail`]'s thread, which then sleeps on. Nothing without the switch.
+pub fn look_beside_input() {
+    if let Some(held) = &mut *SHARED.lock().unwrap_or_else(|e| e.into_inner()) {
+        held.look();
+        BESIDE.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The thread's looks: sixty times a second while nobody else looks; twice a second, to see that they
+/// still do, while the input poll does. `seen` is [`BESIDE`] at the look before.
+fn detail_sleep(seen: &mut u32, now: u32) -> Duration {
+    let beside = std::mem::replace(seen, now) != now;
+    Duration::from_millis(if beside { 500 } else { 16 })
+}
+
 /// Holds the `f32` at `at` (the title's world detail distance scale, in the mapped image) at
 /// the title's own value times `launched`, or what the settings menu asks for in its place
 /// ([`ask_detail`]), for the rest of the run, from a thread that looks sixty times a second.
@@ -247,23 +294,25 @@ impl DetailHold {
 /// `at` is a readable and writable, aligned `f32` of the title's that lives as long as the
 /// process.
 pub unsafe fn hold_detail(at: usize, launched: f32) {
-    let spawned = std::thread::Builder::new().name("winmac-detail".into()).spawn(move || {
-        let mut hold = DetailHold::default();
-        let mut said = 0u32;
-        loop {
-            // SAFETY: the caller's global; read and written as the 32 bits the title stores.
-            let found = f32::from_bits(unsafe { (at as *const u32).read_volatile() });
-            if let Some(want) = hold.look(found, detail_scale(launched)) {
-                // SAFETY: as above.
-                unsafe { (at as *mut u32).write_volatile(want.to_bits()) };
-                if said < 16 {
-                    said += 1;
-                    tracing::info!("draw distance: the world detail scale set to {want} (the title had stored {found})");
+    let mut held = Held { at, launched, hold: DetailHold::default(), said: 0 };
+    let spawned = if std::env::var_os("WINMAC_DETAIL_WITH_INPUT").is_some_and(|v| v == "1") {
+        tracing::info!("WINMAC_DETAIL_WITH_INPUT=1: the draw distance is held from the input poll");
+        *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+        std::thread::Builder::new().name("winmac-detail".into()).spawn(|| {
+            let mut seen = 0;
+            loop {
+                if let Some(held) = &mut *SHARED.lock().unwrap_or_else(|e| e.into_inner()) {
+                    held.look();
                 }
+                std::thread::sleep(detail_sleep(&mut seen, BESIDE.load(Ordering::Relaxed)));
             }
-            winmac_gpu::pause::sleep(std::time::Duration::from_millis(16));
-        }
-    });
+        })
+    } else {
+        std::thread::Builder::new().name("winmac-detail".into()).spawn(move || loop {
+            held.look();
+            winmac_gpu::pause::sleep(Duration::from_millis(16));
+        })
+    };
     if let Err(e) = spawned {
         tracing::warn!("draw distance: the hold's thread did not start ({e}): WINMAC_DRAW_SCALE and the menu's distance do nothing");
     }
@@ -343,6 +392,29 @@ mod tests {
         // Another value of the title's own is followed.
         assert_eq!(h.look(2.0, 0.5), Some(1.0));
         assert_eq!(h.look(1.0, 0.5), None);
+    }
+
+    #[test]
+    fn the_input_poll_takes_the_holds_looks_over() {
+        // No hold asked for: nothing is looked at.
+        look_beside_input();
+        let global = AtomicU32::new(1f32.to_bits());
+        let value = || f32::from_bits(global.load(Ordering::Relaxed));
+        *SHARED.lock().unwrap() = Some(Held { at: global.as_ptr() as usize, launched: 0.5, hold: DetailHold::default(), said: 0 });
+        look_beside_input();
+        assert_eq!(value(), 0.5);
+        // The title stores its own again.
+        global.store(2f32.to_bits(), Ordering::Relaxed);
+        look_beside_input();
+        *SHARED.lock().unwrap() = None;
+        assert_eq!(value(), 1.0);
+        assert!(BESIDE.load(Ordering::Relaxed) >= 2);
+        // The thread sleeps on while looks come, and takes over once they stop.
+        let mut seen = 0;
+        assert_eq!(detail_sleep(&mut seen, 0).as_millis(), 16);
+        assert_eq!(detail_sleep(&mut seen, 2).as_millis(), 500);
+        assert_eq!(detail_sleep(&mut seen, 64).as_millis(), 500);
+        assert_eq!(detail_sleep(&mut seen, 64).as_millis(), 16);
     }
 
     #[test]
