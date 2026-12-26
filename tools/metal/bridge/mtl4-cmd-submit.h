@@ -131,6 +131,7 @@ static MTL4RenderPassDescriptor *mtl4_make_render_pass_desc(
     pass.renderTargetWidth = (NSUInteger)o[48];
     pass.renderTargetHeight = (NSUInteger)o[49];
     pass.defaultRasterSampleCount = o[50] ? (NSUInteger)o[50] : 1;
+    if (small_tiles(o[48], o[49])) pass.tileWidth = pass.tileHeight = 16;
     if (o[51] > 1) pass.renderTargetArrayLength = (NSUInteger)o[51];
     return pass;
 }
