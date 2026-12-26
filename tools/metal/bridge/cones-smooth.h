@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // WINMAC_CONES_SMOOTH (K_SMOOTH_CONES): the title's contact darkening (its "screen-space bent cones") looks in two directions
 // a pixel, other ones each frame, and leaves the noise to its averaging over frames. The road a moving car has just left,
 // or the ground at a walking person's feet, has no frames before it, so the noise shows there as dark specks. Right after

@@ -4,6 +4,8 @@
 //! the user's cache directory (outside the repository).
 
 mod census;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod code_sites;
 mod gi_ultra;
 #[cfg(windows)]
 mod first_person_fov;
@@ -12,6 +14,8 @@ mod discovery;
 #[cfg(windows)]
 mod hooks;
 mod inspect;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod instance_table;
 mod mods;
 // The title's mip streaming replaced whole (`WINMAC_MIPS_ON_CARD`).
 #[cfg(windows)]
@@ -20,9 +24,13 @@ mod mips;
 mod prebuild;
 #[cfg(windows)]
 mod rain;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod rain_volume;
 mod replay;
 mod run;
 mod shader;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod slot_lock;
 #[cfg(windows)]
 mod pager;
 #[cfg(windows)]
@@ -31,10 +39,8 @@ mod subrender;
 mod tables;
 #[cfg(any(windows, target_os = "macos"))]
 mod translate;
-mod handle_table;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod fence_sleep;
-mod title_fixes;
 #[cfg(windows)]
 mod weather;
 
