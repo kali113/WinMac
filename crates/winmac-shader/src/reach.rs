@@ -179,6 +179,10 @@ pub struct Dispatch<'a> {
     pub groups: Option<[u32; 3]>,
 }
 
+/// The most groups in each dimension of a dispatch the GPU counts: in x what
+/// the host's clamp lets through at its widest (the title's tile passes ask
+/// for 67,440 at 2560x1440), 65,535 in the others.
+pub const MOST_GROUPS: [u32; 3] = [1 << 20, 65_535, 65_535];
 /// Most heap slots one access is followed to; an index that may be more is
 /// [`Where::Any`].
 pub const MAX_SLOTS: u32 = 64;
@@ -321,8 +325,7 @@ impl Reach {
         for &n in &self.nodes {
             let at = |i: u32| out[i as usize];
             let dim = |c: u8| usize::from(c.min(2));
-            // The most groups a dispatch the GPU counts may have in a dimension.
-            let groups = |c: u8| d.groups.map_or(65_535, |g| g[dim(c)]).max(1);
+            let groups = |c: u8| d.groups.unwrap_or(MOST_GROUPS)[dim(c)].max(1);
             let span = match n {
                 Node::Const(x) => Span::one(x),
                 Node::User(i) => Span::one(d.user.get(i as usize).copied().unwrap_or(0)),
@@ -590,8 +593,8 @@ mod tests {
         assert_eq!(one(&[0x1000, 7], Some([4, 1, 1])), Where::Title { from: 0x7_0000_1000, to: 0x7_0000_1000 + 32 * 16 });
         // The range runs across a 4 GiB line: the low dword may be anything.
         assert_eq!(one(&[0xFFFF_FF00, 7], Some([4, 1, 1])), Where::Any(why::WRAPS));
-        // The GPU says how many groups: at most 65,535.
-        assert_eq!(one(&[0x1000, 7], None), Where::Title { from: 0x7_0000_1000, to: 0x7_0000_1000 + 65_535 * 8 * 16 });
+        // The GPU says how many groups: as many as the host lets through.
+        assert_eq!(one(&[0x1000, 7], None), Where::Title { from: 0x7_0000_1000, to: 0x7_0000_1000 + (1 << 20) * 8 * 16 });
     }
 
     #[test]

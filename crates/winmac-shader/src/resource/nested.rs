@@ -15,7 +15,7 @@
 //! later pass reads; the sampler is the one lane's the outer loop picked, the same through every inner pass; and as
 //! for [`width`](super::width), [`Tracer::waterfall`] and [`Tracer::retries_the_rest`] prove which lanes a pass serves.
 //!
-//! Adapted from work by alexesprit (GPL-3.0-or-later).
+//! Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 
 use super::{Resources, Role, Site, Source, Term, Tracer, Waterfall};
 use crate::gfx10::{Fields, Operand};

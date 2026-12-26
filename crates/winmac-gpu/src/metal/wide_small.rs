@@ -141,6 +141,22 @@ mod tests {
         desc
     }
 
+    /// Atomic usage asked for a texture of 8 or 16 bits a texel that is not
+    /// kept wide is left out only with the switch on.
+    #[test]
+    fn usage_asked_for_a_small_texture_changes_only_with_the_switch() {
+        const R8_SINT: u32 = 64;
+        const R16_SINT: u32 = 59;
+        for format in [R8_SINT, R16_SINT] {
+            for on in [false, true] {
+                FORCED.set(Some(on));
+                let made = crate::metal::texture::described(&mask(format, |_| ()), 0x20).expect("a texture");
+                assert_eq!(made.usage & 0x20 != 0, !on, "{format}, switch {on}");
+            }
+        }
+        FORCED.set(None);
+    }
+
     #[test]
     fn only_small_unsigned_textures_programs_write_are_kept_wide() {
         for format in [R8_UINT, R16_UINT] {

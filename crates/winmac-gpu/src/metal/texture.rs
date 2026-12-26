@@ -2236,7 +2236,7 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
     let mut usage = usage_for(desc) | more | upfront_write;
     // mac (`WINMAC_METAL_SMALL_ATOMICS`): `more` can come from a texture kept wide at this memory; one of 8 or 16 bits
     // a texel has no atomic usage.
-    if matches!(format::texel_bytes(format), Some(1 | 2)) {
+    if super::wide_small::on() && matches!(format::texel_bytes(format), Some(1 | 2)) {
         usage &= !0x20;
     }
     if !format::shader_writable(format) {

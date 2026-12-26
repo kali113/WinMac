@@ -20,7 +20,7 @@
 //! entry and each later one those the passes before left ([`Tracer::retries_the_rest`]); and the same descriptor is
 //! also read by 1D image loads, and by nothing else, which is what tells the translation the kind of view to size.
 //!
-//! Adapted from work by alexesprit (GPL-3.0-or-later).
+//! Adapted from earlier GPL-3.0-or-later projects (see NOTICE).
 
 use super::{Resources, Role, Site, Source, Tracer, Waterfall};
 use crate::gfx10::{Fields, Operand};

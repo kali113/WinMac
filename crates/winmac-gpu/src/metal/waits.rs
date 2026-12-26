@@ -455,6 +455,40 @@ mod tests {
         assert_eq!(run(0x40_0000, 0x41_0000), [1, 1, 2]);
     }
 
+    /// A job the GPU counts may run more than 65,535 groups in x (67,440 for
+    /// the title's tile passes at 2560x1440): what the last of them read
+    /// keeps its wait too.
+    #[test]
+    fn the_last_groups_of_a_wide_job_keep_their_wait() {
+        assert!(crate::indirect::widest() <= winmac_shader::reach::MOST_GROUPS[0], "the clamp lets no more through");
+        // Four bytes at the pointer in its first two dwords plus four a group.
+        let mut wide = reach();
+        wide.nodes = vec![Node::User(0), Node::User(1), Node::Group(0), Node::Const(4), Node::Bin(winmac_shader::reach::Bin::Mul, 2, 3), Node::Const(0)];
+        wide.accesses = vec![Access { write: false, kind: Kind::Buffer, place: Place::Title(0, 1), span: Some((4, 4)) }];
+        let r = reach();
+        let run = |group: u32| {
+            walked(|s| {
+                job(s, Some(&r), 0x2000_0000 + group * 4, 0x30_0000);
+                s.barrier();
+                s.dispatch(9, [1, 1, 1], (3, 4), &[0; 16], [1, 1, 1]);
+                let bound = Bound {
+                    program: "00000000000000cd",
+                    reach: Some(&wide),
+                    user: &[0x2000_0000, 0],
+                    groups: None,
+                    root: &|_| None,
+                    heap: None,
+                    arguments: &[],
+                };
+                let word = s.last_word();
+                s.jobs.add(word, &bound, |_| None);
+            })
+        };
+        assert_eq!(run(100), [1, 2, 1]);
+        assert_eq!(run(67_000), [1, 2, 1], "past group 65,535");
+        assert_eq!(run(1 << 20), [1, 1, 2], "past every group");
+    }
+
     /// Jobs of a stream put behind another's are found, one with no reach
     /// keeps its wait, and so does work the walk was not told of.
     #[test]
