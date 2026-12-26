@@ -9197,9 +9197,10 @@ static NTSTATUS set_thread_qos(void *p)
         );
         a->rt_kr = (u64)(int64_t)kr;
         if (kr == KERN_SUCCESS) ok = 1;
-    } else if (!ok) {
+    } else if (!ok && a->qos_class != 0 && a->qos_class != QOS_CLASS_DEFAULT) {
         thread_precedence_policy_data_t prec;
-        prec.importance = 31;
+        prec.importance = (a->qos_class > QOS_CLASS_DEFAULT) ? 31
+            : (a->qos_class <= QOS_CLASS_BACKGROUND) ? -31 : -15;
         kern_return_t kr = thread_policy_set(
             pthread_mach_thread_np(pthread_self()),
             THREAD_PRECEDENCE_POLICY,
