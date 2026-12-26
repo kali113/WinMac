@@ -513,6 +513,8 @@ fn pump(s: &mut State) -> u32 {
             let has_commands = !segment.stream.is_empty();
             if step_barrier(any_commands, &mut pending_barrier, need_barrier, has_commands) {
                 batch_words.barrier();
+            } else if any_commands && has_commands && super::pass_waits::mode() != 0 {
+                batch_words.boundary();
             }
             if has_commands {
                 // Depth/stencil textures with compute-writable twins: bring the side

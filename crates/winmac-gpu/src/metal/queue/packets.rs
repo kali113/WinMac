@@ -1,11 +1,12 @@
 use super::{Arc, Segment};
-use crate::metal::Stream;
+use crate::metal::{Stream, pass_waits::BOUNDARY};
 
 enum Part {
     Recorded(Arc<Segment>),
     Resolved(Vec<u64>),
     Sealed(Box<Stream>),
     Barrier,
+    Boundary,
 }
 
 impl Part {
@@ -15,6 +16,7 @@ impl Part {
             Self::Resolved(words) => words,
             Self::Sealed(stream) => stream.words(),
             Self::Barrier => &[Stream::BARRIER_WORD],
+            Self::Boundary => &BOUNDARY,
         }
     }
 }
@@ -53,6 +55,16 @@ impl Packet {
             self.flat.push(Stream::BARRIER_WORD);
         }
         self.size += 1;
+    }
+
+    /// `WINMAC_MTL4_PASS_WAITS`: another submission's work follows ([`BOUNDARY`]).
+    pub(super) fn boundary(&mut self) {
+        if let Some(parts) = &mut self.parts {
+            parts.push(Part::Boundary);
+        } else {
+            self.flat.extend_from_slice(&BOUNDARY);
+        }
+        self.size += BOUNDARY.len();
     }
 
     pub(super) fn segment(&mut self, segment: &Arc<Segment>) {
@@ -132,6 +144,7 @@ impl Packet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::metal::stream::Kind;
 
     #[test]
     fn single_sealed_segment_borrows_its_recording() {
@@ -168,6 +181,7 @@ mod tests {
         let mut expected = upload.sealed().to_vec();
         expected.extend_from_slice(segment.stream.words());
         expected.extend_from_slice(&[Stream::BARRIER_WORD, 21, 22, Stream::BARRIER_WORD, 23]);
+        expected.extend_from_slice(&[Kind::Barrier as u64 | 2 << 16, 1 << 10, 24]);
         for first in [false, true] {
             for second in [false, true] {
                 let mut packet = Packet::new(first);
@@ -179,6 +193,8 @@ mod tests {
                 next.resolved(vec![21, 22]);
                 next.barrier();
                 next.resolved(vec![23]);
+                next.boundary();
+                next.resolved(vec![24]);
                 packet.join(next);
                 assert_eq!(packet.len(), expected.len());
                 assert_eq!(packet.payload(&mut scratch), expected);

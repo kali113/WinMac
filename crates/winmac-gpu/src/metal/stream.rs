@@ -517,7 +517,8 @@ impl Stream {
 
     /// Stage- and visibility-scoped barrier (2-word `K_BARRIER`):
     /// bits 0..3 = before stages (1=dispatch, 2=blit, 4=accel, 8=render),
-    /// bits 4..7 = after stages, bit 8 = device cache visibility (1=Device, 0=None).
+    /// bits 4..7 = after stages, bit 8 = device cache visibility (1=Device, 0=None),
+    /// bits 9 and 10 = what vertex work waits for (`super::pass_waits`).
     #[track_caller]
     pub(crate) fn barrier_scoped(&mut self, flags: u64) {
         if !self.last_barrier {
@@ -532,7 +533,7 @@ impl Stream {
     pub(crate) fn barrier_held(&mut self, flags: u64) {
         if let Some(at) = self.held {
             // The one held also covers these stages and this visibility.
-            self.words[at + 1] |= flags;
+            self.words[at + 1] = super::pass_waits::merged(self.words[at + 1], flags);
             return;
         }
         // Recorded as [`Stream::push`] does, without ending the run: it may be taken out again.
