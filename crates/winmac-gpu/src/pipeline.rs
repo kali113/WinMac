@@ -1877,7 +1877,7 @@ mod tests {
         for size in [0, bytes.len() - 1, bytes.len() + 1] {
             std::fs::write(&path, vec![0; size]).unwrap();
             let shader = Shader::new("pixel", bytes);
-            spill_to(dir.path(), &shader, &full);
+            spill_to(dir.path(), None, &shader, &full);
             assert_eq!(shader.spilled.get(), Some(&full));
             assert!(shader.container.lock().unwrap().is_empty());
             assert_eq!(crate::read_file(&path).unwrap(), bytes, "old length {size}");
