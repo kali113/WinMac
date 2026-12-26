@@ -1788,14 +1788,16 @@ static NTSTATUS submit_mtl4_impl(struct submit_args *a) API_AVAILABLE(macos(26.0
                 break;
             case K_RASTER:
                 if (len != 8 || !r4) { ok = 0; break; }
-                if (!cur_has_raster || memcmp(cur_raster, o, sizeof(cur_raster)) != 0) {
+                {
+                    unsigned set = raster_to_set(cur_has_raster, cur_raster, o);
+                    if (!set) break;
                     memcpy(cur_raster, o, sizeof(cur_raster));
                     cur_has_raster = 1;
-                    [r4 setCullMode:(MTLCullMode)o[0]];
-                    [r4 setFrontFacingWinding:(MTLWinding)o[1]];
-                    [r4 setTriangleFillMode:(MTLTriangleFillMode)o[2]];
-                    [r4 setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
-                    [r4 setDepthClipMode:(MTLDepthClipMode)o[6]];
+                    if (set & RASTER_CULL) [r4 setCullMode:(MTLCullMode)o[0]];
+                    if (set & RASTER_WINDING) [r4 setFrontFacingWinding:(MTLWinding)o[1]];
+                    if (set & RASTER_FILL) [r4 setTriangleFillMode:(MTLTriangleFillMode)o[2]];
+                    if (set & RASTER_BIAS) [r4 setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
+                    if (set & RASTER_CLIP) [r4 setDepthClipMode:(MTLDepthClipMode)o[6]];
                 }
                 break;
             case K_VIEWPORTS: {
