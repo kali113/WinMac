@@ -2391,9 +2391,10 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
             // SAFETY: a plain priority change on our own worker thread.
             unsafe {
                 use windows::Win32::System::Threading::{
-                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY, THREAD_PRIORITY_BELOW_NORMAL,
                 };
-                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                let level = crate::thread_order::given(THREAD_PRIORITY_BELOW_NORMAL.0);
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(level));
             }
             while let Some(batch) = ASYNC_REAP.take_batch() {
                 reap_batch(

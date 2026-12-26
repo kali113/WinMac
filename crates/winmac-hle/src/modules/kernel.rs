@@ -383,6 +383,17 @@ pub extern "system" fn SuspendThread(thread: *mut c_void) -> u32 {
     host::suspend_thread(thread)
 }
 
+/// As asked; with `WINMAC_THREAD_ORDER=1` the title's threads are ranked by who waits on whom instead
+/// ([`winmac_gpu::thread_order`]).
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    host::set_thread_priority(thread, winmac_gpu::thread_order::given(priority))
+}
+
+/// The thread's priority; with `WINMAC_THREAD_ORDER=1`, one that gives the thread the rank it has when it is put back.
+pub extern "system" fn GetThreadPriority(thread: *mut c_void) -> i32 {
+    winmac_gpu::thread_order::asked(host::thread_priority(thread))
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -416,6 +427,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(TerminateProcess),
             hle_export!(SetUnhandledExceptionFilter),
             hle_export!(SuspendThread),
+            hle_export!(SetThreadPriority),
+            hle_export!(GetThreadPriority),
         ],
     }
 }
@@ -584,6 +597,14 @@ mod host {
         }
         host!("kernel32.dll", "SuspendThread": extern "system" fn(*mut c_void) -> u32)(thread)
     }
+
+    pub(super) fn set_thread_priority(thread: *mut c_void, priority: i32) -> i32 {
+        host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32)(thread, priority)
+    }
+
+    pub(super) fn thread_priority(thread: *mut c_void) -> i32 {
+        host!("kernel32.dll", "GetThreadPriority": extern "system" fn(*mut c_void) -> i32)(thread)
+    }
 }
 
 #[cfg(not(windows))]
@@ -653,11 +674,36 @@ mod host {
     pub(super) fn suspend_thread(_: *mut c_void) -> u32 {
         0
     }
+
+    pub(super) fn set_thread_priority(_: *mut c_void, _: i32) -> i32 {
+        1
+    }
+
+    pub(super) fn thread_priority(_: *mut c_void) -> i32 {
+        0
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the switch off a thread gets the priority the title asks for, and the title reads it back.
+    #[test]
+    #[cfg(windows)]
+    fn a_priority_reads_back_as_asked() {
+        use windows_sys::Win32::System::Threading::GetCurrentThread;
+        std::thread::spawn(|| {
+            for asked in [-2, -1, 0, 1, 2] {
+                // SAFETY: the pseudo-handle of the calling thread.
+                let this = unsafe { GetCurrentThread() };
+                assert_ne!(SetThreadPriority(this, asked), 0);
+                assert_eq!(GetThreadPriority(this), asked);
+            }
+        })
+        .join()
+        .unwrap();
+    }
 
     /// A thread of ours (started outside any title image) is not stopped
     /// when the title asks to suspend it.
