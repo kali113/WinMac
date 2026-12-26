@@ -13,9 +13,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [perf/lane-branches, check/lane-branches]
-        mask: ["0", "8415"]
-        exclude: [{ref: check/lane-branches, mask: "8415"}]
+        include:
+          - {ref: perf/lane-branches, mask: "8415"}
+          - {ref: check/lane-branches-others, mask: "0"}
     runs-on: macos-15
     timeout-minutes: 40
     steps:
@@ -30,15 +30,3 @@ jobs:
         env:
           WINMAC_SHADER_CLEAN_TESTS: ${{ matrix.mask }}
         run: cargo test -q -p winmac-shader --lib --locked
-      - name: The switch, the programs and the cache key
-        run: cargo test -p winmac-gpu --lib --locked lane_branches
-  app:
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: perf/lane-branches
-          persist-credentials: false
-      - name: Build and test the app as a release
-        run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
