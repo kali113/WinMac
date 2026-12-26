@@ -104,7 +104,7 @@ clock_table() {
         }' "$1" "$2" | sort -rn | awk '
         $1 < 0 { printf "  %d threads; %d started and %d ended in between. All together %.0f %% of a core: own code %.0f %%, system calls %.0f %%.\n", $2, $3, $4, all, u, s; next }
         { all += $1; u += $2; s += $3
-          if (NR <= 20 && $1 >= 0.5) { a = $1; b = $2; c = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); printf "%8.1f %%  own code %5.1f %%  system %5.1f %%%s\n", a, b, c, $0 == "" ? "" : "  " $0 } }'
+          if (NR <= 20 && $1 >= 0.5) { a = $1; b = $2; c = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); printf "%8.1f %%  own code %5.1f %%  system %5.1f %%%s\n", a, b, c, (($0 == "") ? "" : "  " $0) } }'
 }
 
 # Per second, from the first and the last of the two looks top takes: context switches, wakeups of an idle core, system calls.
