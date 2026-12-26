@@ -8,6 +8,9 @@ linker = "tools/macos/gnullvm-cc.sh"
 # macOS ARM64EC cross build for native ARM64 Wine (see docs/macos-arm64.md).
 [target.arm64ec-pc-windows-msvc]
 linker = "tools/macos/arm64ec-lld-link.sh"
+# This program only ever runs on Apple silicon: what every M chip has, above all atomic instructions of one step.
+# C sources get the same from tools/macos/arm64ec-cc.sh.
+rustflags = ["-C", "target-cpu=apple-m1"]
 
 [env]
 # C sources of dependencies (mimalloc) for the Windows target: the same Homebrew clang and mingw-w64 runtime the

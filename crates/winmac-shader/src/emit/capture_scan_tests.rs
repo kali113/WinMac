@@ -332,7 +332,9 @@ fn halves_scan() {
 /// without and with the passes, whether the module is in SSA form, and
 /// whether it does what it did on made-up inputs. One line per program to
 /// `CAPTURE_SCAN_OUT`; totals by stage printed. Usage as [`capture_scan`],
-/// with `capture_scan::shader_clean_scan`; `CAPTURE_SCAN_THREADS` (default 4).
+/// with `capture_scan::shader_clean_scan`; `CAPTURE_SCAN_THREADS` (default 4),
+/// `CAPTURE_SCAN_PASSES` (a mask, default every pass that runs unnamed),
+/// `CAPTURE_SCAN_PART` (`<k>/<n>`: the k-th of n parts).
 #[test]
 #[ignore]
 fn shader_clean_scan() {
@@ -353,6 +355,12 @@ fn shader_clean_scan() {
         .filter(|p| p.extension().is_some_and(|x| x == "cdxil"))
         .collect();
     files.sort();
+    let number = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse::<u32>().ok());
+    let passes = number("CAPTURE_SCAN_PASSES").unwrap_or(crate::emit::clean::ALL);
+    if let Some((k, n)) = std::env::var("CAPTURE_SCAN_PART").ok().as_deref().and_then(|v| v.split_once('/')) {
+        let (k, n): (usize, usize) = (k.parse().unwrap(), n.parse().unwrap());
+        files = files.into_iter().skip(k - 1).step_by(n).collect();
+    }
     let next = AtomicUsize::new(0);
     let lines = Mutex::new(Vec::<(String, String)>::new());
     let tally = Mutex::new(BTreeMap::<String, [usize; 8]>::new());
@@ -376,7 +384,7 @@ fn shader_clean_scan() {
                         let r = catch_unwind(AssertUnwindSafe(|| {
                             check::arm(true);
                             let options = crate::emit::Options {
-                                shader_clean: crate::emit::clean::ALL,
+                                shader_clean: passes,
                                 ..run_options(&hash)
                             };
                             let t = crate::emit::translate_with(&bytes, options);

@@ -5,10 +5,12 @@ members = ["crates/*", "apps/*", "xtask"]
 exclude = ["tests/fixtures"]
 
 [workspace.package]
-version = "0.1.18"
+version = "0.1.19"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
+authors = ["sahib453 and the WinMac contributors"]
+repository = "https://github.com/sahib453/WinMac"
 publish = false
 
 [workspace.dependencies]

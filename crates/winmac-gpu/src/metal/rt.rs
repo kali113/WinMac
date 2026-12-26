@@ -801,9 +801,17 @@ const FLOAT3: u64 = 30;
 
 /// `MTLAccelerationStructureUsagePreferFastBuild` (2), for D3D12's `PREFER_FAST_BUILD` (8), and
 /// under `WINMAC_METAL_RT_REFIT` `MTLAccelerationStructureUsageRefit` (1) for a bottom level's
-/// `ALLOW_UPDATE` (1), and under `WINMAC_METAL_RT_TOP_REFIT` for every top level.
+/// `ALLOW_UPDATE` (1), and under `WINMAC_METAL_RT_TOP_REFIT` for every top level; [`fast_built`] on top.
 fn usage(flags: u32, top: bool) -> u64 {
-    usage_with(flags, top, if cfg!(test) { 0 } else { crate::mac_switches::metal_rt_fast_trace() }) | u64::from(top && top_refits() > 0)
+    let (trace, build) =
+        if cfg!(test) { (0, 0) } else { (crate::mac_switches::metal_rt_fast_trace(), crate::mac_switches::metal_rt_fast_build()) };
+    fast_built(usage_with(flags, top, trace), top, build) | u64::from(top && top_refits() > 0)
+}
+
+/// `usage` under `WINMAC_METAL_RT_FAST_BUILD` = `fast`: `MTLAccelerationStructureUsagePreferFastBuild` (2) for a bottom level
+/// without refits (1), and (2) for one with them too. Not beside `PreferFastIntersection` (16), which asks for the opposite.
+fn fast_built(usage: u64, top: bool, fast: u8) -> u64 {
+    if !top && usage & 16 == 0 && fast >= if usage & 1 != 0 { 2 } else { 1 } { usage | 2 } else { usage }
 }
 
 /// `WINMAC_METAL_RT_TOP_REFIT`: at most so many refits of a top level in a row, then a full build (0: every build is full).
@@ -2832,6 +2840,9 @@ mod tests {
         assert_eq!(usage_with(4 | 8, false, 2), 16);
         assert_eq!(usage_with(4 | 1, false, 2), 0, "one the title updates keeps its build");
         assert_eq!(usage_with(8, false, 2), 2);
+        for (usage, top, fast, want) in [(0, false, 0, 0), (0, false, 1, 2), (1, false, 1, 1), (1, false, 2, 3), (0, true, 2, 0), (16, false, 2, 16), (2, false, 1, 2)] {
+            assert_eq!(fast_built(usage, top, fast), want, "usage {usage} top {top} fast {fast}");
+        }
     }
 
     #[test]
