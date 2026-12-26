@@ -48,6 +48,9 @@ pub(crate) mod rain_layer;
 // `WINMAC_RAY_TILE_SORT`: the buffers the sorted lists of the ray-traced light's tiles go to.
 #[cfg(windows)]
 pub(crate) mod ray_tiles;
+// `WINMAC_CHARACTER_GRAPH`: the buffers of the characters' network in two jobs.
+#[cfg(windows)]
+pub(crate) mod character_graph;
 #[cfg(all(test, windows))]
 mod tests;
 

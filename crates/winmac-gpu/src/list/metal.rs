@@ -41,6 +41,7 @@ use winmac_shader::emit::root::{ParamKind, Visibility};
 use winmac_shader::native::RootType;
 
 mod ray_tiles;
+pub(crate) mod character_graph;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
@@ -245,6 +246,8 @@ pub(crate) struct Segment {
     pub(crate) wire_resolve: Option<crate::metal::wire_overlay::Target>,
     /// `WINMAC_RAY_TILE_SORT`: the passes that sort the ray-traced light's tiles, and their buffers.
     ray_tiles: ray_tiles::Passes,
+    /// `WINMAC_CHARACTER_GRAPH`: what its passes name, and what the GPU copies back for them.
+    character_graph: crate::metal::character_graph::Kept,
 }
 
 impl Segment {
@@ -320,6 +323,7 @@ impl Segment {
         for &(at, len) in &self.gpu_writes {
             crate::watch::notify_written(at, len);
         }
+        self.character_graph.finished();
     }
 }
 

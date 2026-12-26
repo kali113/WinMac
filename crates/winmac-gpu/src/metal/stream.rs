@@ -100,6 +100,8 @@ pub(crate) enum Kind {
     SortRayTiles = 50,
     /// Depth bounds test range: min (bits 0..31) | max (bits 32..63) as float bits.
     DepthBounds = 51,
+    /// `WINMAC_CHARACTER_GRAPH`: the main characters' network in two programs ([`Stream::character_graph`]).
+    CharacterGraph = 52,
 }
 
 /// The pass of [`Stream::rt_decode`].
@@ -919,6 +921,17 @@ impl Stream {
         at == self.words.len()
     }
 
+    /// `WINMAC_CHARACTER_GRAPH`: our two programs for 1 to 32 jobs (tools/metal/bridge/character-graph.h). Six words a job:
+    /// the GPU addresses of the plan, the weights, the input, the memory between the programs and the result, and the
+    /// count of results. `titles`: the words that are title addresses, and what is there. Outside a render pass.
+    pub(crate) fn character_graph(&mut self, jobs: &[u64], titles: &[(usize, crate::character_graph::Range)]) {
+        debug_assert!(jobs.len() % 6 == 0 && (1..=crate::character_graph::JOBS).contains(&(jobs.len() / 6)));
+        self.push(Kind::CharacterGraph, jobs);
+        for (word, range) in titles {
+            self.fix_gpu(*word, range.address, range.bytes);
+        }
+    }
+
     /// `other`'s commands after this stream's, with its argument bytes and title-address fixups.
     pub(crate) fn append(&mut self, other: &Stream) {
         if other.commands == 0 {
@@ -1358,6 +1371,20 @@ mod tests {
         assert!(!s.only_barriers_since(mark));
         // A mark of a stream that is gone is no mark of a shorter one.
         assert!(!Stream::default().only_barriers_since(mark));
+    }
+
+    #[test]
+    fn a_characters_job_is_six_words_with_its_title_addresses_resolved_again() {
+        let range = |address| crate::character_graph::Range { address, bytes: 64 };
+        let mut s = Stream::default();
+        s.barrier();
+        let from = s.words().len();
+        s.character_graph(&(1..=12).collect::<Vec<u64>>(), &[(1, range(0x1000)), (2, range(0x2000)), (10, range(0x3000))]);
+        assert_eq!(s.words()[from], 52 | 13 << 16);
+        assert_eq!(s.words()[from + 1..], (1..=12).collect::<Vec<u64>>());
+        let now = |va: u64, len: u64, _root: bool| (0, 0, 0, va * 16 + len, None);
+        let (words, _) = s.resolved(now).expect("moved");
+        assert_eq!(words[from + 1..], [1, 0x1_0040, 0x2_0040, 4, 5, 6, 7, 8, 9, 10, 0x3_0040, 12]);
     }
 
     #[test]

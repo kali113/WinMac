@@ -829,6 +829,9 @@ pub fn run(
     // (`WINMAC_RAIN_FIX=1`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { crate::title_fixes::install(image.base()) };
+    // The small network of the main characters in two GPU jobs (`WINMAC_CHARACTER_GRAPH=1`, native Metal).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::character_graph::install(image.base(), image.info().size_of_image as usize) };
     // Four rewrites of hot title code (`WINMAC_HOT_CODE`).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { winmac_loader::hot_code::install(image.base(), image.info().size_of_image as usize) };

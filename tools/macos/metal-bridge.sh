@@ -182,7 +182,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 45
+#define ABI 46
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -3949,6 +3949,7 @@ static void mtl4_fill_color_attachments(MTL4RenderPipelineColorAttachmentDescrip
 #include "cones-smooth.h"
 #include "ray-tiles.h"
 #include "small-tiles.h"
+#include "character-graph.h"
 static NTSTATUS make_graphics(void *p)
 {
     struct graphics_args *a = p;
@@ -4443,6 +4444,7 @@ enum {
     K_SMOOTH_CONES = 49, // cones-smooth.h
     K_SORT_RAY_TILES = 50, // ray-tiles.h
     K_DEPTH_BOUNDS = 51, // min | (max << 32) float bits
+    K_CHARACTER_GRAPH = 52, // character-graph.h
  // slot, src_buf, src_off, stride, max_rects, elems_len, elems...
 };
 
@@ -6788,12 +6790,12 @@ static NTSTATUS submit(void *p)
                 }
                 END_BLIT
                 break;
-            case K_WIRE_RESOLVE: case K_RAIN_RESOLVE: case K_SMOOTH_CONES: case K_SORT_RAY_TILES: {
-                if (len != (kind == K_SORT_RAY_TILES ? 13 : kind == K_WIRE_RESOLVE ? 12 : kind == K_RAIN_RESOLVE ? 9 : 6)) { ok = 0; break; }
+            case K_WIRE_RESOLVE: case K_RAIN_RESOLVE: case K_SMOOTH_CONES: case K_SORT_RAY_TILES: case K_CHARACTER_GRAPH: {
+                if (kind == K_CHARACTER_GRAPH ? !character_graph_jobs(len) : len != (kind == K_SORT_RAY_TILES ? 13 : kind == K_WIRE_RESOLVE ? 12 : kind == K_RAIN_RESOLVE ? 9 : 6)) { ok = 0; break; }
                 COMPUTE
                 if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
-                if (kind == K_SORT_RAY_TILES ? ray_tiles_sort(compute, o) : kind == K_SMOOTH_CONES ? cones_smooth(compute, o) : kind == K_WIRE_RESOLVE ? wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)
+                if (kind == K_CHARACTER_GRAPH ? character_graph_run(compute, o, character_graph_jobs(len)) : kind == K_SORT_RAY_TILES ? ray_tiles_sort(compute, o) : kind == K_SMOOTH_CONES ? cones_smooth(compute, o) : kind == K_WIRE_RESOLVE ? wire_resolve(compute, OBJ(o[0]), OBJ(o[1]), OBJ(o[2]), o)
                     : rain_resolve(compute, OBJ(o[0]), OBJ(o[1]), o)) compute_dirty = 0;
                 break;
             }

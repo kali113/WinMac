@@ -7,6 +7,9 @@ mod census;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cull_area;
 mod far_shadows;
+// The main characters' network in two GPU jobs (`WINMAC_CHARACTER_GRAPH`).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod character_graph;
 mod gi_ultra;
 #[cfg(windows)]
 mod first_person_fov;

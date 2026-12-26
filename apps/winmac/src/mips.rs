@@ -1422,7 +1422,7 @@ static NO_IMAGE: AtomicU64 = AtomicU64::new(0);
 /// index of its own and redirects those loads
 /// (`winmac_loader::title_tls_index`), so code of ours that does what a
 /// title function does takes the block from that index.
-fn title_tls_block() -> usize {
+pub(crate) fn title_tls_block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
     #[cfg(target_arch = "x86_64")]

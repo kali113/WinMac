@@ -55,6 +55,9 @@ pub mod bvh;
 mod capture;
 #[cfg(any(windows, test))]
 mod caption;
+// mac: `WINMAC_CHARACTER_GRAPH`, off by default. Plain std, so its tests run everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod character_graph;
 
 /// The game window's base caption: the version, and the Git revision that `tools/macos/winmac.sh` passes in
 /// `WINMAC_REVISION`. Read at run time, not built in: a built-in revision made every commit rebuild and relink
