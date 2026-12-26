@@ -1015,6 +1015,15 @@ impl MetalHeap {
         }
     }
 
+    /// Whether slot `index` may have a [`MetalHeap::depth_at`] or a [`MetalHeap::texback_at`]: few do, and a draw asks for
+    /// every slot it reads.
+    #[inline]
+    pub(crate) fn attached(&self, index: u32) -> bool {
+        let group = index as usize >> 6;
+        let Some(depth) = self.depth_bits.get(group) else { return false };
+        (depth.load(Ordering::Acquire) | self.texback_bits[group].load(Ordering::Acquire)) >> (index & 63) & 1 != 0
+    }
+
     pub(crate) fn depth_at(&self, index: u32) -> Option<(Arc<crate::metal::texture::MetalTexture>, bool)> {
         let idx = index as usize;
         if idx >= self.count as usize || (self.depth_bits[idx >> 6].load(Ordering::Acquire) & (1u64 << (idx & 63))) == 0 {

@@ -91,6 +91,9 @@ pub(crate) struct MetalPipeline {
     pub(crate) barrier_after: bool,
     /// Its programs may write title memory or unordered access views.
     pub(crate) writes: bool,
+    /// What binding each stage takes (in `stages`' order), worked out at its first draw or dispatch.
+    #[cfg(windows)]
+    pub(crate) plans: Vec<std::sync::OnceLock<Option<crate::list::metal::plan::StagePlan>>>,
     /// `WINMAC_WIRE_OVERLAY`: a wire pipeline's first program, for its overlay variant
     /// ([`MetalPipeline::wire_overlay`]); taken when that is made.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -724,6 +727,8 @@ impl MetalPipeline {
                     depth: 0,
                     raster: Raster::default(),
                     layout,
+                    #[cfg(windows)]
+                    plans: stages.iter().map(|_| Default::default()).collect(),
                     stages,
                     geometry: None,
                     grid_plain: None,
@@ -905,6 +910,8 @@ impl MetalPipeline {
             depth,
             raster,
             layout,
+            #[cfg(windows)]
+            plans: stages.iter().map(|_| Default::default()).collect(),
             stages,
             geometry: geometry.map(|_| pipeline.threads),
             grid_plain,

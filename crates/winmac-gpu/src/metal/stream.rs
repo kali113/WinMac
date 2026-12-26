@@ -298,13 +298,122 @@ pub(crate) struct Stream {
     /// joined at submission with no order between them), after any other command, after a dispatch whose reach
     /// is not known, with more ranges than are kept.
     run_known: bool,
+    /// Its allocations have the size of what is in them ([`Stream::finished`]).
+    trimmed: bool,
+}
+
+/// mac: the allocations of streams that went, for the next ones. A list's stream grows to hundreds of kilobytes, and
+/// growing there from nothing copies what it holds over and over.
+static SPARE: std::sync::Mutex<(Vec<Spare>, usize)> = std::sync::Mutex::new((Vec::new(), 0));
+
+/// The bytes of [`SPARE`] at most.
+const SPARE_BYTES: usize = 64 << 20;
+
+/// The allocations of one stream, with nothing in them.
+#[derive(Default)]
+struct Spare {
+    words: Vec<u64>,
+    bytes: Vec<u128>,
+    patches: Vec<(usize, usize)>,
+    fixups: Vec<Fixup>,
+}
+
+impl Spare {
+    fn size(&self) -> usize {
+        size_of::<u64>() * self.words.capacity()
+            + size_of::<u128>() * self.bytes.capacity()
+            + size_of::<(usize, usize)>() * self.patches.capacity()
+            + size_of::<Fixup>() * self.fixups.capacity()
+    }
+
+    /// The longest one kept, taken; a short new one where there is none.
+    fn take() -> Self {
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        let longest = (0..spare.0.len()).max_by_key(|&i| spare.0[i].words.capacity());
+        let Some(at) = longest else { return Self { words: Vec::with_capacity(Stream::SHORT), ..Self::default() } };
+        let taken = spare.0.swap_remove(at);
+        spare.1 -= taken.size();
+        taken
+    }
+
+    /// Keeps it for a stream to come, while there is room.
+    fn keep(mut self) {
+        self.words.clear();
+        self.bytes.clear();
+        self.patches.clear();
+        self.fixups.clear();
+        let size = self.size();
+        let mut spare = SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        if spare.1 + size <= SPARE_BYTES {
+            spare.1 += size;
+            spare.0.push(self);
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if self.words.capacity() >= Self::SHORT && !self.trimmed {
+            Spare {
+                words: std::mem::take(&mut self.words),
+                bytes: std::mem::take(&mut self.bytes),
+                patches: std::mem::take(&mut self.patches),
+                fixups: std::mem::take(&mut self.fixups),
+            }
+            .keep();
+        }
+    }
 }
 
 impl Stream {
+    /// The words of a stream whose allocations are not worth another's while.
+    const SHORT: usize = 512;
+
+    /// Gives a stream with no command yet the allocations of one that went.
+    #[cold]
+    #[inline(never)]
+    fn begin(&mut self) {
+        let spare = Spare::take();
+        self.words = spare.words;
+        // (The first command's arguments may be in already.)
+        if self.bytes.is_empty() {
+            self.bytes = spare.bytes;
+        }
+        if self.patches.is_empty() {
+            self.patches = spare.patches;
+        }
+        if self.fixups.is_empty() {
+            self.fixups = spare.fixups;
+        }
+    }
+
+    /// The stream takes no more commands. Where it leaves most of its allocations unused, they go to a stream that will
+    /// use them, and it keeps what it holds in its own: a list may be kept for long, and most are short.
+    pub(crate) fn finished(&mut self) {
+        if self.words.capacity() < Self::SHORT || self.words.len() * 2 > self.words.capacity() {
+            return;
+        }
+        fn trimmed<T: Copy>(all: &mut Vec<T>) -> Vec<T> {
+            let own = all.as_slice().to_vec();
+            std::mem::replace(all, own)
+        }
+        self.trimmed = true;
+        Spare {
+            words: trimmed(&mut self.words),
+            bytes: trimmed(&mut self.bytes),
+            patches: trimmed(&mut self.patches),
+            fixups: trimmed(&mut self.fixups),
+        }
+        .keep();
+    }
+
     /// Encoded header word of a standalone `Kind::Barrier` command.
     pub(crate) const BARRIER_WORD: u64 = Kind::Barrier as u64 | (1u64 << 16);
 
     fn push(&mut self, kind: Kind, operands: &[u64]) {
+        if self.words.capacity() == 0 {
+            self.begin();
+        }
         self.last_barrier = matches!(kind, Kind::Barrier) && operands.is_empty();
         // A held barrier with something recorded after it stays where it is.
         if let Some(at) = self.held.take()
@@ -457,6 +566,9 @@ impl Stream {
 
     /// Copies `arguments` into the stream's bytes; their place, for a patch.
     fn keep(&mut self, arguments: &[u8]) -> usize {
+        if self.words.capacity() == 0 {
+            self.begin();
+        }
         let at = self.bytes.len();
         self.last_kept = at;
         let units = arguments.len().div_ceil(16);
@@ -883,6 +995,9 @@ impl Stream {
         if other.commands == 0 {
             return;
         }
+        if self.words.capacity() == 0 {
+            self.begin();
+        }
         let (w, u) = (self.words.len(), self.bytes.len());
         self.words.extend_from_slice(&other.words);
         self.bytes.extend_from_slice(&other.bytes);
@@ -1269,6 +1384,57 @@ mod tests {
             }
             assert_eq!(stream.bytes, expected);
         }
+    }
+
+    /// A stream holds what was recorded in it and nothing else, whether its allocations were another's before or went on
+    /// to another when it was finished.
+    #[test]
+    fn allocations_go_from_stream_to_stream_empty() {
+        let record = |n: u64, seed: u64| {
+            let mut s = Stream::default();
+            for i in 0..n {
+                s.copy((seed, i), (seed + 1, i * 16), 32);
+                s.fix_place(0, 1, seed << 20 | i, 32);
+                s.args(RenderStage::Fragment, (3, 4), &vec![(seed + i) as u8; 8 + i as usize % 60]);
+                s.fix_bytes(&[ArgFix::Gpu { byte: 0, va: i, len: seed }]);
+            }
+            s
+        };
+        let all = |s: &Stream| (s.words.clone(), s.bytes.clone(), s.patches.clone(), format!("{:?}", s.fixups), s.commands());
+        let expected: Vec<_> = [(2_000, 7), (3, 9), (400, 11)].map(|(n, seed)| ((n, seed), all(&record(n, seed)))).into();
+        for ((n, seed), (words, bytes, patches, ..)) in &expected {
+            // The counts say that nothing of another's is in front of it or behind it.
+            assert_eq!((words.len() as u64, patches.len() as u64), (n * 12, *n), "{seed}");
+            assert_eq!(bytes.len() as u64, (0..*n).map(|i| (8 + i % 60).div_ceil(16)).sum::<u64>());
+            assert_eq!((words[1], bytes[0] as u8), (*seed, *seed as u8));
+        }
+        std::thread::scope(|scope| {
+            for thread in 0..4usize {
+                let expected = &expected;
+                scope.spawn(move || {
+                    let mut held = Vec::new();
+                    for round in 0..60usize {
+                        let ((n, seed), wanted) = &expected[(round * 5 + thread) % 3];
+                        let mut s = record(*n, *seed);
+                        assert!(all(&s) == *wanted, "{n} commands of {seed}");
+                        if round % 2 == 0 {
+                            s.finished();
+                            assert!(s.words.capacity() <= 2 * s.words.len() || s.words.capacity() < Stream::SHORT, "a finished one holds little more than it needs");
+                            assert!(all(&s) == *wanted, "{n} commands of {seed}, finished");
+                        }
+                        // Some live on while others take what went.
+                        held.push((s, wanted));
+                        if held.len() > 3 {
+                            let (s, wanted) = held.swap_remove(round % 4);
+                            assert!(all(&s) == *wanted, "held");
+                        }
+                    }
+                });
+            }
+        });
+        let (kept, size) = &*SPARE.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(*size <= SPARE_BYTES && *size == kept.iter().map(Spare::size).sum::<usize>());
+        assert!(kept.iter().all(|s| s.words.is_empty() && s.bytes.is_empty() && s.patches.is_empty() && s.fixups.is_empty()));
     }
 
     #[test]
