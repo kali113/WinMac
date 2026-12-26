@@ -189,7 +189,7 @@ export function configTitle(switches) {
     mode === "quality" ? "Quality" : mode === "balanced" || mode === "58%" ? "Balanced" : mode,
     RAYS[switches.RAYS] ?? "no rays",
   ];
-  if (switches.WINMAC_CONSOLE === "series-x") parts.push("Series X");
+  if (switches.WINMAC_CONSOLE === "series-x") parts.push(switches.WINMAC_PRO_LOOK === "1" ? "PS5 Pro look" : "Series X");
   return parts.join(", ");
 }
 

@@ -686,6 +686,13 @@ pub fn run(
         Console::SeriesS => winmac_hle::console::Console::SeriesS,
     });
     println!("console        {}", winmac_hle::console::current().name());
+    if winmac_gpu::pro_look::on() {
+        println!(
+            "pro look       on: the title's picture settings turned up (WINMAC_PRO_LOOK=1), {}{}",
+            if winmac_gpu::pro_look::rays() { "those of its rays too" } else { "but for those of its rays, which this run doesn't trace" },
+            if matches!(console, Console::SeriesS) { "; it is meant for Series X (WINMAC_CONSOLE=series-x)" } else { "" },
+        );
+    }
     let dlls = winmac_loader::load_title_dlls(image.info(), title_dir, &images, &wanted)?;
     for (name, dll) in &dlls {
         println!("title dll      {name} at {:#x}", dll.base());

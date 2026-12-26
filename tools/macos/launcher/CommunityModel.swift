@@ -175,7 +175,7 @@ enum ConfigTitle {
         var parts = [sizes[output] ?? output.replacingOccurrences(of: "x", with: " × "),
                      mode == "quality" ? "Quality" : ["balanced", "58%"].contains(mode) ? "Balanced" : mode,
                      rays[value("RAYS", "0")] ?? "no rays"]
-        if switches["WINMAC_CONSOLE"] == "series-x" { parts.append("Series X") }
+        if switches["WINMAC_CONSOLE"] == "series-x" { parts.append(switches["WINMAC_PRO_LOOK"] == "1" ? "PS5 Pro look" : "Series X") }
         return parts.joined(separator: ", ")
     }
 }
@@ -287,6 +287,12 @@ enum ConfigMapping {
 
         if let quality = rest.removeValue(forKey: renderQuality.id), !["balanced", "58%"].contains(quality) {
             out.values[renderQuality.id] = quality
+        }
+
+        // Series X with the PS5 Pro look is one Console profile choice. A Mac too small for it gets Series X.
+        if rest["WINMAC_CONSOLE"] == "series-x", rest["WINMAC_PRO_LOOK"] == "1" {
+            rest.removeValue(forKey: "WINMAC_PRO_LOOK")
+            if Settings.proLook { rest["WINMAC_CONSOLE"] = "ps5-pro" }
         }
 
         let options = Set(allOptions.map(\.id))

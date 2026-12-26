@@ -496,6 +496,9 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
             }
         }
     }
+    if winmac_gpu::full_reflections::on() {
+        key.update(b"full reflections");
+    }
     if let Some(m) = winmac_gpu::pipeline::msc_lib_metadata() {
         key.update(&m.len().to_le_bytes());
         if let Ok(mod_t) = m.modified()
