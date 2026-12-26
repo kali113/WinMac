@@ -723,6 +723,22 @@ impl Recording {
         }
     }
 
+    /// Whether a target of the open pass is one of `touched`, by its resource or by its Metal texture. Looks up the
+    /// texture of each of `touched`, and those of the targets for each that has one.
+    fn names_target(&self, touched: &[This]) -> bool {
+        let targets = || self.colors.iter().flatten().chain(&self.depth).map(|t| t.resource);
+        self.pass.is_some()
+            && touched.iter().any(|&res| {
+                if targets().any(|t| t == res) {
+                    return true;
+                }
+                let Some(handle) = crate::metal::texture::texture(res).map(|t| t.handle) else {
+                    return false;
+                };
+                targets().any(|t| crate::metal::texture::texture(t).is_some_and(|t| t.handle == handle))
+            })
+    }
+
     /// Closes the current segment (its pass ended, its stream sealed) into
     /// `done`.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -3034,30 +3050,14 @@ fn barrier_apply(
             r.flush_pending_clears(why);
             r.end_pass();
         } else {
-            let hits_target = r.pass.is_some()
-                && touched.iter().any(|&res| {
-                    let direct = r.colors.iter().flatten().any(|c| c.resource == res)
-                        || r.depth.is_some_and(|d| d.resource == res);
-                    if direct {
-                        return true;
-                    }
-                    let Some(th) = crate::metal::texture::texture(res).map(|t| t.handle) else {
-                        return false;
-                    };
-                    r.colors
-                        .iter()
-                        .flatten()
-                        .any(|c| crate::metal::texture::texture(c.resource).is_some_and(|t| t.handle == th))
-                        || r.depth.is_some_and(|d| {
-                            crate::metal::texture::texture(d.resource).is_some_and(|t| t.handle == th)
-                        })
-                });
+            // Asked only where the barrier would leave the pass open: the answer changes nothing otherwise.
+            let ends = ends_pass || r.names_target(touched);
             if !clears_wait {
                 for &res in touched {
                     r.flush_clears_for(res);
                 }
             }
-            if hits_target || ends_pass {
+            if ends {
                 r.end_pass();
             }
         }
@@ -5173,6 +5173,29 @@ mod tests {
         assert!(copied > 0, "the depth texture is behind its twin");
         r.use_depth_twin(&twins[0].0, crate::metal::texture::DEPTH, false);
         assert_eq!(r.current.stream.words().len(), copied, "it is up to date");
+    }
+
+    /// Which barriers name a target of the open pass: by the resource itself; not another texture, and nothing where no
+    /// pass is open.
+    #[test]
+    fn a_barrier_names_a_target_of_the_open_pass() {
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED a_barrier_names_a_target_of_the_open_pass: no Metal bridge");
+            return;
+        }
+        let view = |resource: This| {
+            let mut slot = [0u64; 16];
+            crate::descriptor::create_rtv(std::ptr::null(), resource, std::ptr::null(), slot.as_mut_ptr() as u64);
+            crate::descriptor::rtv_record(slot.as_ptr() as u64).expect("a record")
+        };
+        let [colour, other, depth] = [28, 28, 55].map(|format| test_texture(16, 16, format, 1));
+        let mut r = Recording { colors: vec![None, Some(view(colour))], depth: Some(view(depth)), ..Default::default() };
+        assert!(!r.names_target(&[colour, depth]), "no pass is open");
+        r.pass = Some(PassKey { colors: [None; 8], depth: None, no_target_size: (0, 0) });
+        assert!(!r.names_target(&[]));
+        assert!(!r.names_target(&[other]));
+        assert!(r.names_target(&[other, colour]));
+        assert!(r.names_target(&[depth]));
     }
 
     /// Barrier groups as the title builds them: the textures named, once each; a buffer record names no
