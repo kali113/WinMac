@@ -1,6 +1,6 @@
 import Foundation
 
-// The tests of the call for testers (data/tests.json): which switches each run gets, what its log says, and the one text
+// The tests for testers (data/tests.json): which switches each run gets, what its log says, and the one text
 // file that a tester sends. The switches of a run are added to that one start. They are never saved, so the next normal
 // start is as it was. No view here, so tests/TesterTests.swift covers it.
 
@@ -10,8 +10,8 @@ struct GameTest: Decodable, Identifiable, Equatable {
         let set: [String: String]
     }
     let id: String
-    /// The number in the call. The tests without one are the shorter list below the main ones.
-    var number: Int?
+    /// The pull requests it belongs to: a number, or the last part of the branch's name.
+    var pulls: [String]?
     let title: String
     let group: String
     let about: String
@@ -41,7 +41,24 @@ struct GameTest: Decodable, Identifiable, Equatable {
     var needsTools: Bool { check != nil || score != nil }
     var plan: [Int] { order ?? (runs.count == 2 ? [0, 1, 1, 0] : Array(runs.indices)) }
     var switches: Set<String> { runs.reduce(into: Set<String>()) { $0.formUnion($1.set.keys) } }
-    var label: String { (number.map { "\($0). " } ?? "") + title }
+    var label: String { title }
+    /// The names it goes by on GitHub: "#704" for a number, "quiet-sound" for a branch.
+    var names: String { (pulls ?? []).map { $0.allSatisfy(\.isNumber) ? "#" + $0 : $0 }.joined(separator: ", ") }
+
+    /// Every word of the search must be in the title, the text, the group, a pull request's name or a switch.
+    /// The whole name of a pull request (with or without "#", or as "perf/quiet-sound") finds only its own test.
+    static func found(_ search: String, in tests: [GameTest]) -> [GameTest] {
+        let asked = search.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asked.isEmpty else { return tests }
+        let name = asked.hasPrefix("#") ? String(asked.dropFirst()) : asked.split(separator: "/").last.map(String.init) ?? asked
+        let own = tests.filter { ($0.pulls ?? []).contains(name) }
+        if !own.isEmpty { return own }
+        let words = asked.split(separator: " ").compactMap { $0.split(separator: "=").first.map(String.init) }
+        return tests.filter { t in
+            let text = ([t.title, t.group, t.about] + (t.pulls ?? []) + Array(t.switches)).joined(separator: " ").lowercased()
+            return words.allSatisfy(text.contains)
+        }
+    }
 
     /// Why this Mac cannot answer it, or nil.
     func unfit(family: Int?, ramGB: Int, macOS version: Int) -> String? {

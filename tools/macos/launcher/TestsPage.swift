@@ -293,11 +293,13 @@ struct TestsPage: View {
     @State private var copied = false
     @State private var forgetting = false
     @State private var scene = ""
+    @State private var search = ""
 
+    private var found: [GameTest] { GameTest.found(search, in: model.tests) }
     private var test: GameTest? { model.tests.first { $0.id == chosen } }
     private var version: Int { ProcessInfo.processInfo.operatingSystemVersion.majorVersion }
     private func unfit(_ t: GameTest) -> String? { t.unfit(family: MacHardware.familyNumber, ramGB: MacHardware.ramGB, macOS: version) }
-    private var groups: [String] { model.tests.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
+    private var groups: [String] { found.reduce(into: []) { if !$0.contains($1.group) { $0.append($1.group) } } }
     private var ready: Bool { !s.running && !s.needsSetup && !s.settings.exe.isEmpty && s.settings.problem(root: root) == nil }
 
     var body: some View {
@@ -314,26 +316,34 @@ struct TestsPage: View {
     }
 
     private var list: some View {
-        List(selection: Binding(get: { Optional(chosen) }, set: { chosen = $0 ?? "" })) {
-            ForEach(groups, id: \.self) { group in
-                Section(group) {
-                    ForEach(model.tests.filter { $0.group == group }) { t in
-                        let why = unfit(t)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(t.label).wraps().foregroundStyle(why == nil ? .primary : .secondary)
-                            if let why { Text(why).font(.caption).foregroundStyle(.secondary) }
+        VStack(spacing: 0) {
+            TextField("Pull request, switch or word", text: $search).textFieldStyle(.roundedBorder).padding(10)
+                .help("From a pull request: type the name it gives you, or its number").accessibilityLabel("Search the tests")
+            if found.isEmpty { Text("No test found. Try one word of it.").foregroundStyle(.secondary).padding(10) }
+            List(selection: Binding(get: { Optional(chosen) }, set: { chosen = $0 ?? "" })) {
+                ForEach(groups, id: \.self) { group in
+                    Section(group) {
+                        ForEach(found.filter { $0.group == group }) { t in
+                            let why = unfit(t)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.label).wraps().foregroundStyle(why == nil ? .primary : .secondary)
+                                if !t.names.isEmpty { Text(t.names).font(.caption).foregroundStyle(.secondary) }
+                                if let why { Text(why).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            .badge(model.results(of: t).count)
+                            .tag(t.id)
                         }
-                        .badge(model.results(of: t).count)
-                        .tag(t.id)
                     }
                 }
             }
         }.disabled(model.playing != nil)
+            .onChange(of: search) { _, _ in if found.count == 1, let only = found.first { chosen = only.id } }
     }
 
     private var intro: some View {
         Panel {
             Text("Pick a test on the left").font(.title2.bold())
+            Text("Do you come from a pull request? Type the name it gives you in the search field, and its test opens.").wraps()
             Text("One test is plenty. Each one starts the game with its own switches, and the next normal start is as before.").wraps()
             Text("Your normal WinMac, its settings and its saves are not touched. This version plays with a copy of your saves.").wraps()
             Text("When you’re done, press Save result file and send that file yourself. This app sends nothing.").wraps()
@@ -342,6 +352,7 @@ struct TestsPage: View {
 
     @ViewBuilder private func page(_ test: GameTest) -> some View {
         Text(test.label).font(.title2.bold()).wraps()
+        if !test.names.isEmpty { Text("Pull request: " + test.names).foregroundStyle(.secondary) }
         Text(test.about).wraps()
         if let why = unfit(test) { Label(why, systemImage: "exclamationmark.triangle.fill").foregroundStyle(warning) }
         if !ready && !s.running {

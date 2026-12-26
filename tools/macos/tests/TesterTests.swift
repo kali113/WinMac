@@ -28,6 +28,14 @@ struct TesterTests {
             for pattern in t.lines ?? [] { _ = try NSRegularExpression(pattern: pattern) }
             if let check = t.check { precondition(FileManager.default.fileExists(atPath: check), check) }
         }
+        // What someone who comes from a pull request types finds its test and no other.
+        let names = tests.flatMap { t in (t.pulls ?? []).map { ($0, t.id) } }
+        precondition(names.count > 60 && Set(names.map(\.0)).count == names.count, "two tests share a pull request")
+        for (name, id) in names { precondition(GameTest.found(" " + name.uppercased(), in: tests).map(\.id) == [id], name) }
+        func ids(_ search: String) -> [String] { GameTest.found(search, in: tests).map(\.id) }
+        precondition(ids("#704").isEmpty && ids("#700") == ["small-atomics"] && ids("perf/quiet-sound") == ["quiet-sound"] && ids("").count == tests.count)
+        precondition(ids("winmac_fence_sleep=1").contains("fence-sleep") && ids("street lamps") == ["street-lamps"] && ids("zzz").isEmpty)
+        precondition(tests.first { $0.id == "small-atomics" }!.names == "#700")
         let m5 = tests.first { $0.families == [10] }!
         precondition(m5.unfit(family: 9, ramGB: 64, macOS: 27) == "Only for M5" && m5.unfit(family: 10, ramGB: 64, macOS: 27) == nil)
     }
@@ -89,8 +97,8 @@ struct TesterTests {
           122   0:02.50 winmac.exe run
           123 100:02.50 /usr/sbin/other
         """
-        // Only the part before the first space can name the program, so a folder with spaces hides it from this line.
-        precondition(GameUse.game(in: list)?.pid == 122)
+        // The busiest one that is no shell, also from a folder with a space in its name.
+        precondition(GameUse.game(in: list)?.pid == 121)
         precondition(GameUse.game(in: "  7  12:02.50 Z:\\WinMac\\winmac.exe run\n  8 1-01:00:00 winmac.exe run")!.pid == 8)
         let looks = (0...60).map { GameLook(at: Double($0) * 10, memoryGB: $0 == 30 ? 15 : 12, processorSeconds: Double($0) * 30) }
         let use = GameUse(looks)!
@@ -103,7 +111,7 @@ struct TesterTests {
         precondition(c.line("open Z:\\Users\\jo\\saves") == "open <path>" && c.line("title.exe and winmac.exe, major 1") == "<file> and winmac.exe, major 1")
         precondition(c.line("by JO on Jos-MacBook-Pro: " + String(repeating: "ab", count: 20)) == "by <name> on <name>: <number>")
         precondition(c.words("the file /Users/jo/x.png shows it, fps/GPU fine") == "the file <path> shows it, fps/GPU fine")
-        let t = GameTest(id: "cooler", number: 3, title: "A cooler Mac", group: "Main", about: "", steps: [], questions: ["Loud?", "Broken?"],
+        let t = GameTest(id: "cooler", title: "A cooler Mac", group: "Main", about: "", steps: [], questions: ["Loud?", "Broken?"],
                          runs: [.init(name: "Normal", set: [:]), .init(name: "Cooler", set: ["WINMAC_HEAP_KEEP": "1"])])
         var r = TestRunResult(test: "cooler", run: 1, name: "Cooler", date: Date(timeIntervalSince1970: 1))
         r.lines = ["winmac_metal: x in /Users/jo/y"]
@@ -112,7 +120,7 @@ struct TesterTests {
         let text = TestReport(test: t, results: [r], answers: [0: " no ", 1: ""], note: "jo here", mac: "MacBook Pro, M5 Pro", version: "v",
                               settings: ["WINMAC_OUTPUT": "1280x720", "WINMAC_GAME_DIR": "Z:\\Users\\jo", "WINMAC_TITLE_PROFILE": "x", "PATH": "/bin"], cleaner: c).text
         precondition(!text.lowercased().contains("jo ") && !text.contains("Users") && !text.contains("GAME_DIR") && !text.contains("/bin"), text)
-        precondition(text.contains("test: cooler, 3. A cooler Mac") && text.contains("WINMAC_HEAP_KEEP=1") && text.contains("answer: no\n") && !text.contains("Broken?"), text)
+        precondition(text.contains("test: cooler, A cooler Mac") && text.contains("WINMAC_HEAP_KEEP=1") && text.contains("answer: no\n") && !text.contains("Broken?"), text)
         precondition(text.contains("memory 12.3 GB at most") && text.contains("  100 %  main") && text.contains("settings in every run: WINMAC_OUTPUT=1280x720\n"), text)
     }
 }

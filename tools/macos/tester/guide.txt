@@ -1,8 +1,8 @@
 WinMac Test: Petre's test version of WinMac
 ===========================================
 
-This is not a release by sahib453. It's WinMac with about 40 changes that need
-testers. They are all switched off until you start a test. Most of them have
+This is not a release by sahib453. It's WinMac with more than 40 changes that
+need testers. They are all switched off until you start a test. Most of them have
 never run in the game, so something may look wrong or crash.
 
 It stands next to your normal WinMac and leaves it alone. It has its own app,
@@ -38,11 +38,14 @@ START
 
 TEST
 
-  1. Open the Tests page and pick one test. One is plenty.
+  1. Open the Tests page. Do you come from a pull request? Type the name it gives
+     you, or its number, in the search field, and its test opens. If not, pick
+     any test. One is plenty.
   2. Click "Play this next" and do what the page says. Then quit the game, and
      play the next run. Some tests have four runs: off, on, on, off.
   3. Write down what you saw.
-  4. Click "Save result file" and send that file. The app sends nothing itself.
+  4. Click "Save result file" and add that file to a comment on the pull request.
+     The app sends nothing itself.
 
 Each run gets its own switches. When it ends they are gone, so Play starts the
 game as it always was.
