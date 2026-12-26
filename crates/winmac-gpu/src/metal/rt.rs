@@ -44,7 +44,7 @@
 //! shares its source's structure (`crate::rt`).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use std::time::{Duration, Instant};
@@ -130,35 +130,62 @@ impl Drop for Buffer {
     }
 }
 
-/// `Runs`: free runs of a range of bytes, taken first fit: offset to length, none
-/// touching another.
-struct Runs(BTreeMap<u64, u64>);
+/// `Runs`: free runs of a range of bytes, indexed by both offset (for O(log N)
+/// neighbor coalescing on release) and `(len, offset)` (for O(log N) best-fit
+/// allocation, packing small copies together instead of splitting large runs).
+struct Runs {
+    by_offset: BTreeMap<u64, u64>,
+    by_size: BTreeSet<(u64, u64)>,
+}
 
 impl Runs {
-    /// The first free run of `len` bytes.
+    fn new(size: u64) -> Self {
+        let mut by_offset = BTreeMap::new();
+        let mut by_size = BTreeSet::new();
+        if size > 0 {
+            by_offset.insert(0, size);
+            by_size.insert((size, 0));
+        }
+        Self { by_offset, by_size }
+    }
+
+    /// The smallest free run of at least `len` bytes (lowest offset on ties).
     fn take(&mut self, len: u64) -> Option<u64> {
-        let (&at, &free) = self.0.iter().find(|e| *e.1 >= len)?;
-        self.0.remove(&at);
+        if len == 0 {
+            return None;
+        }
+        let &(free, at) = self.by_size.range((len, 0)..).next()?;
+        self.by_size.remove(&(free, at));
+        self.by_offset.remove(&at);
         if free > len {
-            self.0.insert(at + len, free - len);
+            let rem_at = at + len;
+            let rem_len = free - len;
+            self.by_offset.insert(rem_at, rem_len);
+            self.by_size.insert((rem_len, rem_at));
         }
         Some(at)
     }
 
     /// `len` bytes at `at` free again, joined with the free runs beside them.
     fn give(&mut self, at: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
         let (mut from, mut n) = (at, len);
-        if let Some((&before, &l)) = self.0.range(..at).next_back()
+        if let Some((&before, &l)) = self.by_offset.range(..at).next_back()
             && before + l == at
         {
-            self.0.remove(&before);
+            self.by_offset.remove(&before);
+            self.by_size.remove(&(l, before));
             from = before;
             n += l;
         }
-        if let Some(l) = self.0.remove(&(at + len)) {
+        if let Some(l) = self.by_offset.remove(&(at + len)) {
+            self.by_size.remove(&(l, at + len));
             n += l;
         }
-        self.0.insert(from, n);
+        self.by_offset.insert(from, n);
+        self.by_size.insert((n, from));
     }
 }
 
@@ -283,7 +310,7 @@ fn pool() -> Option<&'static Pool> {
                 buffer: super::pages::Ours::new(size as usize)?,
                 counts: super::pages::Ours::new(1 << 16)?,
                 size,
-                state: Mutex::new(PoolState { free: Runs(BTreeMap::from([(0, size)])), used: 0, most: 0, copies: 0, triangles: 0, refused: 0 }),
+                state: Mutex::new(PoolState { free: Runs::new(size), used: 0, most: 0, copies: 0, triangles: 0, refused: 0 }),
             })
         })();
         match &made {
@@ -330,17 +357,27 @@ fn write_copy(pool: &Pool, stream: &mut Stream, p: &Placed, unmapped: Handle) ->
     let geometries = p.words.len() as u64;
     let header = 4 * (geometries + 2);
     let len = (header + 36 * p.triangles).next_multiple_of(16);
-    let at = {
+    let try_take = || {
         let mut s = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(at) = s.free.take(len) else {
-            s.refused += 1;
-            return None;
-        };
+        let at = s.free.take(len)?;
         s.used += len;
         s.most = s.most.max(s.used);
         s.copies += 1;
         s.triangles += p.triangles;
-        at
+        Some(at)
+    };
+    let at = match try_take() {
+        Some(at) => at,
+        None => {
+            // Release pool.state before settle() to preserve RESTING -> Pool.state lock order.
+            settle();
+            let Some(at) = try_take() else {
+                let mut s = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                s.refused += 1;
+                return None;
+            };
+            at
+        }
     };
     let range = Arc::new(Range { at, len, triangles: p.triangles, stale: std::sync::atomic::AtomicBool::new(false) });
     let mut head = Vec::with_capacity(geometries as usize + 2);
@@ -1089,7 +1126,7 @@ const SIZES_BYTES: u64 = 1 << 20;
 
 fn sizes() -> Option<&'static Sizes> {
     static MADE: OnceLock<Option<Sizes>> = OnceLock::new();
-    MADE.get_or_init(|| Some(Sizes { buffer: super::pages::Ours::new(SIZES_BYTES as usize)?, free: Mutex::new(Runs(BTreeMap::from([(0, SIZES_BYTES)]))) }))
+    MADE.get_or_init(|| Some(Sizes { buffer: super::pages::Ours::new(SIZES_BYTES as usize)?, free: Mutex::new(Runs::new(SIZES_BYTES)) }))
         .as_ref()
 }
 
@@ -2847,5 +2884,104 @@ mod tests {
             assert_eq!(decoded_bytes(&make(57, 6, 90)), pos_bytes);
             assert_eq!(decoded_bytes(&make(42, 6, 90)), pos_bytes);
         }
+    }
+
+    fn assert_runs_invariant(runs: &Runs, total: u64) {
+        assert_eq!(runs.by_offset.len(), runs.by_size.len());
+        let mut prev_end: Option<u64> = None;
+        for (&at, &len) in &runs.by_offset {
+            assert!(len > 0);
+            assert!(at + len <= total);
+            assert!(runs.by_size.contains(&(len, at)));
+            if let Some(end) = prev_end {
+                assert!(end < at, "runs overlap or failed to coalesce: {end} vs {at}");
+            }
+            prev_end = Some(at + len);
+        }
+    }
+
+    #[test]
+    fn runs_best_fit_picks_smallest_fitting_hole() {
+        let mut runs = Runs::new(1024);
+        let a = runs.take(128).unwrap();
+        let b = runs.take(16).unwrap();
+        let c = runs.take(64).unwrap();
+        let d = runs.take(16).unwrap();
+        let e = runs.take(256).unwrap();
+        let _f = runs.take(16).unwrap();
+        assert_eq!((a, b, c, d, e), (0, 128, 144, 208, 224));
+
+        // Leave three isolated holes: 128 @ 0, 64 @ 144, 256 @ 224 (plus tail).
+        runs.give(a, 128);
+        runs.give(c, 64);
+        runs.give(e, 256);
+        assert_runs_invariant(&runs, 1024);
+
+        // Request 48 bytes -> must select the 64-byte hole @ 144, leaving 128 and 256 intact.
+        assert_eq!(runs.take(48), Some(144));
+        assert_eq!(runs.by_offset.get(&0), Some(&128));
+        assert_eq!(runs.by_offset.get(&224), Some(&256));
+        assert_eq!(runs.by_offset.get(&192), Some(&16));
+        assert_runs_invariant(&runs, 1024);
+    }
+
+    #[test]
+    fn runs_coalesces_left_right_and_both_neighbors() {
+        let mut runs = Runs::new(512);
+        let a = runs.take(128).unwrap();
+        let b = runs.take(128).unwrap();
+        let c = runs.take(128).unwrap();
+        let d = runs.take(128).unwrap();
+        assert_eq!(runs.take(1), None);
+
+        // Free left and right, then middle (both-neighbor coalesce).
+        runs.give(a, 128);
+        runs.give(c, 128);
+        assert_eq!(runs.by_offset.len(), 2);
+        runs.give(b, 128);
+        assert_eq!(runs.by_offset.len(), 1);
+        assert_eq!(runs.by_offset.get(&0), Some(&384));
+        assert_runs_invariant(&runs, 512);
+
+        // Free rightmost (left-neighbor coalesce) -> single full run.
+        runs.give(d, 128);
+        assert_eq!(runs.by_offset.len(), 1);
+        assert_eq!(runs.by_size.len(), 1);
+        assert_eq!(runs.by_offset.get(&0), Some(&512));
+        assert_eq!(runs.by_size.iter().next(), Some(&(512, 0)));
+    }
+
+    #[test]
+    fn runs_churn_preserves_dual_index_invariant() {
+        let total = 16 * 1024;
+        let mut runs = Runs::new(total);
+        let mut live: Vec<(u64, u64)> = Vec::new();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..1000 {
+            let r = next();
+            if live.is_empty() || (r & 1 == 0 && live.len() < 64) {
+                let len = (((r >> 8) % 64) + 1) * 16;
+                if let Some(at) = runs.take(len) {
+                    live.push((at, len));
+                }
+            } else {
+                let idx = (r >> 8) as usize % live.len();
+                let (at, len) = live.swap_remove(idx);
+                runs.give(at, len);
+            }
+            assert_runs_invariant(&runs, total);
+        }
+        for (at, len) in live {
+            runs.give(at, len);
+        }
+        assert_eq!(runs.by_offset.len(), 1);
+        assert_eq!(runs.by_size.len(), 1);
+        assert_eq!(runs.by_offset.get(&0), Some(&total));
     }
 }
