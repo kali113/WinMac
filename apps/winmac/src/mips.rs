@@ -27,7 +27,10 @@
 //! the console counted the bucket blocks the range lay in: added to the
 //! residency update's counter when it is handed out, taken from it (or
 //! released) when it is given back. The size each small handle was counted
-//! at is kept until its release.
+//! at is kept until its release. A job sets pages aside by the console's
+//! blocks, so its small ranges can come to more than that: with
+//! `WINMAC_MIP_GUARDS=1` the count then has bytes to take, not to give,
+//! which the next releases pay ([`settle`]).
 //!
 //! A loaded texture (a resource's, placed by `tex_init_loaded_q`) is held
 //! under the third kind of handle (`winmac_gpu::mips::hand_out_loaded`),
@@ -192,8 +195,29 @@ impl At {
     }
 
     fn pool_release(&self, bytes: u64) {
+        if guards() {
+            return self.pool_gives(i64::try_from(bytes).unwrap_or(i64::MAX));
+        }
         // SAFETY: `xmem_stream_pool_release(bytes)`.
         unsafe { self.call1(self.m.calls.pool_release, bytes) };
+    }
+    /// `bytes` given back to the stream pool's count, or taken from it when
+    /// negative ([`settle`]).
+    fn pool_gives(&self, bytes: i64) {
+        if bytes < 0 {
+            warn(Warn::PoolOwed, || {
+                format!(
+                    "a streaming job's small textures came to {} bytes more than it had set aside; the next textures \
+                     given back pay for them",
+                    bytes.unsigned_abs()
+                )
+            });
+        }
+        let release = settle(&POOL_OWED, bytes);
+        if release != 0 {
+            // SAFETY: `xmem_stream_pool_release(bytes)`.
+            unsafe { self.call1(self.m.calls.pool_release, release) };
+        }
     }
     fn round_size(&self, bytes: u32) -> u32 {
         // SAFETY: `xmem_mip_round_alloc_size(bytes) -> bytes`.
@@ -477,9 +501,44 @@ enum Warn {
     /// The colour ramp's texture is no loaded handle's, or has no plain
     /// image (a resource object).
     RampTexture,
+    /// A streaming job's small ranges came to more than its pages.
+    PoolOwed,
 }
 
-static WARNED: [AtomicBool; 11] = [const { AtomicBool::new(false) }; 11];
+static WARNED: [AtomicBool; 12] = [const { AtomicBool::new(false) }; 12];
+
+/// `WINMAC_MIP_GUARDS=1` (off by default): the stops of the title's own that
+/// this module reaches or causes do not end the run.
+fn guards() -> bool {
+    static ON: LazyLock<bool> = LazyLock::new(winmac_loader::first_level::wanted);
+    *ON
+}
+
+/// Bytes the stream pool's count is short of what is handed out.
+static POOL_OWED: AtomicU64 = AtomicU64::new(0);
+
+/// What of `gives` bytes is released to the title's count once `owed` is paid
+/// from it. The title's release takes an unsigned count and stops the title
+/// (0x80000003 at `title+0x221C150`) at one larger than what the pool has in
+/// use, so bytes to take from the pool (`gives` below 0) are owed instead,
+/// and the next ones given pay for them.
+fn settle(owed: &AtomicU64, gives: i64) -> u64 {
+    let left = |owed: u64| i128::from(gives) - i128::from(owed);
+    // Relaxed: the number is all there is to it.
+    let before = owed
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |owed| {
+            Some(u64::try_from(-left(owed)).unwrap_or(0))
+        })
+        .unwrap_or_else(|owed| owed);
+    u64::try_from(left(before)).unwrap_or(0)
+}
+
+/// What a job gives back to the stream pool's count as its reads are issued:
+/// the 64 KiB pages it had set aside for whole ranges, less the small ranges
+/// handed out for it. Below 0 where those came to more.
+fn job_gives(pages_in: i32, small: i32) -> i64 {
+    (i64::from(pages_in) << 16) - i64::from(small)
+}
 
 fn warn(kind: Warn, what: impl FnOnce() -> String) {
     if !WARNED[kind as usize].swap(true, Ordering::Relaxed) {
@@ -641,7 +700,11 @@ extern "system" fn residency_update(job: u64) -> u64 {
         }
         let out = get::<i32>(job + 0x7C);
         if out < 0 {
-            t.pool_release(out.wrapping_mul(-65536) as i64 as u64);
+            t.pool_release(if guards() {
+                u64::from(out.unsigned_abs()) << 16
+            } else {
+                out.wrapping_mul(-65536) as i64 as u64
+            });
         }
         let mut i = get::<u32>(job + 0x68);
         let write_at = get::<u32>(job + 0x6C);
@@ -711,7 +774,11 @@ extern "system" fn residency_update(job: u64) -> u64 {
             }
         }
         let pages_in = get::<i32>(job + 0x78);
-        t.pool_release((i64::from(pages_in.wrapping_shl(16))).wrapping_sub(i64::from(counter)) as u64);
+        if guards() {
+            t.pool_gives(job_gives(pages_in, counter));
+        } else {
+            t.pool_release((i64::from(pages_in.wrapping_shl(16))).wrapping_sub(i64::from(counter)) as u64);
+        }
         put::<u64>(job + 0x58, u64::MAX);
         let pending = t.g(t.m.globals.jobs_pending);
         put::<usize>(pending, get::<usize>(get::<usize>(pending)));
@@ -2648,6 +2715,60 @@ pub fn install(base: usize, stage: u32, m: &'static winmac_game::mips::Mips) -> 
     }
     tracing::info!("{SWITCH}: {placed} title functions of mip streaming replaced; streamed levels live on the card only, under handles");
     Ok(())
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    use super::{job_gives, settle};
+
+    #[test]
+    fn a_job_whose_small_ranges_pass_its_pages_has_bytes_to_take() {
+        assert_eq!(job_gives(3, 0x1_1000), 0x1_F000);
+        assert_eq!(job_gives(1, 0x1_1000), -0x1000);
+        assert_eq!(job_gives(0, -0x3000), 0x3000);
+        // Past 2 GB of pages, where 32 bits wrap.
+        assert_eq!(job_gives(0x8000, 0), 0x8000_0000);
+    }
+
+    /// The title's count as its release keeps it: a stop below zero.
+    fn title(used: &mut u64, bytes: u64) {
+        *used = used
+            .checked_sub(bytes)
+            .expect("the title's stop at title+0x221C150");
+    }
+
+    #[test]
+    fn bytes_to_take_are_paid_by_the_next_releases_and_the_count_ends_right() {
+        let owed = AtomicU64::new(0);
+        // In use by the title's count, and what is handed out: one page set aside, 0x11000 bytes of small ranges.
+        let (mut used, mut held) = (0x1_0000u64, 0x1_1000i64);
+        title(&mut used, settle(&owed, job_gives(1, 0x1_1000)));
+        assert_eq!((used, owed.load(Relaxed)), (0x1_0000, 0x1000));
+        // Less than what is owed, then more, then with nothing owed.
+        for (gives, releases, still) in
+            [(0x800, 0, 0x800), (0x3000, 0x2800, 0), (0x5000, 0x5000, 0)]
+        {
+            let release = settle(&owed, gives);
+            assert_eq!((release, owed.load(Relaxed)), (releases, still));
+            title(&mut used, release);
+            held -= gives;
+        }
+        assert_eq!(i64::try_from(used).unwrap(), held);
+    }
+
+    #[test]
+    fn debts_add_up() {
+        let owed = AtomicU64::new(0);
+        assert_eq!(
+            (settle(&owed, -5), settle(&owed, 0), settle(&owed, -7)),
+            (0, 0, 0)
+        );
+        assert_eq!(owed.load(Relaxed), 12);
+        assert_eq!(settle(&owed, 12), 0);
+        assert_eq!(settle(&owed, 1), 1);
+    }
 }
 
 #[cfg(test)]
