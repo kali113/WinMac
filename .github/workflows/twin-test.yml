@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [xcode-27, macos-26, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 12
     name: test on ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
