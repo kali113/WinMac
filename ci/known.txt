@@ -1,0 +1,19 @@
+# Script tests that GitHub's Mac can't answer. One line each: test | what its log must say | why.
+# A test on this list that fails WITH that text is counted as "can't run here". With any other text it is a new failure.
+# Never add a line to get a build green. Add one only if plain main fails the same way, or if the test needs something
+# GitHub's virtual Mac doesn't have, and say what. "skip" in the second field: not started at all.
+bench-dualsense | skip | needs a controller
+frame-replay | skip | needs a recording of the game
+mtl4-cmd | Metal 4 is unavailable on this GPU/OS | no Metal 4
+mtl4-fx | Metal 4 is unavailable on this GPU/OS | no Metal 4
+fg-settle-hud | Metal 4 is unavailable on this GPU/OS | no Metal 4
+clamp-barrier | Metal 4 is unavailable on this GPU/OS | no Metal 4
+view-pool | Device does not support Metal 4 | no Metal 4
+sampler-lod-bias | device does not support residency sets | no residency sets
+frame-pace | Assertion failed: \(queue && set\) | no Metal queue with residency sets
+pipeline-stats | this macOS version does not give the figures | the virtual chip gives no register figures
+fault-priority | FAIL: rank 20 with the switch on, not 63 | this Mac doesn't give the thread rank; a real Mac has to answer it
+mmdevapi-spatial-stream-release | Set WINE to the CrossOver wine executable | needs Wine
+exchange-bridge | Expected the verified HairOnly VSH2 | needs a shader of the game
+prewarm-archive | usage: tools/macos/tests/prewarm-archive.sh pack | needs shaders of the game
+launcher-update | WinMac.app/Contents/Info.plist: .*no such file | needs a built app; the launcher check builds one

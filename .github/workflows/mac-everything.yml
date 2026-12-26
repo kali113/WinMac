@@ -1,0 +1,147 @@
+# A build check for a branch of this fork. It lives on a branch of its own (ci/...), never in a pull request.
+#   green: it was built and tested, nothing new fails
+#   red:   something new fails, see "What came out"
+#   grey:  a newer push replaced it, or GitHub had no free Mac three times (nothing was tested)
+# Copy: this file to .github/workflows/<name>.yml, and mac-tests.sh, known.txt, main-tests.txt to ci/. Change the three
+# lines marked HERE.
+name: Everything on a Mac
+
+on:
+  push:
+    branches: [ci/mac-everything]
+
+permissions:
+  contents: read
+  actions: write # only so that "What came out" can turn a run grey that no Mac ever took
+
+# A newer push to this branch stops this branch's own older run and no other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REF: test/everything
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # What needs no Mac comes first: these machines are free at once, and a branch that fails here takes no Mac.
+  cheap:
+    name: Without a Mac
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - run: rustup toolchain install
+      - name: Asset policy
+        run: cargo xtask policy
+      - name: xtask tests, the list of switches among them
+        if: ${{ !cancelled() }}
+        run: cargo test -p xtask --locked
+      - name: Shader tests
+        if: ${{ !cancelled() }}
+        run: cargo test -q -p winmac-shader --lib --locked
+
+  # One Mac, not two. GitHub drops a job that no Mac took within 15 minutes; then the next try asks the other kind of Mac.
+  mac1:
+    name: On a Mac
+    needs: cheap
+    runs-on: xcode-27
+    timeout-minutes: 75
+    continue-on-error: true # "What came out" decides
+    outputs: &out
+      ran: ${{ steps.ran.outputs.yes }}
+      good: ${{ steps.good.outputs.yes }}
+    steps: &steps
+      - id: ran
+        run: echo yes=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          path: check
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.REF }}
+          path: winmac
+          persist-credentials: false
+      - name: Machine
+        working-directory: winmac
+        run: sw_vers; uname -m; xcodebuild -version; git log -1 --format='%H %s'
+      - name: Windows compiler
+        run: brew install --quiet mingw-w64 llvm lld
+      - name: Metal bridge, x86_64
+        if: ${{ !cancelled() }}
+        working-directory: winmac
+        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Metal bridge, arm64 library
+        if: ${{ !cancelled() }}
+        working-directory: winmac
+        run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: The native shader prebuilder, as setup.sh builds it
+        if: ${{ !cancelled() }}
+        working-directory: winmac
+        run: rustup toolchain install && cargo check --quiet -p winmac --locked
+      - name: Mac tests
+        if: ${{ !cancelled() }}
+        working-directory: winmac
+        run: bash ../check/ci/mac-tests.sh
+      - name: Launcher tests, and the launcher itself
+        if: ${{ !cancelled() }}
+        working-directory: winmac
+        run: |
+          mkdir -p target; l=tools/macos/launcher t=tools/macos/tests; bad=0
+          one() { n=$1; shift; swiftc "$@" -o target/t-$n && target/t-$n > target/t-$n.log 2>&1 || { tail -n 20 target/t-$n.log; echo "::error::$n fails"; return 1; }; echo "PASS $n"; }
+          one launcher $l/Launch.swift $t/Launcher.swift || bad=1
+          one community $l/{Launch,CommunityModel}.swift $t/CommunityTests.swift || bad=1
+          one catalogue $l/{Launch,CommunityModel,Catalogue,ConfigFacts}.swift $t/CatalogueTests.swift || bad=1
+          list=$(sed -n 's/.*"\$src"\/\({[^}]*}\.swift\).*/\1/p' "Build Launcher.command")
+          eval "swiftc -target arm64-apple-macosx15.0 $l/$list -o target/WinMac" && echo "PASS the launcher builds" || { echo "::error::the launcher doesn't build"; bad=1; }
+          exit $bad
+      # Only to read: does the memory saver's test hang with the Mac's own compiler, as it does with the one on Linux?
+      - name: The memory saver under Wine, 20 times
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        working-directory: winmac
+        run: bash ../check/ci/heap-keep.sh
+      - id: good
+        run: echo yes=1 >> "$GITHUB_OUTPUT"
+  mac2:
+    name: On a Mac, second try
+    needs: mac1
+    if: ${{ !cancelled() && needs.mac1.result != 'skipped' && needs.mac1.outputs.ran != '1' }}
+    runs-on: macos-26
+    timeout-minutes: 75
+    continue-on-error: true
+    outputs: *out
+    steps: *steps
+  mac3:
+    name: On a Mac, third try
+    needs: [mac1, mac2]
+    if: ${{ !cancelled() && needs.mac2.result != 'skipped' && needs.mac2.outputs.ran != '1' }}
+    runs-on: xcode-27
+    timeout-minutes: 75
+    continue-on-error: true
+    outputs: *out
+    steps: *steps
+
+  result:
+    name: What came out
+    needs: [cheap, mac1, mac2, mac3]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          CHEAP: ${{ needs.cheap.result }}
+          RAN: ${{ needs.mac1.outputs.ran }}${{ needs.mac2.outputs.ran }}${{ needs.mac3.outputs.ran }}
+          GOOD: ${{ needs.mac1.outputs.good }}${{ needs.mac2.outputs.good }}${{ needs.mac3.outputs.good }}
+        run: |
+          say() { echo "$2"; echo "$2" >> "$GITHUB_STEP_SUMMARY"; echo "::$1::$2"; }
+          if [ "$CHEAP" != success ]; then say error "A check that needs no Mac fails, so no Mac was asked."; exit 1; fi
+          if [ -n "$GOOD" ]; then say notice "Built on a Mac, and nothing new fails."; exit 0; fi
+          if [ -n "$RAN" ]; then say error "Something new fails on the Mac. The step that says so is in the Mac job."; exit 1; fi
+          say warning "GitHub had no free Mac in three tries. Nothing was tested. Run it again later."
+          gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY"; sleep 60; exit 1
