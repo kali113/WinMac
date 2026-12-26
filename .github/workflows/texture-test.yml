@@ -1,0 +1,33 @@
+# A build check for branches of this fork, on a branch of its own, never part of a pull request.
+name: Texture test
+on:
+  push:
+    branches: [ci/mac-direct-textures]
+permissions:
+  contents: read
+concurrency:
+  group: texture-test
+  cancel-in-progress: true
+jobs:
+  texture:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    name: test on ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          ref: perf/direct-textures
+          path: ours
+          persist-credentials: false
+      - run: MTL_DEBUG_LAYER=1 sh ours/tools/macos/tests/direct-textures.sh
+      - if: ${{ !cancelled() }}
+        run: sh ours/tools/macos/tests/direct-textures.sh
+      - if: ${{ !cancelled() }}
+        run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/sample-time.m -o time && ./time
