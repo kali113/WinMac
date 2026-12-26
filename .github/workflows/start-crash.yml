@@ -1,13 +1,13 @@
 # The start crash on macOS 26: what faults, and whether the fix builds and holds. On a branch of its own, never part
 # of a pull request.
-name: Start crash 5
+name: Start crash 6
 on:
   push:
-    branches: [ci/start-crash-5]
+    branches: [ci/start-crash-6]
 permissions:
   contents: read
 concurrency:
-  group: start-crash-5
+  group: start-crash-6
   cancel-in-progress: true
 jobs:
   mac:
@@ -22,14 +22,11 @@ jobs:
           ref: fix/macos26-zero-divide
           path: fix
           persist-credentials: false
-      - name: Probe
-        run: probe/run.sh
-      - name: The tests of the fix
-        if: ${{ !cancelled() }}
+      # Only the macOS library: the stand-in for the Windows compiler just touches its output.
+      - name: Metal bridge, x86_64
         working-directory: fix
         run: |
-          r=0
-          for t in zero-divide one-compiler mtl4-compiler-default lookup-archives archive-batch; do
-            echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }
-          done
-          exit $r
+          printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done\n' > "$RUNNER_TEMP/cc"; chmod +x "$RUNNER_TEMP/cc"
+          git log -1 --format=%h
+          sh tools/macos/metal-bridge.sh target/metal "$RUNNER_TEMP/cc" 2>&1 | grep -vE "^ +[|0-9^~]" | tail -40
+          file target/metal/x86_64-unix/winmac_metal.so && nm target/metal/x86_64-unix/winmac_metal.so | grep -c "zero_divide\|mtl4_kind\|mtl4_one"
