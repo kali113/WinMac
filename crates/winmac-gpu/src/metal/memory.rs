@@ -2300,7 +2300,9 @@ fn reap_batch(
         false
     };
     if (run_evict_tex || for_target) && latest_frame > 0 {
-        super::texture::evict_unused(latest_frame);
+        // Past its target the memory is let go at once, from all the textures.
+        let part = (!for_target && super::texture::sweep_spread_on()).then(|| super::texture::sweep_part(latest_frame));
+        super::texture::evict_unused(latest_frame, part);
     }
     if (run_evict_typed || for_target) && latest_frame > 0 {
         crate::descriptor::metal::evict_unused_typed(latest_frame);
@@ -2381,7 +2383,7 @@ fn reap_batch(
 /// a frame whose submitted work the GPU has run (it runs frames behind:
 /// waiting for all of it to be done, the grave never emptied).
 pub(crate) fn reap(frame: u64, last_serial: u64) {
-    let evict_tex = frame > 0 && frame.is_multiple_of(15);
+    let evict_tex = frame > 0 && (frame.is_multiple_of(super::texture::SWEEP) || super::texture::sweep_spread_on());
     let evict_typed = frame > 0 && frame.is_multiple_of(30);
     if async_reap_on() {
         if ASYNC_REAP.stopping.load(Ordering::Acquire) || super::metal().is_none() {

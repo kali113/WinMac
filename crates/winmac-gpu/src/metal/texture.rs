@@ -725,6 +725,43 @@ fn evict_remade() {
     drop(dropped);
 }
 
+/// The textures are looked through once in so many frames.
+pub(crate) const SWEEP: u64 = 15;
+
+/// `WINMAC_METAL_SWEEP_SPREAD=1` (off unless set): the look through the textures for [`evict_unused`] is spread over the
+/// [`SWEEP`] frames, a part of them in each, in place of all in one. With some 50,000 kept it held back that frame's
+/// present for 4 to 8 ms (M5 Pro, family 10, four drives), and with it the title's next frame.
+pub(crate) fn sweep_spread_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_SWEEP_SPREAD");
+        if on {
+            tracing::info!("WINMAC_METAL_SWEEP_SPREAD=1: the textures are looked through a part a frame");
+        }
+        on
+    })
+}
+
+/// The part of the textures looked through in `frame`; the last one falls on the frame the whole was looked through in.
+pub(crate) fn sweep_part(frame: u64) -> u64 {
+    (frame + SWEEP - 1) % SWEEP
+}
+
+/// What the look through the textures has found: the bytes of those in use and of the others, and those unused for long.
+#[derive(Default)]
+struct Sweep {
+    live: u64,
+    unused: u64,
+    cands: Vec<(u64, (MemoryKey, u64), usize, u64)>,
+}
+
+/// The longest a sweep's three steps took since the last line, in microseconds: tidying, looking, letting go.
+static SWEEP_US: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+fn sweep_took(step: usize, since: std::time::Instant) {
+    SWEEP_US[step].fetch_max(since.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
 /// Evicts cold, unreferenced non-target `MetalTexture`s (`live_slots == 0`) from
 /// `TEXTURES`, releasing their backing slots in `tex_heaps` back to Metal.
 ///
@@ -732,29 +769,41 @@ fn evict_remade() {
 /// memory is past the governor's target the fixed thresholds below do not
 /// hold the pass back: the longest unused go until what was let go covers
 /// the excess, whatever the sum of the unused.
-pub(crate) fn evict_unused(frame: u64) {
-    tidy_prepared(frame);
-    evict_dead_targets(frame);
-    evict_stale_pool();
-    evict_remade();
-    super::poolheap::frame(frame);
+///
+/// `part`: only this one of [`SWEEP`] parts of the textures is looked at, and what to let go is decided with the last;
+/// `None`: all of them.
+pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
+    let began = std::time::Instant::now();
+    if part.is_none_or(|p| p == SWEEP / 2) {
+        tidy_prepared(frame);
+        evict_dead_targets(frame);
+        evict_stale_pool();
+        evict_remade();
+        super::poolheap::frame(frame);
+        sweep_took(0, began);
+    }
     const UNUSED_HIGH: u64 = 256 << 20;
     const UNUSED_LOW: u64 = 64 << 20;
     const TOTAL_HIGH: u64 = 3 << 30;
     const MIN_AGE: u64 = 30;
-    let (live_b, unused_b, mut cands) = {
-        let (mut lb, mut ub) = (0u64, 0u64);
-        let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
-        for s in TEXTURES.iter() {
+    static FOUND: Mutex<Option<Sweep>> = Mutex::new(None);
+    let began = std::time::Instant::now();
+    let mut found = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    if part.is_none_or(|p| p == 0) {
+        *found = None;
+    }
+    {
+        let Sweep { live: lb, unused: ub, cands } = found.get_or_insert_default();
+        for (_, s) in TEXTURES.iter().enumerate().filter(|(i, _)| part.is_none_or(|p| *i as u64 % SWEEP == p)) {
             let guard = s.0.read().unwrap_or_else(|e| e.into_inner());
             for (&k, t) in &guard.map {
                 if t.target {
                     continue;
                 }
                 if t.live_slots.load(Ordering::Acquire) > 0 {
-                    lb += t.est_bytes;
+                    *lb += t.est_bytes;
                 } else {
-                    ub += t.est_bytes;
+                    *ub += t.est_bytes;
                     let lu = t.last_used.load(Ordering::Relaxed);
                     if frame.saturating_sub(lu) >= MIN_AGE {
                         cands.push((lu, k, t.memory, t.est_bytes));
@@ -762,8 +811,18 @@ pub(crate) fn evict_unused(frame: u64) {
                 }
             }
         }
-        (lb, ub, cands)
-    };
+    }
+    sweep_took(1, began);
+    if part.is_some_and(|p| p + 1 != SWEEP) {
+        return;
+    }
+    let Sweep { live: live_b, unused: unused_b, mut cands } = found.take().unwrap_or_default();
+    drop(found);
+    let began = std::time::Instant::now();
+    if frame.is_multiple_of(40 * SWEEP) {
+        let [tidy, look, go] = SWEEP_US.each_ref().map(|us| us.swap(0, Ordering::Relaxed) as f64 / 1000.0);
+        tracing::info!(frame, spread = part.is_some(), tidy_ms = tidy, look_ms = look, let_go_ms = go, unused = cands.len(), "texture sweep: the longest of each step in one frame");
+    }
     if std::env::var_os("WINMAC_METAL_MEMLOG").is_some() && frame.is_multiple_of(60) {
         tracing::info!(frame, live_mb = live_b >> 20, unused_mb = unused_b >> 20, cold = cands.len(), "metal textures: live slots / unused (evict_unused)");
         if view_levels() {
@@ -828,6 +887,7 @@ pub(crate) fn evict_unused(frame: u64) {
         }
         drop(evicted);
     }
+    sweep_took(2, began);
 }
 /// Diagnostics (`WINMAC_METAL_MIP_CENSUS=1` with `WINMAC_METAL_MEMLOG`, after the line above): what the
 /// sampled textures heap slots view would take if each were made from the
@@ -4540,6 +4600,19 @@ impl MetalTexture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_spread_sweep_looks_at_every_shard_once_and_ends_where_the_whole_one_did() {
+        for start in [1u64, 7, 15, 3001] {
+            let mut seen = vec![0; TEXTURE_SHARDS];
+            for frame in start..start + SWEEP {
+                let part = sweep_part(frame);
+                assert_eq!(part + 1 == SWEEP, frame.is_multiple_of(SWEEP), "frame {frame}");
+                (0..TEXTURE_SHARDS).filter(|i| *i as u64 % SWEEP == part).for_each(|i| seen[i] += 1);
+            }
+            assert!(seen.iter().all(|&n| n == 1), "{seen:?}");
+        }
+    }
 
     #[test]
     fn zero_scan_checks_each_byte_of_unaligned_blocks_and_tails() {
