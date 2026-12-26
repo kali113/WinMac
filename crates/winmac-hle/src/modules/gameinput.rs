@@ -944,6 +944,7 @@ impl Hub {
             let mut panics = 0u32;
             loop {
                 std::thread::sleep(POLL);
+                crate::population::look_beside_input();
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.poll())).is_err() {
                     panics += 1;
                     if panics <= 5 {
