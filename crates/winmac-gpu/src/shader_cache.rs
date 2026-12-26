@@ -465,6 +465,16 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And built-in constants of 16-bit sources as 16-bit numbers
+    // (`WINMAC_F16_CONST=1`); off, nothing.
+    let key = if options.f16_const {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"f16 const");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And native binary16 arithmetic (`WINMAC_NATIVE_F16=1`); off, nothing.
     let key = if options.native_f16 {
         let mut h = blake3::Hasher::new();
@@ -921,6 +931,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         native_f16_rne: crate::metal::on() && crate::mac_switches::native_f16_rne(),
         native_f16: crate::mac_switches::native_f16(),
         f16_lean: crate::mac_switches::f16_lean(),
+        f16_const: crate::mac_switches::f16_const(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1906,6 +1917,19 @@ mod tests {
         let on = winmac_shader::emit::Options { halves_uniform_strict: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
         assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { halves_uniform_strict: false, ..off }));
+    }
+
+    /// Built-in constants of 16-bit sources as 16-bit numbers
+    /// (`Options::f16_const`) change translations, so the cache keys on them;
+    /// off, the key is the one without.
+    #[test]
+    fn the_cache_keys_on_f16_const() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { f16_const: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+        let lean = winmac_shader::emit::Options { f16_lean: true, ..off };
+        assert_ne!(translation_build(lean), translation_build(winmac_shader::emit::Options { f16_const: true, ..lean }));
+        assert_eq!(translation_build(off), translation_build(winmac_shader::emit::Options { f16_const: false, ..off }));
     }
 
     /// f16 results through the host's conversion (`Options::f16_host`)
