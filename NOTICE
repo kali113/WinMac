@@ -49,6 +49,10 @@ AMD FidelityFX SDK 1.1.4 (optical flow)
 tools/metal/bridge/fg-settle-source.h (FG_FLOW_SOURCE): the block search, vector median,
 upscale, half-time field and scene-change measure are rewritten for Metal from it.
 
+tools/metal/bridge/present-edge.h (EDGE_COLOUR): the edge direction and the twelve-tap
+kernel are rewritten for Metal from AMD FidelityFX Super Resolution 1 (EASU),
+Copyright (C) 2021 Advanced Micro Devices, Inc., under the same terms.
+
 Copyright (C) 2024 Advanced Micro Devices, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

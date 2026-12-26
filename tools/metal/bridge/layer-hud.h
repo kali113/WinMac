@@ -78,7 +78,7 @@ static id<MTLRenderPipelineState> present_pipeline, present_linear_pipeline, ove
 static BOOL present_linear(int filter, id<MTLTexture> plane, id<MTLTexture> scaled, MTLViewport viewport)
 {
     if (!present_linear_pipeline || scaled) return NO;
-    return filter == 1 || (filter == 2 && (viewport.width != plane.width || viewport.height != plane.height));
+    return filter == 1 || (filter >= 2 && (viewport.width != plane.width || viewport.height != plane.height));
 }
 // The counter's rows: 0 the frame rate and time,
 // 1 the Mac's CPU, the program's memory, and thermal pressure (HEAT 0-4, adapted from earlier GPL-3.0-or-later
@@ -102,6 +102,9 @@ static NSString *const PRESENT_SOURCE = @
     "using namespace metal;\n"
     "#ifndef WINMAC_OUT_COLOUR\n"
     "#define out_colour(c) (c)\n"
+    "#endif\n"
+    "#ifndef MADE\n" // the made picture at a pixel; the edge filter's own scaling with present-edge.h's EDGE_GUARDS
+    "#define MADE(t, uv) (linear ? t.sample(bilinear, uv).rgb : t.sample(point, uv).rgb)\n"
     "#endif\n"
     "struct V { float4 position [[position]]; float2 uv; };\n"
     "vertex V present_vertex(uint id [[vertex_id]]) {\n"
@@ -188,7 +191,7 @@ static NSString *const PRESENT_SOURCE = @
     "    constant uint &linear [[buffer(0)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
     "    return float4(guard_color(m, a, b), 1);\n"
@@ -198,7 +201,7 @@ static NSString *const PRESENT_SOURCE = @
     "    texture2d<float> ui [[texture(3)]], constant uint &linear [[buffer(0)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    bool expand = linear != 0 || mid.get_width() != curr.get_width() || mid.get_height() != curr.get_height();\n"
     "    if (is_ui_pixel(ui, curr, v.uv, expand)) return float4(m, 1);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
@@ -211,7 +214,7 @@ static NSString *const PRESENT_SOURCE = @
     "    constant uint &linear [[buffer(0)]], constant float4 &params [[buffer(1)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
     "    return float4(edge_guard_color(guard_color(m, a, b), b, v.uv, prev, curr, motion, depth, params), 1);\n"
@@ -222,7 +225,7 @@ static NSString *const PRESENT_SOURCE = @
     "    texture2d<float> ui [[texture(5)]], constant uint &linear [[buffer(0)]], constant float4 &params [[buffer(1)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    bool expand = linear != 0 || mid.get_width() != curr.get_width() || mid.get_height() != curr.get_height();\n"
     "    if (is_ui_pixel(ui, curr, v.uv, expand)) return float4(m, 1);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
@@ -274,7 +277,7 @@ static NSString *const PRESENT_SOURCE = @
     "    constant uint &linear [[buffer(0)]], constant float4 &params [[buffer(1)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"
     "    float3 b = linear ? curr.sample(bilinear, v.uv).rgb : curr.sample(point, v.uv).rgb;\n"
     "    float3 c = moved_guard_color(m, a, b, v.uv, prev, curr, motion, params);\n"
@@ -286,7 +289,7 @@ static NSString *const PRESENT_SOURCE = @
     "    texture2d<float> ui [[texture(5)]], constant uint &linear [[buffer(0)]], constant float4 &params [[buffer(1)]]) {\n"
     "    constexpr sampler bilinear(filter::linear, address::clamp_to_edge);\n"
     "    constexpr sampler point(filter::nearest, address::clamp_to_edge);\n"
-    "    float3 m = linear ? mid.sample(bilinear, v.uv).rgb : mid.sample(point, v.uv).rgb;\n"
+    "    float3 m = MADE(mid, v.uv);\n"
     "    bool expand = linear != 0 || mid.get_width() != curr.get_width() || mid.get_height() != curr.get_height();\n"
     "    if (is_ui_pixel(ui, curr, v.uv, expand)) return float4(m, 1);\n"
     "    float3 a = linear ? prev.sample(bilinear, v.uv).rgb : prev.sample(point, v.uv).rgb;\n"

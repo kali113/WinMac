@@ -1165,6 +1165,7 @@ static void install_left_title(NSWindow *window)
 
 #include "hdr.h"
 #include "layer-hud.h"
+#include "present-edge.h"
 
 
 // 3: presents frame `frame`: texture `texture` scaled to the drawable, or a
@@ -1172,26 +1173,6 @@ static void install_left_title(NSWindow *window)
 // present is committed behind everything submitted before it. `cpu_ns` is
 // the time in this call, `waited_ns` the part of it spent waiting for a
 // drawable. Every `refit` frames the drawable size follows the window.
-// WINMAC_METAL_PRESENT_FILTER=nearest (default here; the launcher asks for metalfx or linear) | linear | metalfx: how the
-// title's output plane is scaled to the drawable.
-// metalfx is Apple's spatial scaler (MTLFXSpatialScaler), used only when the drawable is bigger than the plane (it cannot
-// shrink, and at the same size nearest is exact); otherwise see present_linear. The plane is copied into the scaler's
-// own tracked texture first, behind the title's fence, because the scaler's encoder cannot wait on a fence.
-// What the environment asks for; the settings menu changes `present_filter_mode` while the title runs (entry 18).
-static int present_filter_env(void)
-{
-    const char *e = getenv("WINMAC_METAL_PRESENT_FILTER");
-    return !e ? 0 : !strcmp(e, "linear") ? 1 : !strcmp(e, "metalfx") ? 2 : 0;
-}
-static int present_filter_mode = -1;
-static int present_filter(void)
-{
-    if (present_filter_mode < 0) {
-        present_filter_mode = present_filter_env();
-        if (present_filter_mode) fprintf(stderr, "winmac_metal: present filter %s\n", present_filter_mode == 1 ? "linear" : "metalfx");
-    }
-    return present_filter_mode;
-}
 static id<MTLFXSpatialScaler> fx_scaler;
 static id<MTLTexture> fx_in, fx_out;
 static NSUInteger fx_iw, fx_ih, fx_ow, fx_oh;
@@ -2436,6 +2417,7 @@ static NTSTATUS present(void *p)
         }
         id<MTLTexture> src = a->texture ? OBJ(a->texture) : nil;
         int filter = pipeline ? present_filter() : 0;
+        if (filter == 3) filter = 2; // edge is made on the Metal 4 path only
         id<MTLTexture> present_src = src;
         // The optional overlay is composited independently on both drawables
         // after interpolation. Only the game's final composite belongs in src.

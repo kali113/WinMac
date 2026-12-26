@@ -730,6 +730,8 @@ static BOOL present_mtl4_body_impl(
 
     id<MTLTexture> src = a->texture ? OBJ(a->texture) : nil;
     int filter = pipeline ? present_filter() : 0;
+    id<MTLRenderPipelineState> edge_pso_out = nil; // WINMAC_METAL_PRESENT_FILTER=edge (present-edge.h)
+    if (filter == 3 && !(edge_pso_out = edge_present_pipeline(target.pixelFormat))) filter = 2;
     id<MTLTexture> present_src = src;
     BOOL split = fg_composite_target && src && fg_curr_color
         && (fg_composite_target == src
@@ -1239,6 +1241,7 @@ static BOOL present_mtl4_body_impl(
             mtl4_fx4_encode(cb_i4, disp_out_c);
         }
 
+        BOOL edge_up = edge_pso_out && (iviewport.width > disp_out_c.width || iviewport.height > disp_out_c.height);
         MTL4RenderPassDescriptor *ipass = [MTL4RenderPassDescriptor new];
         ipass.colorAttachments[0].texture = itarget;
         ipass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -1264,7 +1267,9 @@ static BOOL present_mtl4_body_impl(
             id<MTLRenderPipelineState> moved = split ? fg_moved_split_pipeline : fg_moved_pipeline;
             if (!disp_depth_tex || !disp_motion_tex) moved = nil;
             uint32_t linear = filter != 0; // MetalFX too: read nearest, the frames around it press their pixel steps into the scaled one
-            [ienc setRenderPipelineState:moved ?: edge ? edge_pso : guard_pso];
+            id<MTLRenderPipelineState> guard = moved ?: edge ? edge_pso : guard_pso;
+            // The edge filter scales the made picture in the guard's own program.
+            [ienc setRenderPipelineState:edge_up ? (edge_guard_pipeline(guard, itarget.pixelFormat) ?: edge_pso_out) : guard];
             if (edge || moved) {
                 float params[4] = { disp_mv_sx, disp_mv_sy, (float)disp_depth_rev, edge ? 1.0f : 0.0f };
                 [at_f setTexture:disp_motion_tex.gpuResourceID atIndex:3];
@@ -1284,7 +1289,7 @@ static BOOL present_mtl4_body_impl(
             [at_f setTexture:disp_cur_c.gpuResourceID atIndex:2];
             [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &linear, sizeof(linear), disp_i_retain, &disp_i_unres) atIndex:0];
         } else {
-            [ienc setRenderPipelineState:(present_linear(filter, disp_out_c, iscaled, iviewport) && linear_pipe) ? linear_pipe : pipeline];
+            [ienc setRenderPipelineState:edge_up ? edge_pso_out : (present_linear(filter, disp_out_c, iscaled, iviewport) && linear_pipe) ? linear_pipe : pipeline];
         }
         if (tuned) [at_f setAddress:mtl4_pres_push(iubuf, &iuused, &tune, sizeof(tune), disp_i_retain, &disp_i_unres) atIndex:3];
         [at_f setTexture:(iscaled ?: disp_out_c).gpuResourceID atIndex:0];
@@ -1425,7 +1430,8 @@ static BOOL present_mtl4_body_impl(
     [renc setArgumentTable:at_v atStages:MTLRenderStageVertex];
     [renc setArgumentTable:at_f atStages:MTLRenderStageFragment];
     if (pipeline) {
-        [renc setRenderPipelineState:(present_linear(filter, plane, scaled, viewport) && linear_pipe) ? linear_pipe : pipeline];
+        BOOL edge_real = edge_pso_out && plane && (viewport.width > plane.width || viewport.height > plane.height);
+        [renc setRenderPipelineState:edge_real ? edge_pso_out : (present_linear(filter, plane, scaled, viewport) && linear_pipe) ? linear_pipe : pipeline];
         if (tuned) [at_f setAddress:mtl4_pres_push(rubuf, &ruused, &tune, sizeof(tune), real_retain, &real_unres) atIndex:3];
         [at_f setTexture:(scaled ?: plane).gpuResourceID atIndex:0];
         [renc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
