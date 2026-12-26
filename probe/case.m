@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+#include "zero-divide.h"
+#include <pthread.h>
 
 struct shape { const char *name; int color[8]; int kind; int alpha; int blend; };
 static const struct shape shapes[] = {
@@ -46,6 +48,36 @@ static void trap(int sig, siginfo_t *info, void *uc)
     _exit(99);
 }
 
+// `compilers` Metal 4 compilers used by 8 threads at once, 1200 pipelines that differ: time, and whether the process lives.
+API_AVAILABLE(macos(26.0)) static int stress4(id<MTLDevice> dev, int compilers)
+{
+    NSMutableString *src = [NSMutableString stringWithString:@"#include <metal_stdlib>\nusing namespace metal;\nstruct V { float4 p [[position]]; };\nvertex V vs(uint i [[vertex_id]]) { return {float4(i & 1, i >> 1, 0, 1)}; }\n"];
+    enum { N = 1200 };
+    unsigned salt = arc4random() % 100000;
+    for (int i = 0; i < N; i++) [src appendFormat:@"fragment float4 f%d(V v [[stage_in]]) { return sin(v.p * %d.5) + %d; }\n", i, i, salt];
+    NSError *e = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:src options:nil error:&e];
+    if (!lib) { printf("library: %s\n", e.localizedDescription.UTF8String); return 3; }
+    NSMutableArray *cs = [NSMutableArray new];
+    for (int i = 0; i < compilers; i++) { id c = [dev newCompilerWithDescriptor:[MTL4CompilerDescriptor new] error:&e]; if (!c) { printf("no compiler: %s\n", e.localizedDescription.UTF8String); return 4; } [cs addObject:c]; }
+    static _Atomic int next, made, bad;
+    CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+    dispatch_apply(8, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t w) {
+        for (int i; (i = atomic_fetch_add(&next, 1)) < N;) @autoreleasepool {
+            MTL4LibraryFunctionDescriptor *v = [MTL4LibraryFunctionDescriptor new], *f = [MTL4LibraryFunctionDescriptor new];
+            v.library = f.library = lib; v.name = @"vs"; f.name = [NSString stringWithFormat:@"f%d", i];
+            MTL4RenderPipelineDescriptor *d = [MTL4RenderPipelineDescriptor new];
+            d.vertexFunctionDescriptor = v; d.fragmentFunctionDescriptor = f;
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+            id<MTL4Compiler> c = cs[w % compilers];
+            atomic_fetch_add([c newRenderPipelineStateWithDescriptor:d compilerTaskOptions:nil error:nil] ? &made : &bad, 1);
+        }
+    });
+    printf("compilers %d: %d made, %d failed, %.2f s, divides %llu\n", compilers, made, bad, CFAbsoluteTimeGetCurrent() - t, (unsigned long long)zero_divides);
+    return 0;
+}
+static int stress(id<MTLDevice> dev, int compilers) { if (@available(macOS 26.0, *)) return stress4(dev, compilers); return 4; }
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -76,6 +108,8 @@ int main(int argc, char **argv)
             }
             return 0;
         }
+        if (argc > 3 && !strcmp(argv[3], "fix")) printf(" (handler %d)", zero_divide_install());
+        if (!strcmp(what, "stress")) return stress(dev, atoi(argv[2]));
         int at = argc > 2 ? atoi(argv[2]) : 0;
         const struct shape *s = &shapes[at % SHAPES];
         NSMutableString *src = [NSMutableString stringWithString:
@@ -124,6 +158,7 @@ int main(int argc, char **argv)
             pso = [c newRenderPipelineStateWithDescriptor:any4 compilerTaskOptions:nil error:&e];
         }
         printf("  %s\n", pso ? "made" : e.localizedDescription.UTF8String ?: "nothing");
+        if (zero_divides) printf("   divides stepped over: %llu\n", (unsigned long long)zero_divides);
         return pso ? 0 : 5;
     }
 }

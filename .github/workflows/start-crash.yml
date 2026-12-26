@@ -1,23 +1,42 @@
-# Which Metal 4 pipelines end the process on macOS 26. On a branch of its own, never part of a pull request.
-name: Start crash
-
+# The start crash on macOS 26: what faults, and whether the fix builds and holds. On a branch of its own, never part
+# of a pull request.
+name: Start crash 2
 on:
   push:
-    branches: [ci/start-crash]
-
+    branches: [ci/start-crash-2]
 permissions:
   contents: read
-
 concurrency:
-  group: start-crash
+  group: start-crash-2
   cancel-in-progress: true
-
 jobs:
-  probe:
+  mac:
     runs-on: macos-26
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - run: probe/run.sh
+      - uses: actions/checkout@v5
+        with:
+          ref: fix/macos26-zero-divide
+          path: fix
+          persist-credentials: false
+      - name: Probe
+        run: probe/run.sh
+      - name: The tests of the fix
+        if: ${{ !cancelled() }}
+        working-directory: fix
+        run: |
+          r=0
+          for t in zero-divide mtl4-compiler-default lookup-archives archive-batch; do
+            echo "== $t"; sh tools/macos/tests/$t.sh || { echo "FAIL $t"; r=1; }
+          done
+          exit $r
+      - name: Windows compiler
+        if: ${{ !cancelled() }}
+        run: brew install --quiet mingw-w64
+      - name: Metal bridge, x86_64
+        if: ${{ !cancelled() }}
+        working-directory: fix
+        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
