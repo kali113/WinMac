@@ -17,8 +17,22 @@ projects, combined and changed for Apple Silicon Macs from 2026 onward. The
 copyright of their authors in the parts that come from them is kept; this
 release carries no change to their licence.
 
+Adapted code
+------------
+- crates/winmac-hle/src/modules/math_direct.rs
+  adapted from HybridMac (GPL-3.0-or-later), Copyright (C) 2026 bobaknabe, and
+  written anew for WinMac in December 2026. Under that project's additional term
+  (GPL version 3, section 7 b):
+    Contains parts of HybridMac by bobaknabe,
+    https://github.com/TheHandsomeShr3k/HybridMac
+
 Included third-party material
 -----------------------------
+- crates/winmac-hle/src/modules/math_direct.rs: the polynomials and constants
+  of sinf, cosf and atan2f, from FreeBSD's msun by way of musl and Wine.
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Permission
+  to use, copy, modify, and distribute this software is freely granted,
+  provided that this notice is preserved.
 - crates/winmac-shader/src/gfx10/opcodes.rs: opcode table derived from Mesa
   (MIT licence, notice kept in the file).
 - crates/winmac-formats/src/texture.rs: tiling rules derived from AMD addrlib
