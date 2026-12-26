@@ -464,6 +464,7 @@ fn warm_stamp(dir: &Path, pack: &Path) -> Option<PathBuf> {
         "WINMAC_OUTPUT",
         "WINMAC_CONSOLE",
         "WINMAC_CONSERVATIVE_HIZ",
+        "WINMAC_MAKEUP_FIX",
         "WINMAC_GPU",
         "WINMAC_PREWARM_METAL",
         "WINMAC_METAL_MTL4_COMPILER",
