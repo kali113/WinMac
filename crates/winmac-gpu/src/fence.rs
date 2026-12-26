@@ -129,6 +129,8 @@ pub(crate) fn set(this: This, value: u64) -> HRESULT {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     fence.value.store(value, Ordering::Release);
+    // Title threads asleep on the value itself (`WINMAC_FENCE_SLEEP`).
+    crate::fence_sleep::changed(&fence.value);
     waiters.retain(|&(wanted, event, since)| {
         let reached = wanted <= value;
         if reached {
