@@ -566,6 +566,11 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
+    run_given(m, seed, &|_, _| None)
+}
+
+/// [`run`], with the calls `given` knows (by name and arguments) giving what it says.
+pub(crate) fn run_given(m: &Module, seed: u64, given: &dyn Fn(&str, &[u64]) -> Option<u64>) -> (Vec<Event>, bool) {
     let mut trace: Vec<Event> = Vec::new();
     if m.blocks.is_empty() {
         return (trace, false);
@@ -714,6 +719,10 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                             lanes += 1;
                             w.push(writes);
                         }
+                    }
+                    if let Some(x) = given(&func.name, &args) {
+                        vals[i as usize] = Some(fit(ty, x));
+                        continue;
                     }
                     let x = match (func.name.as_str(), &args[..]) {
                         ("dx.op.unary.f32", &[6, x]) => x & 0x7FFF_FFFF,

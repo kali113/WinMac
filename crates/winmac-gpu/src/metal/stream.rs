@@ -133,6 +133,9 @@ pub(crate) const RT_GEOMETRY: usize = 13;
 #[derive(Clone, Copy)]
 pub(crate) enum Indirect<'a> {
     Draw { primitive: u64 },
+    /// `WINMAC_METAL_RECT_DIRECT`: a draw of rectangle lists by a vertex program that completes them itself: a triangle
+    /// list of two vertices for each of the record's.
+    Rectangles,
     Indexed { primitive: u64, wide: bool, index: (Handle, u64) },
     Dispatch { pipeline: Handle, threads: [u64; 3], heaps: (Handle, Handle), arguments: &'a [u8] },
     Mesh { threads: [u64; 3] },
@@ -648,6 +651,7 @@ impl Stream {
     ) {
         let (kind, rest) = match what {
             Indirect::Draw { primitive } => (0, [primitive, 0, 0, 0, 0, 0, 0, 0]),
+            Indirect::Rectangles => (0, [3, 1, 0, 0, 0, 0, 0, 0]),
             Indirect::Indexed { primitive, wide, index } => (1, [primitive, u64::from(wide), index.0, index.1, 0, 0, 0, 0]),
             Indirect::Dispatch { pipeline, threads, heaps, arguments } => {
                 let keep = self.keep(arguments);

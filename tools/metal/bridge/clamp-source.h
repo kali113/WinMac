@@ -7,15 +7,20 @@
 // the count run empty too. The clamped records go to the command buffer's
 // scratch, 20 bytes each (a budget word first); indirect draws are clamped
 // before their render pass, so that nothing comes between its draws.
+// A plain draw's job with `vertices` set is one of rectangle lists by a
+// vertex program that completes them itself (WINMAC_METAL_RECT_DIRECT): six
+// vertices for every three of the record's, from twice its first.
 static const char *CLAMP_SOURCE =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices) {\n"
     "    if (kind <= 1 || kind >= 4) {\n"
     "        uint indexed = (kind == 1 || kind == 5) ? 1u : 0u;\n"
+    "        bool rects = kind == 0 && vertices;\n"
     "        uint count = min(a[0], 1u << 24);\n"
+    "        if (rects) count = count / 3u * 6u;\n"
     "        uint instances = min(a[1], (1u << 26) / max(count, 1u));\n"
-    "        d[0] = count; d[1] = instances; d[2] = a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
+    "        d[0] = count; d[1] = instances; d[2] = rects ? a[2] * 2u : a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
     "        if (kind >= 4) {\n"
     "            uint gx = (count && instances && vertices) ? (count + vertices - 1u) / vertices : 0u;\n"
     "            d[5] = gx; d[6] = gx ? instances : 0u; d[7] = gx ? 1u : 0u;\n"
@@ -98,3 +103,9 @@ static const char *CLAMP_SOURCE =
     "        }\n"
     "    }\n"
     "}\n";
+
+// The `vertices` of an indirect draw's job, from the operands of its K_INDIRECT.
+static inline uint32_t clamp_vertices(const uint64_t *o)
+{
+    return (uint32_t)(o[0] >= 4 ? o[8] : o[0] == 0 ? o[9] : 0);
+}

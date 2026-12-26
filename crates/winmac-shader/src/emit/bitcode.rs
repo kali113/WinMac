@@ -12,6 +12,8 @@ use crate::structure::Map;
 /// Mac: the clean-up passes over a finished module, off
 /// unless `emit::Options::shader_clean` asks for them.
 pub(crate) mod opt;
+/// Mac: a vertex program that completes rectangle lists itself.
+pub(crate) mod rect_corners;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct Ty(u32);
@@ -282,6 +284,8 @@ pub(crate) struct Module {
     funcs: Vec<Func>,
     func_ids: HashMap<String, u32>,
     insts: Vec<Inst>,
+    /// Floating-point `Op::Bin` instructions that go without [`Module::fast_math_flags`] whatever they are.
+    exact: std::collections::HashSet<u32>,
     blocks: Vec<Block>,
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
@@ -1847,7 +1851,7 @@ impl Module {
                 match &inst.op {
                     Op::Bin(op, a, b) => {
                         let is_fp = matches!(self.types[inst.ty.0 as usize], TypeDef::Float | TypeDef::Half);
-                        if is_fp && self.fast_math_flags != 0 {
+                        if is_fp && self.fast_math_flags != 0 && !self.exact.contains(&i) {
                             w.record(2, &[rel(*a), rel(*b), *op as u64, self.fast_math_flags]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), *op as u64]);
