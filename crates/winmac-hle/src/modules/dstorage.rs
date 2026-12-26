@@ -568,7 +568,7 @@ struct Lane {
     overtaken: bool,
     /// Submitted, by sequence number: reads not started, status entries
     /// not written, reads running, and failures not yet reported.
-    reads: BTreeMap<u64, Request>,
+    reads: BTreeMap<u64, Read>,
     statuses: BTreeMap<u64, Status>,
     running: BTreeSet<u64>,
     failures: BTreeMap<u64, HRESULT>,
@@ -588,8 +588,8 @@ struct Lane {
     closed_flag: Arc<AtomicBool>,
 }
 
-// SAFETY: requests point into title memory and our own objects, which stay
-// valid until the title has seen them complete; status arrays count their
+// SAFETY: requests point into title memory, which stays valid until the
+// title has seen them complete; files and status arrays count their
 // references atomically.
 unsafe impl Send for Lane {}
 
@@ -599,7 +599,7 @@ struct Job {
     seq: u64,
     burst: bool,
     boost: bool,
-    request: Request,
+    request: Read,
     staging: u64,
 }
 
@@ -804,7 +804,7 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
     let mut input = Vec::new();
     let mut lanes = scheduler.lock();
     loop {
-        let job = match lanes.start_for(burst, &scheduler.burst_work) {
+        let mut job = match lanes.start_for(burst, &scheduler.burst_work) {
             Some(job) => job,
             None => {
                 if current != base {
@@ -856,6 +856,12 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
         if winmac_gpu::pager::on() && job.request.options & PAGE_DESTINATION == 0 && !job.request.destination.is_null() {
             winmac_gpu::pager::read_finished(job.request.destination as usize, job.request.destination_size as usize);
         }
+        if super::read_stats::on() {
+            super::read_stats::add(source_name(&job.request), u64::from(job.request.source_size));
+        }
+        // Given up before the status entry is written: a title that sees the read complete and closes
+        // its file has closed it.
+        job.request.file = None;
         lanes = scheduler.lock();
         lanes.finish(&job, result);
         lanes.count(&job, started);
@@ -881,9 +887,6 @@ fn work(scheduler: &'static Scheduler, burst: bool) {
 impl Lanes {
     /// Counts a finished request; every 5 s a debug line sums them up.
     fn count(&mut self, job: &Job, started: std::time::Instant) {
-        if super::read_stats::on() {
-            super::read_stats::add(source_name(&job.request), u64::from(job.request.source_size));
-        }
         let (requests, bytes, busy) = &mut self.done;
         *requests += 1;
         *bytes += u64::from(job.request.destination_size);
@@ -1009,8 +1012,8 @@ impl Lanes {
                 .min()?
                 .2
         };
-        let (&seq, &request) = self.lanes.get(&id)?.reads.first_key_value()?;
-        let staging = staging_bytes(&request);
+        let (&seq, request) = self.lanes.get(&id)?.reads.first_key_value()?;
+        let staging = staging_bytes(request);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
             self.refused += 1;
@@ -1446,8 +1449,45 @@ const MEMORY_SOURCE: u64 = 1 << 22;
 
 const PAGE: usize = 64 * 1024;
 
+/// An enqueued request with a reference on the file it reads, from its
+/// enqueue to its end: the title may release the file before the read has
+/// run, as it may a status array.
+struct Read {
+    request: Request,
+    file: Option<SourceFile>,
+}
+
+impl Read {
+    fn new(request: Request) -> Read {
+        // Options `execute` refuses may give `source` another meaning.
+        let known = request.options & !(ZLIB | BCPACK | PAGE_DESTINATION) == 0;
+        let file = (known && !request.source.is_null()).then(|| {
+            let file = request.source.cast::<Instance<File>>();
+            add_ref_instance(file);
+            SourceFile(file)
+        });
+        Read { request, file }
+    }
+}
+
+impl std::ops::Deref for Read {
+    type Target = Request;
+    fn deref(&self) -> &Request {
+        &self.request
+    }
+}
+
+/// A reference on one of our file objects.
+struct SourceFile(*const Instance<File>);
+
+impl Drop for SourceFile {
+    fn drop(&mut self) {
+        release(self.0.cast_mut());
+    }
+}
+
 enum Command {
-    Read(Request),
+    Read(Read),
     Status(Status),
 }
 
@@ -1481,7 +1521,7 @@ extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
     if winmac_gpu::pager::on() && request.options & PAGE_DESTINATION == 0 && !request.destination.is_null() {
         winmac_gpu::pager::read_enqueued(request.destination as usize, request.destination_size as usize);
     }
-    queue(this, Command::Read(request));
+    queue(this, Command::Read(Read::new(request)));
 }
 
 /// `WINMAC_MIPS_ON_CARD` (a table beside the queue, so that a request stays the
@@ -2736,6 +2776,39 @@ mod tests {
         assert_eq!(out, pattern(64)[8..24]);
     }
 
+    /// The title may release a file it has enqueued reads from: each read
+    /// holds the file until it has run, and no longer than its status.
+    #[test]
+    fn an_enqueued_read_keeps_its_file() {
+        let (dir, file) = file_with(&pattern(64));
+        let path = dir.path().join("data.bin");
+        let release: extern "system" fn(*mut c_void) -> u32 = call(file, 0x10);
+        let queue = new_queue(0);
+        let array = status_array(1);
+        let mut out = [[0u8; 16]; 2];
+        for (i, out) in out.iter_mut().enumerate() {
+            enqueue(queue, &request(0, out.as_mut_ptr().cast(), 16, file, 8 * i as u64, 16));
+        }
+        enqueue_status(queue, array, 0);
+        assert_eq!(release(file), 2, "one reference for each read not yet run");
+        void(queue, 0x30); // Submit
+        assert_eq!(wait(array, 0), S_OK);
+        assert_eq!(out[0], pattern(64)[..16]);
+        assert_eq!(out[1], pattern(64)[8..24]);
+        // Open for reading only shared with readers: a writer gets it once
+        // the last reference is gone, which is before the status is written.
+        std::fs::write(&path, b"closed").expect("the file is closed with its last read");
+
+        // Reads dropped with their queue give their file back too.
+        let file = open(&path);
+        let mut never = [0u8; 4];
+        enqueue(queue, &request(0, never.as_mut_ptr().cast(), 4, file, 0, 4));
+        assert_eq!(release(file), 1);
+        void(queue, 0x10); // Release
+        std::fs::write(&path, b"closed").expect("the file is closed with its queue");
+        void(array, 0x10);
+    }
+
     /// Lanes without workers: what `start` picks, and when statuses land.
     fn lanes(staging: u64) -> Lanes {
         Lanes {
@@ -2950,7 +3023,7 @@ mod tests {
         let mut r = request(options, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0);
         (r.destination_size, r.source_size) = (size, size);
         let lane = lanes.lanes.get_mut(&id).unwrap();
-        lane.unsubmitted.push(Command::Read(r));
+        lane.unsubmitted.push(Command::Read(Read::new(r)));
     }
 
     /// A Submit leaves the queue's command Vec empty
@@ -3141,7 +3214,7 @@ mod tests {
                 options, out.as_mut_ptr().cast(), 16, packed.as_ptr().cast(), 0, packed.len(),
             );
             r.intermediate_size = intermediate;
-            l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Read(r));
+            l.lanes.get_mut(&0).unwrap().unsubmitted.push(Command::Read(Read::new(r)));
         }
         l.submit(0);
         let first = l.start().expect("first read has space");
