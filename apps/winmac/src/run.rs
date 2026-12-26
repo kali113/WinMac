@@ -849,6 +849,9 @@ pub fn run(
     // Scripts' reads through a null address give 0 (`WINMAC_EMPTY_READS=1`).
     // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
     unsafe { winmac_loader::empty_reads::install(image.base(), image.info().size_of_image as usize) };
+    // Two stops in the texture streaming (`WINMAC_MIP_GUARDS=1`; the other half is in `crate::mips`).
+    // SAFETY: the mapped title image, never unmapped; no title thread runs yet.
+    unsafe { winmac_loader::first_level::install(image.base()) };
     crate::weather::install(image.base());
     crate::rain::install(
         image.base(),
