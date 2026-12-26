@@ -535,7 +535,9 @@ fsr_root="${WINMAC_FSR4_ROOT:-${fsr_noted:-$HOME/Library/Application Support/fsr
 fsr_arm64_dll="$ROOT/target/metal-arm64-fsr4/aarch64-windows/winmac_metal.dll"
 fsr_arm64_dylib="$ROOT/target/metal-arm64-fsr4/arm64-unix/winmac_metal.dylib"
 if [[ -d $fsr_root/src && -d $fsr_root/build/fsr412_native_1080 ]] &&
-   [[ ! -f $fsr_arm64_dll || ! -f $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ]]; then
+   [[ ! -f $fsr_arm64_dll || ! -f $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dylib || tools/macos/metal-bridge.sh -nt $fsr_arm64_dll || tools/macos/fsr4/build.sh -nt $fsr_arm64_dll ||
+      tools/macos/fsr4/simd_kernels.py -nt $fsr_arm64_dll || tools/metal/fsr4/simd_kernels.metal -nt $fsr_arm64_dll ||
+      tools/metal/fsr4/simd_epilogue.h -nt $fsr_arm64_dll ]]; then
   say "building the native ARM64 FSR 4 Metal bridge"
   WINMAC_BRIDGE_ARCH=arm64 WINMAC_FSR4_ROOT="$fsr_root" WINMAC_BUILD_FSR4=1 \
     sh tools/macos/metal-bridge.sh "$ROOT/target/metal-arm64-fsr4" "$LLVM_MINGW/bin/arm64ec-w64-mingw32-clang" \

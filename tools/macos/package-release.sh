@@ -1,4 +1,5 @@
 #!/bin/bash
+# WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 # Build only committed sources and the launcher. Never copy a local game or Wine prefix.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
