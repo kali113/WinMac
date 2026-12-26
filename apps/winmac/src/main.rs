@@ -20,6 +20,7 @@ mod mips;
 mod prebuild;
 #[cfg(windows)]
 mod rain;
+mod probe_spacing;
 mod replay;
 mod run;
 mod shader;
