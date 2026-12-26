@@ -64,6 +64,9 @@ mod tls;
 mod clzero;
 #[cfg(windows)]
 pub use clzero::translate_clear_loops;
+// Pipeline objects kept by thread (`WINMAC_KEPT_PIPELINES`).
+#[cfg(windows)]
+pub mod kept_pipelines;
 #[cfg(windows)]
 mod insertq;
 #[cfg(windows)]

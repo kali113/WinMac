@@ -36,6 +36,13 @@ Fetched at setup, not included
   own material is AGPL-3.0. It is used as published, signature included, and
   is not part of this repository or of WinMac's releases.
 
+Adapted code
+------------
+- crates/winmac-loader/src/kept_pipelines.rs,
+  crates/winmac-loader/src/kept_pipelines/tests.rs
+  adapted from Vodka Continued (GPL-3.0-or-later) by ClemEsBot1,
+  which credits Clancy (ka1qux) for it. Written anew for WinMac in December 2026.
+
 No game files
 -------------
 This repository contains no game executables, data, assets or saves. You need
