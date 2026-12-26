@@ -26,6 +26,7 @@ Adapted code
     remat_cheap.rs
     remat_ro.rs
     tgsm_spill.rs
+    typed_fuse.rs
   adapted from HybridMac (GPL-3.0-or-later), Copyright (C) 2026 bobaknabe, and
   changed for WinMac in December 2026. Under that project's additional term
   (GPL version 3, section 7 b):

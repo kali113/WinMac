@@ -512,6 +512,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And `WINMAC_TYPED_FUSE=1`; off, nothing.
+    let key = if options.typed_fuse {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"typed fuse v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the shorter exact f16 roundings (`WINMAC_F16_LEAN=1`); off, nothing.
     let key = if options.f16_lean {
         let mut h = blake3::Hasher::new();
@@ -917,6 +926,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         remat_cheap: crate::mac_switches::remat_cheap(),
         tgsm_spill: crate::mac_switches::tgsm_spill(),
         first_lane: crate::mac_switches::first_lane(),
+        typed_fuse: crate::mac_switches::typed_fuse(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1732,6 +1742,13 @@ mod tests {
     fn the_cache_keys_on_first_lane() {
         let off = winmac_shader::emit::Options::default();
         let on = winmac_shader::emit::Options { first_lane: true, ..off };
+        assert_ne!(translation_build(off), translation_build(on));
+    }
+
+    #[test]
+    fn the_cache_keys_on_typed_fuse() {
+        let off = winmac_shader::emit::Options::default();
+        let on = winmac_shader::emit::Options { typed_fuse: true, ..off };
         assert_ne!(translation_build(off), translation_build(on));
     }
 

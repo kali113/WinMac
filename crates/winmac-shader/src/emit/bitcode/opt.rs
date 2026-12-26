@@ -63,6 +63,7 @@ mod need;
 mod remat_ro;
 mod remat_cheap;
 mod first_lane;
+mod typed_fuse;
 mod same;
 mod tgsm_spill;
 

@@ -422,6 +422,19 @@ pub(crate) fn first_lane() -> bool {
     })
 }
 
+/// Whether `winmac_shader::emit::Options::typed_fuse` applies: only with
+/// `WINMAC_TYPED_FUSE=1`.
+pub(crate) fn typed_fuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("WINMAC_TYPED_FUSE").ok().as_deref(), false);
+        if on {
+            tracing::info!("WINMAC_TYPED_FUSE=1: typed buffer reads that branch alike share one branch in translated shaders");
+        }
+        on
+    })
+}
+
 /// Whether exact shorter f16 roundings apply
 /// (`winmac_shader::emit::Options::f16_lean`, `lower::f16_lean`): only with
 /// `WINMAC_F16_LEAN=1`. Produces the same bits as the default exact forms.

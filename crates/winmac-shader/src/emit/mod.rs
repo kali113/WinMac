@@ -935,6 +935,10 @@ pub struct Options {
     /// (`bitcode::opt::first_lane`; `WINMAC_FIRST_LANE=1`): the same results.
     /// The shader cache keys on it. Mac.
     pub first_lane: bool,
+    /// Reads of typed buffers that branch the same way one after another share
+    /// one branch (`bitcode::opt::typed_fuse`; `WINMAC_TYPED_FUSE=1`): the
+    /// same results. The shader cache keys on it. Mac.
+    pub typed_fuse: bool,
     /// Shorter exact f16 roundings (`lower::f16_lean`; `WINMAC_F16_LEAN=1`):
     /// nearest-even narrowing via f32 addition and fused `v_fma_f16` through a
     /// round-to-odd sum. Produces the same bits. The shader cache keys on it.
@@ -1653,6 +1657,7 @@ fn emit_pruned(
     let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);
     let _tgsm_spill = shader::TgsmSpillScope::new(options.tgsm_spill);
     let _first_lane = shader::FirstLaneScope::new(options.first_lane);
+    let _typed_fuse = shader::TypedFuseScope::new(options.typed_fuse);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a

@@ -155,6 +155,27 @@ impl Drop for FirstLaneScope {
     }
 }
 
+thread_local! {
+    /// `emit::Options::typed_fuse` for the programs this thread makes (mac).
+    static TYPED_FUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sets `emit::Options::typed_fuse` for the programs this thread makes until
+/// it is dropped (mac).
+pub(crate) struct TypedFuseScope(bool);
+
+impl TypedFuseScope {
+    pub(crate) fn new(on: bool) -> Self {
+        TypedFuseScope(TYPED_FUSE.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for TypedFuseScope {
+    fn drop(&mut self) {
+        TYPED_FUSE.with(|c| c.set(self.0));
+    }
+}
+
 /// Tests only: `WINMAC_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
@@ -425,6 +446,8 @@ pub(crate) struct Shader {
     pub tgsm_spill: u8,
     /// `emit::Options::first_lane`, from the thread's [`FirstLaneScope`] (mac).
     pub first_lane: bool,
+    /// `emit::Options::typed_fuse`, from the thread's [`TypedFuseScope`] (mac).
+    pub typed_fuse: bool,
 }
 
 impl Shader {
@@ -498,6 +521,7 @@ impl Shader {
             remat_cheap: REMAT_CHEAP.with(|c| c.get()),
             tgsm_spill: TGSM_SPILL.with(std::cell::Cell::get),
             first_lane: FIRST_LANE.with(|c| c.get()),
+            typed_fuse: TYPED_FUSE.with(|c| c.get()),
         }
     }
 
@@ -955,6 +979,10 @@ impl Shader {
         if self.first_lane {
             let group = self.threads.filter(|_| self.mesh.is_none() && self.gs.is_none());
             self.m.first_lane(group);
+        }
+        // Mac (`Options::typed_fuse`): after the clean-up, which would undo it.
+        if self.typed_fuse {
+            self.m.typed_fuse();
         }
         // The flags of what lowering made, as the module writes it: what only
         // unread values or never-taken edges used is not written.
