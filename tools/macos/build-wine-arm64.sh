@@ -21,6 +21,8 @@
 set -eu
 ROOT="${0:A:h:h:h}"
 PATCHES=("${0:A:h}"/patches-wine12/*.patch(N))
+# For testers: two more Wine patches that nobody has run with the title yet (docs/macos-arm64.md).
+[[ ${WINE_TRY_PATCHES:-0} == 1 ]] && PATCHES+=("${0:A:h}"/patches-wine12/try/*.patch(N))
 
 LOADER_TMP=""
 cleanup_loader_tmp() {

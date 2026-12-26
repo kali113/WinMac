@@ -134,6 +134,7 @@ When staging GPTK 4.0 beta 4 manually (preserving Apple code signatures with `di
 | `WINMAC_ARM64EC_SDK` | Override cached ARM64EC SDK path (default `~/Library/Caches/winmac-macos-arm64/arm64ec-sdk`) |
 | `WINMAC_LLVM_MINGW` | Override `llvm-mingw` root (default `target/llvm-mingw`) |
 | `WINMAC_MSC_LIB` | Override Metal Shader Converter dylib (defaults to `/usr/local/lib/libmetalirconverter.dylib` on ARM64) |
+| `WINE_TRY_PATCHES=1` | For testers: builds ARM64 Wine with the two patches in `tools/macos/patches-wine12/try/` as well. One lets short sleeps end on time, the other keeps the server from waiting for ever for a paused thread. By Avery Felts (LGPL-2.1-or-later, as Wine). Not run with the title yet. Run `setup-arm64.sh` again without it to go back |
 | `WINE_SIGNED_LOADER` | Path to a pre-signed/notarized ARM64 `wine.app` (or `.zip` containing `wine.app`) used by `setup-arm64.sh` and `build-wine-arm64.sh` without requiring a local Apple Developer account |
 | `WINMAC_ARM64_LOADER_FETCH=0` | Do not download the signed `wine.app` loader in `setup-arm64.sh` (`WINMAC_ARM64_LOADER_URL` names another release archive that holds the same loader) |
 | `WINMAC_AUTO_PROVISION=1` | Let `setup-arm64.sh` create a provisioning profile with `xcodebuild -allowProvisioningUpdates` when no loader or profile is found; it registers an App ID and this Mac on your paid team (`WINE_TEAM_ID` and `WINE_BUNDLE_ID` choose the team and App ID used by `provision-arm64-loader.sh`). Off unless set |
