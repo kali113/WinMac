@@ -508,8 +508,14 @@ fn pump(s: &mut State) -> u32 {
         let _building = super::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
         // `WINMAC_METAL_PUMP_WRAP_CACHE`; dropped before `_building`.
         let _wrap_cache = super::memory::pump_wrap_cache().then(super::memory::WrapCacheGuard::enter);
-        // `WINMAC_WAIT_CENSUS`: the waits between its compute jobs, looked at only.
+        // `WINMAC_METAL_NAMED_WAITS`, `WINMAC_WAIT_CENSUS`: the waits between its compute jobs.
         let mut waits = super::waits::on().then(super::waits::Walk::new);
+        // Words of the walk's go into the batch only where it may change it.
+        let place = |batch: &mut Packet, words: Vec<u64>| {
+            if super::waits::named() && !words.is_empty() {
+                batch.resolved(words);
+            }
+        };
         for (segment, need_barrier) in items {
             o.writes.extend_from_slice(&segment.after);
             let has_commands = !segment.stream.is_empty();
@@ -517,7 +523,9 @@ fn pump(s: &mut State) -> u32 {
                 if let Some(w) = &mut waits {
                     w.barrier();
                 }
-                batch_words.barrier();
+                if !super::waits::named() {
+                    batch_words.barrier();
+                }
             }
             if has_commands {
                 // Depth/stencil textures with compute-writable twins: bring the side
@@ -533,16 +541,12 @@ fn pump(s: &mut State) -> u32 {
                     }
                 }
                 if !prelude.is_empty() {
-                    if let Some(w) = &mut waits {
-                        w.other_work();
-                    }
+                    place(&mut batch_words, waits.as_mut().map_or(Vec::new(), |w| w.other_work()));
                     batch_words.stream(prelude);
                 }
                 // `WINMAC_WIRE_OVERLAY`: the frame's first wire coverage starts from none.
                 if let Some(clear) = segment.wire_cover.and_then(super::wire_overlay::submitted) {
-                    if let Some(w) = &mut waits {
-                        w.other_work();
-                    }
+                    place(&mut batch_words, waits.as_mut().map_or(Vec::new(), |w| w.other_work()));
                     batch_words.stream(clear);
                 }
                 // The title addresses it names, where they are mapped now;
@@ -568,10 +572,16 @@ fn pump(s: &mut State) -> u32 {
                     res
                 };
                 segment.expand_rects();
-                if let Some(w) = &mut waits {
-                    w.stream(resolved.as_ref().map_or(segment.stream.words(), |r| &r.0), &segment.stream.jobs);
-                }
-                if let Some((w, b)) = resolved {
+                let planned = waits
+                    .as_mut()
+                    .map(|w| w.stream(resolved.as_ref().map_or(segment.stream.words(), |r| &r.0), &segment.stream.jobs))
+                    .filter(|_| super::waits::named());
+                if let Some(words) = planned {
+                    batch_words.resolved(words);
+                    if let Some((_, b)) = resolved {
+                        keep_bytes.push(b);
+                    }
+                } else if let Some((w, b)) = resolved {
                     batch_words.resolved(w);
                     keep_bytes.push(b);
                 } else {
@@ -582,16 +592,14 @@ fn pump(s: &mut State) -> u32 {
             // `WINMAC_WIRE_OVERLAY`: the frame's wire coverage, over the output of the upscale this segment
             // ends with.
             if let Some(resolve) = segment.wire_resolve.as_ref().and_then(super::wire_overlay::resolve) {
-                if let Some(w) = &mut waits {
-                    w.other_work();
-                }
+                place(&mut batch_words, waits.as_mut().map_or(Vec::new(), |w| w.other_work()));
                 batch_words.stream(resolve);
                 any_commands = true;
             }
             o.segments.push(segment);
         }
         if let Some(w) = waits {
-            w.end();
+            place(&mut batch_words, w.end());
         }
         if !o.writes.is_empty() {
             let pid = record_pending(o.writes.clone(), Vec::new());

@@ -1,8 +1,11 @@
 //! mac: the memory of compute jobs, for which waits between them are
-//! needed (`crate::wait_plan`). `WINMAC_WAIT_CENSUS=1` (off unless set)
-//! counts, with every frame report, the waits between compute jobs by what
-//! keeps each, and names the programs whose memory cannot be told. Nothing
-//! the GPU does changes.
+//! needed (`crate::wait_plan`). Two switches, both off unless set:
+//!
+//! - `WINMAC_WAIT_CENSUS=1` counts, with every frame report, the waits
+//!   between compute jobs by what keeps each, and names the programs whose
+//!   memory cannot be told. Nothing the GPU does changes.
+//! - `WINMAC_METAL_NAMED_WAITS=1` leaves a job in front of a wait it does
+//!   not need, which makes two waits one where nothing is left between.
 //!
 //! A job's memory is what its program's own arithmetic reaches
 //! (`winmac_shader::reach`) with the user data it is recorded with, at most
@@ -22,6 +25,18 @@ use winmac_shader::reach::{Dispatch, Reach, Span, Touched, Where};
 use crate::descriptor::metal::MetalHeap;
 use crate::wait_plan::{Fate, Memory, Order, Tally, Unnamed};
 
+/// Whether waits a job does not need are left behind it.
+pub(crate) fn named() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("WINMAC_METAL_NAMED_WAITS");
+        if on {
+            tracing::info!("WINMAC_METAL_NAMED_WAITS=1: a compute job goes ahead of a wait when nothing before it touches its memory");
+        }
+        on
+    })
+}
+
 /// Whether the waits are counted.
 pub(crate) fn census() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -31,7 +46,7 @@ pub(crate) fn census() -> bool {
 /// Whether jobs' memory is told at all: then programs are translated with
 /// their reach.
 pub(crate) fn on() -> bool {
-    census()
+    named() || census()
 }
 
 /// Most pieces of memory one range is followed to: a range over more pages
@@ -330,7 +345,7 @@ pub(crate) fn log(frames: f64) {
     }
     let tally = std::mem::take(&mut *TOTAL.lock().unwrap_or_else(|e| e.into_inner()));
     let ms = CLOCK.swap(0, Relaxed) as f64 / 1e6 / frames.max(1.0);
-    for line in tally.lines(frames, false, ms) {
+    for line in tally.lines(frames, named(), ms) {
         tracing::info!("{line}");
     }
 }

@@ -3485,7 +3485,8 @@ unsafe fn group_twins(groups: &[BarrierGroup]) -> Vec<(Arc<MetalTexture>, bool)>
 fn barrier_reach() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("WINMAC_METAL_BARRIER_REACH").is_ok_and(|v| v.trim() == "1") && barrier_groups_scoped();
+        // `WINMAC_METAL_NAMED_WAITS` does it for every job as its list is submitted.
+        let on = std::env::var("WINMAC_METAL_BARRIER_REACH").is_ok_and(|v| v.trim() == "1") && barrier_groups_scoped() && !crate::metal::waits::on();
         if on {
             tracing::info!("WINMAC_METAL_BARRIER_REACH=1: a barrier group's barrier waits for a dispatch that reaches the memory it names");
         }

@@ -1,5 +1,6 @@
 //! mac: which waits between compute jobs a recorded command stream needs
-//! (`WINMAC_WAIT_CENSUS`; `crate::metal::waits` gives it the jobs' memory).
+//! (`WINMAC_METAL_NAMED_WAITS`, `WINMAC_WAIT_CENSUS`; `crate::metal::waits`
+//! gives it the jobs' memory).
 //!
 //! A barrier on Metal is about stages: the next dispatch waits for every
 //! one before it, whatever memory either is about. Here a barrier between
