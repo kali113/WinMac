@@ -34,6 +34,8 @@ pub mod net;
 pub mod frame_waits;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod math_direct;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod clock_direct;
 pub mod sleep_direct;
 pub mod read_stats;
 pub mod rpcrt4;
@@ -110,6 +112,11 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if math_direct::on() {
         all.push(math_direct::module());
+    }
+    // macOS port: the title's clock without a call into Wine.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if clock_direct::on() {
+        all.push(clock_direct::module());
     }
     all
 }
