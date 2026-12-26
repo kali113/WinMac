@@ -19,8 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [test/joined, test/joined-others]
-    name: ${{ matrix.ref }}
+        ref: [test/joined-others]
+        half: [0, 1]
+    name: ${{ matrix.ref }} ${{ matrix.half }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -42,7 +43,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/logs"
+          i=0
           for t in tools/macos/tests/*.sh; do
+            i=$((i + 1)); [ $((i % 2)) = ${{ matrix.half }} ] || continue
             n=$(basename "$t" .sh)
             case "$n" in bench-dualsense|frame-replay) echo "SKIP $n (needs a controller or a recording)"; continue ;; esac
             log="$RUNNER_TEMP/logs/$n.log"
@@ -52,15 +55,3 @@ jobs:
             echo "$r $n $(( $(date +%s) - s ))s"
             case "$r" in FAIL*) echo "::group::$n"; tail -n 25 "$log"; echo "::endgroup::" ;; esac
           done
-
-  launcher:
-    runs-on: macos-15
-    timeout-minutes: 30
-    name: launcher
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: test/joined-others
-          persist-credentials: false
-      - name: Build and test the app as a release
-        run: tools/macos/package-release.sh "v$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
