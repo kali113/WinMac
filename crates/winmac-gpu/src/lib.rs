@@ -299,6 +299,8 @@ mod serial_clocks;
 // mac: the lists' slot steps, counted, and `WINMAC_SLOT_STEPS`.
 #[cfg(any(windows, test))]
 mod slot_steps;
+// mac: locks and counts kept apart by thread.
+mod spread;
 // The copies into host copies, counted, and
 // `WINMAC_NMT_COPIES`; plain std, so its tests
 // run everywhere.

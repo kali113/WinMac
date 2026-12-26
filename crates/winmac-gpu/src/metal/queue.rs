@@ -505,7 +505,7 @@ fn pump(s: &mut State) -> u32 {
         // `enqueue_submit` so any concurrent `unwrap_deferred` (which takes
         // `BUILDING.write()` before sampling `pending_token()`) is guaranteed to
         // capture a token >= this batch's `seq`.
-        let _building = super::memory::BUILDING.read().unwrap_or_else(|e| e.into_inner());
+        let _building = super::memory::BUILDING.read();
         // `WINMAC_METAL_PUMP_WRAP_CACHE`; dropped before `_building`.
         let _wrap_cache = super::memory::pump_wrap_cache().then(super::memory::WrapCacheGuard::enter);
         // `WINMAC_METAL_NAMED_WAITS`, `WINMAC_WAIT_CENSUS`: the waits between its compute jobs.
