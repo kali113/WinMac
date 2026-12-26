@@ -885,6 +885,8 @@ pub fn run(
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());
+    // `WINMAC_PROBE_SPACING_FIX=1`: the light probes' finest spacing ends with the finest quality.
+    crate::probe_spacing::install(image.base(), image.info().size_of_image as usize);
     crate::gi_ultra::install(image.base(), image.info().size_of_image as usize);
     // `WINMAC_CULL_AREA_FIX=1`: the far corners of the title's full-detail area in double precision.
     // SAFETY: mapped title image, no title thread runs yet.
