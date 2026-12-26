@@ -2374,6 +2374,7 @@ pub(crate) fn wait_for_serial(token: u64) {
         super::queue::advance_finished_tokens();
         return;
     }
+    let _wait = crate::stall::scope(crate::stall::Wait::Gpu);
     let (started, errors) = (std::time::Instant::now(), m.errors());
     while m.completed() < serial {
         if m.errors() > 0 {

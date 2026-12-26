@@ -1179,6 +1179,7 @@ impl Metal {
                     p.gpu_all,
                     queue::upload_all_ns(),
                 ];
+                let waits = crate::stall::end_frame(took >= limit * 1_000_000);
                 if took >= limit * 1_000_000 {
                     p.hitches += 1;
                     let new: [u64; 4] = std::array::from_fn(|i| made[i].saturating_sub(p.before.0[i]));
@@ -1194,6 +1195,7 @@ impl Metal {
                         upload_ms = format_args!("{:.0}", ms(3)),
                         new_pipelines = ?new,
                         new_wraps = wraps as i64 - p.before.1 as i64,
+                        waits = waits.as_deref().map(tracing::field::display),
                         "metal hitch: a frame longer than WINMAC_METAL_HITCH_MS"
                     );
                 }
