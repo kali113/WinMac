@@ -19,9 +19,9 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
-        ref: [main]
+        ref: [check/joined, check/hdr, check/upscaling, check/version-4, check/rects-and-geometry, check/timings, check/memory, check/auto-resolution, check/fast-builds, check/green-light, check/pr-682]
     name: ${{ matrix.ref }}
     steps:
       - uses: actions/checkout@v5
