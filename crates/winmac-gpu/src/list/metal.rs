@@ -401,6 +401,9 @@ pub(crate) struct Recording {
     /// The root views the last [`Recording::arguments`] put in its bytes.
     arg_fixes: ArgFixes,
     pipeline: usize,
+    /// `WINMAC_METAL_RECT_DIRECT`: the draw being bound goes without its pipeline's geometry program
+    /// (`crate::pipeline::rect_direct`).
+    rect_direct: bool,
     /// Graphics (0) and compute (1) root arguments.
     roots: [Vec<Root>; 2],
     /// The view and sampler heaps.
@@ -476,6 +479,7 @@ impl Default for Recording {
             current: Segment::default(),
             arg_fixes: ArgFixes::default(),
             pipeline: 0,
+            rect_direct: false,
             roots: [Vec::new(), Vec::new()],
             heaps: [0; 2],
             heap_spans: [None; 2],
@@ -1777,13 +1781,14 @@ impl Recording {
         }
         let mut ok_stages = true;
         let plain = self.grid_plain(p);
+        let direct = std::mem::take(&mut self.rect_direct);
         for i in 0..n_stages {
             let stage = match p.stages[i].1 {
                 Visibility::Pixel => RenderStage::Fragment,
                 Visibility::Mesh => RenderStage::Mesh,
                 // The converter's geometry emulation runs the vertex
                 // program as an object program.
-                _ if p.geometry.is_some() && plain.is_none() => RenderStage::Object,
+                _ if p.geometry.is_some() && plain.is_none() && !direct => RenderStage::Object,
                 _ => RenderStage::Vertex,
             };
             let entry = &mut stages[i];
@@ -1840,7 +1845,8 @@ impl Recording {
             }
         }
         let s = &mut self.current.stream;
-        let rpipe = plain.unwrap_or_else(|| p.handle_for(&self.pass_formats));
+        let without = plain.or_else(|| direct.then(|| p.rect_handle_for(&self.pass_formats)).flatten());
+        let rpipe = without.unwrap_or_else(|| p.handle_for(&self.pass_formats));
         if self.pass_rpipe != Some((rpipe, p.depth)) {
             s.render_pipeline(rpipe, p.depth);
             self.pass_rpipe = Some((rpipe, p.depth));
@@ -2551,6 +2557,12 @@ impl Recording {
             _ => Ok(None),
         }
     }
+
+    /// `WINMAC_METAL_RECT_DIRECT`: whether a draw that is not indexed can go without the pipeline's geometry program.
+    fn rects_go_direct(&self) -> bool {
+        self.topology == RECTANGLE_LIST
+            && crate::pipeline::metal_pipeline(self.pipeline as This).is_some_and(|p| p.rect_direct.is_some())
+    }
 }
 
 extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, first_instance: u32) {
@@ -2572,6 +2584,16 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
         let Some(kind) = primitive(r.topology).or(geometry.map(|_| 3)) else {
             return;
         };
+        if r.rects_go_direct()
+            && let Some(vertices) = crate::pipeline::rect_direct::vertices(vertices, first)
+        {
+            r.rect_direct = true;
+            if r.bind_draw().is_some() && vertices > 0 && instances > 0 {
+                r.current.stream.draw(3, 0, vertices, instances, first_instance);
+            }
+            r.rect_direct = false;
+            return;
+        }
         if let Some(p) = r.bind_draw() {
             match geometry {
                 Some(sizes) => r.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
@@ -4260,8 +4282,13 @@ impl Recording {
             },
             _ => None,
         };
-        let Some(p) = self.bind_draw() else { return true };
+        let direct = kind == 0 && self.rects_go_direct();
+        self.rect_direct = direct;
+        let bound = self.bind_draw();
+        self.rect_direct = false;
+        let Some(p) = bound else { return true };
         let what = match (kind, geometry, primitive, index) {
+            _ if direct => Indirect::Rectangles,
             (0, Some(sizes), _, _) => Indirect::Geometry { sizes, indices: None },
             (1, Some(sizes), _, Some((_, _, gpu, wide, _, _))) => {
                 Indirect::Geometry { sizes, indices: Some(crate::metal::stream::GeometryIndices { wide, address: gpu }) }

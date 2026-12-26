@@ -303,7 +303,7 @@ impl Shader {
                                 && winmac_shader::emit::mesh_outputs(&t.host.dxil)
                                     .is_some_and(|o| o.bytes() > link_mesh_over()))
                     });
-                    if !keep && !metal::keep_glass_source(self) {
+                    if !keep && !metal::keep_glass_source(self) && !rect_direct::keeps_container(self) {
                         *container = Vec::new();
                     }
                     done
@@ -1524,6 +1524,9 @@ pub(crate) mod host;
 pub(crate) mod layout;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod metal;
+// mac: `WINMAC_METAL_RECT_DIRECT=1`, off by default.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod rect_direct;
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod library;
 #[cfg(windows)]

@@ -252,7 +252,7 @@ pub(crate) fn before(m: &mut Module, passes: u32, size: Option<[u32; 3]>) -> Bef
         m.optimise(MEET);
         m.meetings.clear();
     }
-    let runs = SEEDS.iter().map(|&s| run_in(m, s, ids)).collect();
+    let runs = SEEDS.iter().map(|&s| run_in(m, s, ids, &|_, _| None)).collect();
     Before { shape, bytes, ssa, runs, groups, size: size.unwrap_or_default(), ids }
 }
 
@@ -270,7 +270,7 @@ pub(crate) fn after(m: &Module, before: Before, bitcode: &[u8], strict: bool) {
         ..Report::default()
     };
     for (n, (&seed, (want, cut))) in SEEDS.iter().zip(&before.runs).enumerate() {
-        let (got, cut_after) = run_in(m, seed, before.ids);
+        let (got, cut_after) = run_in(m, seed, before.ids, &|_, _| None);
         report.cut |= *cut || cut_after;
         if &got != want || *cut != cut_after {
             let at = want
@@ -697,15 +697,25 @@ pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
     }
 }
 
+/// Field `n` of the structure `x`, as [`run`] has it.
+pub(crate) fn field(seed: u64, x: u64, n: u32) -> u64 {
+    small(seed, hash(seed, &[5, x, u64::from(n)]))
+}
+
 /// Runs `m` with the made-up inputs of `seed`: its effects in order, and
 /// whether it was stopped at [`MAX_BLOCKS`].
 pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
-    run_in(m, seed, false)
+    run_in(m, seed, false, &|_, _| None)
+}
+
+/// [`run`], with the calls `given` knows (by name and arguments) giving what it says.
+pub(crate) fn run_given(m: &Module, seed: u64, given: &dyn Fn(&str, &[u64]) -> Option<u64>) -> (Vec<Event>, bool) {
+    run_in(m, seed, false, given)
 }
 
 /// [`run`]; with `ids`, the thread's ids and lane lie within its group ([`Module::group`]) and its wave, and it is the
 /// wave's first lane: what [`RANGE`] takes for granted.
-fn run_in(m: &Module, seed: u64, ids: bool) -> (Vec<Event>, bool) {
+fn run_in(m: &Module, seed: u64, ids: bool, given: &dyn Fn(&str, &[u64]) -> Option<u64>) -> (Vec<Event>, bool) {
     let group = m.group.filter(|_| ids);
     let mut trace: Vec<Event> = Vec::new();
     if m.blocks.is_empty() {
@@ -855,6 +865,10 @@ fn run_in(m: &Module, seed: u64, ids: bool) -> (Vec<Event>, bool) {
                             lanes += 1;
                             w.push(writes);
                         }
+                    }
+                    if let Some(x) = given(&func.name, &args) {
+                        vals[i as usize] = Some(fit(ty, x));
+                        continue;
                     }
                     let x = match (func.name.as_str(), &args[..]) {
                         ("dx.op.unary.f32", &[6, x]) => x & 0x7FFF_FFFF,
