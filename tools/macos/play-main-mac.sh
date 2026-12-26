@@ -418,7 +418,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METAL_SCOPED_BARRIERS 1
   d WINMAC_METAL_SINGLE_CLAMP 1
   # CPU, bridge and streaming: texture heap cache, scratch and packet reuse, heap assist, DirectStorage memory cache
-  # (sized by the Mac's memory: 1 GiB from 24 GB, 512 MiB at 16 GB, 256 MiB below), batched DirectStorage, the
+  # (sized by the Mac's memory: 1 GiB from 24 GB, 512 MiB at 16 GB, 256 MiB below; 128 MiB beside the store on disk,
+  # WINMAC_DSTORAGE_STORE=bcpack, which answers what memory let go), batched DirectStorage, the
   # handle-table guard, XInput polled off the title's thread.
   d WINMAC_METAL_TEX_HEAP_CACHE 1
   d WINMAC_METAL_SYNC_SCRATCH 1
@@ -426,7 +427,8 @@ if [ "${WINMAC_GPU:-}" = metal ]; then
   d WINMAC_METAL_HEAP_ASSIST 1
   d WINMAC_DSTORAGE_MEMCACHE 1
   mem_all=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
-  if [ "$mem_all" -ge 25769803776 ]; then d WINMAC_DSTORAGE_MEMCACHE_MB 1024
+  if [ "${WINMAC_DSTORAGE_STORE:-}" = bcpack ]; then d WINMAC_DSTORAGE_MEMCACHE_MB 128
+  elif [ "$mem_all" -ge 25769803776 ]; then d WINMAC_DSTORAGE_MEMCACHE_MB 1024
   elif [ "$mem_all" -ge 17179869184 ]; then d WINMAC_DSTORAGE_MEMCACHE_MB 512
   else d WINMAC_DSTORAGE_MEMCACHE_MB 256; fi
   d WINMAC_DSTORAGE_BATCH 1

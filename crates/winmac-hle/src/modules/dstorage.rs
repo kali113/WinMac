@@ -1856,6 +1856,10 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
             } else {
                 return None;
             };
+            if !super::dsstore::keeps(kind) {
+                return None;
+            }
+            store.maybe_log();
             // SAFETY: file-backed request source is an `Instance<File>` we created.
             let id = unsafe { &*request.source.cast::<Instance<File>>() }
                 .state
@@ -1890,7 +1894,8 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
                 Ok(0)
             }
         })?;
-        if hit_len.is_some() {
+        if let Some(n) = hit_len {
+            super::dsstore::note_answered(bc, n);
             return Ok(());
         }
     }
@@ -1901,6 +1906,7 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
         None
     };
     let source = read_source(request, input).map_err(|hr| fail(hr, "reading the source"))?;
+    let unpacking = std::time::Instant::now();
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
@@ -1910,13 +1916,18 @@ fn execute(request: &Request, input: &mut Vec<u8>) -> Result<(), HRESULT> {
     } else {
         source
     };
+    let inflating = unpacking.elapsed();
     into_destination(request, size, |out| {
+        let unpacking = std::time::Instant::now();
         let written = match tables {
             Some(tables) => bcpack::decode(bc, &source, out, tables)
                 .map(|()| out.len())
                 .map_err(|e| fail(INVALID_DATA, &e.to_string()))?,
             None => inflate(&source, out).map_err(|hr| fail(hr, "zlib"))?,
         };
+        if store_target.is_some() {
+            super::dsstore::note_decoded(bc, written, inflating + unpacking.elapsed());
+        }
         if let Some((pool, label, key)) = cache_target {
             if let Some(hit) = cached_hit {
                 if hit.as_ref() != &out[..written] {
