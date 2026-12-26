@@ -16,7 +16,8 @@ def ts(second: float) -> str:
     return f"2026-12-21T12:{int(minute):02d}:{sec:09.6f}Z"
 
 
-def log(complete: bool = True, errors: int = 0, disturbance: bool = False, windows: int = 30) -> str:
+def log(complete: bool = True, errors: int = 0, disturbance: bool = False, windows: int = 30, paused: bool = False,
+        gap: bool = False) -> str:
     lines = []
     for i in range(windows):
         at = 2.5 + i * 5
@@ -35,6 +36,10 @@ def log(complete: bool = True, errors: int = 0, disturbance: bool = False, windo
     ]
     if disturbance:
         lines.insert(5, f"{ts(50)}  WARN winmac_loader::scene: benchmark scene: route disturbance t=50.0 distance_m=12.5")
+    if paused:
+        lines.insert(5, f"{ts(60)}  WARN winmac_hle::modules::gameinput_benchmark: benchmark scene: gameplay paused")
+    if gap:
+        lines.insert(5, f"{ts(70)}  INFO winmac_loader::scene: benchmark scene: gap between script ticks t=70.0 dt=0.3")
     return "\n".join(lines)
 
 
@@ -59,12 +64,22 @@ class BenchmarkTests(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertTrue(any("GPU errors" in reason for reason in result["reasons"]))
 
-    def test_disturbances_mark_non_comparable_but_keep_score(self):
+    def test_a_disturbed_route_or_a_pause_gives_no_score(self):
         result, _ = benchmark.inspect_log(log(disturbance=True), SETTINGS)
-        self.assertTrue(result["valid"])
+        self.assertFalse(result["valid"])
         self.assertFalse(result["comparable"])
+        self.assertEqual(result["reasons"], ["The route was disturbed 1 time, first at 50 s"])
         self.assertEqual(result["disturbances"][0]["kind"], "route")
         self.assertEqual(result["disturbances"][0]["distance_m"], 12.5)
+
+        result, _ = benchmark.inspect_log(log(paused=True), SETTINGS)
+        self.assertFalse(result["valid"])
+        self.assertEqual(result["reasons"], ["The game was paused"])
+
+        # A gap between script ticks is a slow moment of the game itself, which the score is there to show.
+        result, _ = benchmark.inspect_log(log(gap=True), SETTINGS)
+        self.assertTrue(result["valid"], result["reasons"])
+        self.assertEqual(result["disturbances"][0]["kind"], "script_gap")
 
     def test_a_refused_or_broken_scene_says_why(self):
         text = log().replace("benchmark      on: scene example version 1, 150 s", "benchmark      not applied: clock must be HH:MM")
