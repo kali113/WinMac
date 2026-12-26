@@ -43,4 +43,4 @@ Open an issue with your Mac model, macOS version, Game Porting Toolkit version, 
 
 ## Licence
 
-GPL-3.0-or-later. By contributing you agree that your work is shared under the same licence.
+GPL-3.0-or-later. By contributing you agree that your work is shared under the same licence, with the credit term for WinMac in [NOTICE](NOTICE). Name the source of any code that is not your own.
