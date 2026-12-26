@@ -1,0 +1,25 @@
+# Does Metal hand out the compiler's figures here? On a branch of its own, never part of a pull request.
+name: Probe
+
+on:
+  push:
+    branches: [ci/mac-check]
+    paths: ['.github/workflows/probe.yml', 'probe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  stats:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-15, xcode-27]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 10
+    name: figures on ${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/stats.m -o stats && ./stats
