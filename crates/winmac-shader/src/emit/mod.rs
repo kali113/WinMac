@@ -325,6 +325,10 @@ mod deltas;
 mod rect;
 #[cfg(test)]
 mod rect_corners_tests;
+mod mesh_memory;
+#[cfg(test)]
+mod mesh_memory_tests;
+pub use mesh_memory::{MeshMemory, mesh_memory_vs};
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
 pub use rect::{CONSERVATIVE_MARGIN, Culled, conservative_gs, only_flat_inputs, rectangle_gs, right_angle};
@@ -378,7 +382,7 @@ pub use shader::{
     ATOMIC_LOCKS_GAVE_UP_AT, HEAP_SAMPLERS, HEAP_VIEWS, MEMORY_SPACE, NULL_BUFFER_VIEW,
     NULL_STRUCTURE_VIEW, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE, VIEW_GAP_BITS, VIEW_GAP_SHIFT, VIEW_INTEGER, VIEW_MARK_NONE, VIEW_MARKS,
     VIEW_READS, VIEW_READS_VERIFY, VIEW_SIGNED, VIEW_STRIDE_BITS, VIEW_STRIDES, VIEW_WRITE_BITS,
-    VIEW_WRITES, VIEW_WRITES_BYTES, rect_corners_why,
+    VIEW_WRITES, VIEW_WRITES_BYTES, MESH_INDICES, MESH_VERTICES, mesh_memory_why, rect_corners_why,
 };
 
 /// Mac (prep115, [`Options::host_read_marks`]): most programs a read mark's
@@ -1153,6 +1157,10 @@ pub struct Options {
     /// (`bitcode/rect_corners.rs`). A program this cannot be done to is translated as without
     /// ([`rect_corners_why`]). The shader cache keys on it. Mac.
     pub rect_corners: bool,
+    /// A mesh program becomes a compute program that writes its vertices and primitives to memory, for
+    /// [`mesh_memory_vs`] to read (the `mesh_memory` module). One this cannot be done to is translated as without
+    /// ([`mesh_memory_why`]). No draw uses it yet. Mac.
+    pub mesh_memory: bool,
 }
 
 /// The clean-up passes [`Options::shader_clean`] can ask for, by bit (mac;
@@ -1627,6 +1635,7 @@ fn emit_pruned(
     // clean-up passes.
     let _clean = shader::CleanScope::new(options.shader_clean);
     let _rects = shader::RectScope::new(options.rect_corners);
+    let _meshes = shader::MeshScope::new(options.mesh_memory);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     // Mac (`Options::ray_queries`): the program with its walks of a
