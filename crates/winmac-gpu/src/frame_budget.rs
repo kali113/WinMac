@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 //! Optional two-tier control for the supported build's 1080p balanced path.
 //! Measured on M5 Pro only. A resize rebuilds targets, so ignore brief spikes.
 #![cfg_attr(not(windows), allow(dead_code))]

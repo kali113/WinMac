@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 // The requested minimum is relative to presentation scheduling. The display
 // can show a shorter gap, so correct it using the two actual presentation times.
 #pragma once
