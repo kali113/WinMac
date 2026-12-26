@@ -1137,6 +1137,7 @@ mod tests {
                 heap_writes: false,
                 view_marks: false,
                 host_reads: Default::default(),
+                reach: None,
             };
             (Shader::for_test(name, crate::pipeline::Translated { host, used: Vec::new(), format: false }), v)
         };

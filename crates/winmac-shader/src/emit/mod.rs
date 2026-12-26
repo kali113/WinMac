@@ -386,6 +386,10 @@ pub use walk::group_skip_stats;
 #[cfg(test)]
 mod walk_tests;
 #[cfg(test)]
+mod reach_random_tests;
+#[cfg(test)]
+mod reach_tests;
+#[cfg(test)]
 mod whole_wave_tests;
 mod wave;
 
@@ -720,6 +724,9 @@ pub struct HostShader {
     /// through the heap at an index made of these (module notes, "Read
     /// marks").
     pub host_reads: std::sync::Arc<Vec<Vec<u32>>>,
+    /// Mac ([`Options::reach`]): what title memory a compute program reads and writes, for the host to work out per
+    /// dispatch. None without the option, for other stages, and for programs that are not a translation.
+    pub reach: Option<std::sync::Arc<crate::reach::Reach>>,
 }
 
 impl HostShader {
@@ -854,6 +861,9 @@ pub struct Options {
     /// lock loop (`lower::mac`, "Lock writers"). The shader cache keys on
     /// it.
     pub atomic_lock_helpers: bool,
+    /// A compute program also says what title memory it reads and writes ([`HostShader::reach`]). The translation is
+    /// the same, but the host's cache holds more with it. Mac.
+    pub reach: bool,
     /// With [`Options::atomic_locks`]: a lane whose 64-bit `umax` value has
     /// a high dword below the texel's stays out of the lock loop (the
     /// same notes). The shader cache keys on it.
@@ -1862,6 +1872,7 @@ fn emit_form_with(
                 })
             },
             early_depth: options.early_depth,
+            reach: options.reach,
             lock_helpers: options.atomic_lock_helpers,
             lock_keys: options.atomic_lock_keys,
             lds_order: options.lds_order,
@@ -1950,6 +1961,7 @@ fn emit_form_with(
         heap_writes: l.heap_writes,
         view_marks: l.view_marks,
         host_reads: std::sync::Arc::new(l.host_reads),
+        reach: l.reach.map(std::sync::Arc::new),
     })
 }
 
@@ -2602,6 +2614,7 @@ mod tests {
             heap_writes: false,
             view_marks: false,
             host_reads: Default::default(),
+            reach: None,
         };
         let file = |var: &str, stage| {
             std::env::var(var).ok().map(|p| super::HostShader {
@@ -2621,6 +2634,7 @@ mod tests {
                 heap_writes: false,
                 view_marks: false,
                 host_reads: Default::default(),
+                reach: None,
             })
         };
         let ps = file("WINMAC_REF_PS", crate::HwStage::Ps).unwrap_or(ps);

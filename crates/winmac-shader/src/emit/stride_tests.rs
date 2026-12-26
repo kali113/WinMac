@@ -230,6 +230,7 @@ fn build(
         heap_writes: lowered.heap_writes,
         view_marks: lowered.view_marks,
         host_reads: Default::default(),
+        reach: None,
     };
     if let Ok(mut v) = validator::Validator::load(validator::Validator::default_path().as_deref()) {
         v.validate(&mut shader.dxil.clone())

@@ -441,6 +441,7 @@ mod tests {
             heap_writes: false,
             view_marks: false,
             host_reads: std::sync::Arc::new(Vec::new()),
+            reach: None,
         };
 
         let mut rq = Shader::new(false);

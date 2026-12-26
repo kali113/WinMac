@@ -36,8 +36,8 @@ const MAX_BLOCKS: u32 = 4000;
 pub(crate) const SEEDS: [u64; 3] = [1, 0x9E37_79B9_7F4A_7C15, 0xDEAD_BEEF_0BAD_F00D];
 
 /// A seed bit: values read are mostly small.
-pub(super) const SMALL: u64 = 1 << 63;
-pub(super) fn small(seed: u64, x: u64) -> u64 {
+pub(in crate::emit::bitcode) const SMALL: u64 = 1 << 63;
+pub(in crate::emit::bitcode) fn small(seed: u64, x: u64) -> u64 {
     if seed & SMALL == 0 || SEEDS.contains(&seed) {
         return x;
     }
@@ -467,7 +467,7 @@ fn through(
 }
 
 /// A 64-bit mix of `words` under `seed` (splitmix64 steps).
-pub(super) fn hash(seed: u64, words: &[u64]) -> u64 {
+pub(in crate::emit::bitcode) fn hash(seed: u64, words: &[u64]) -> u64 {
     let mut h = seed ^ 0x6A09_E667_F3BC_C908;
     for &w in words {
         h ^= w;
@@ -480,12 +480,12 @@ pub(super) fn hash(seed: u64, words: &[u64]) -> u64 {
     h
 }
 
-pub(super) fn name_word(name: &str) -> u64 {
+pub(in crate::emit::bitcode) fn name_word(name: &str) -> u64 {
     fnv(name.as_bytes())
 }
 
 /// What an operation without memory, calls or joins gives for the operands `args`.
-pub(super) fn pure(m: &Module, seed: u64, inst: &Inst, args: &[u64]) -> u64 {
+pub(in crate::emit::bitcode) fn pure(m: &Module, seed: u64, inst: &Inst, args: &[u64]) -> u64 {
     let bits = |ty: Ty| match m.types[ty.0 as usize] {
         TypeDef::Int(b) => Some(b),
         _ => None,
@@ -644,7 +644,7 @@ pub(super) fn global(m: &Module, g: u32, seed: u64) -> u64 {
 }
 
 /// `x` as a value of type `ty` holds it.
-pub(super) fn fit(m: &Module, ty: Ty, x: u64) -> u64 {
+pub(in crate::emit::bitcode) fn fit(m: &Module, ty: Ty, x: u64) -> u64 {
     match m.types[ty.0 as usize] {
         TypeDef::Int(b) => x & mask(b),
         TypeDef::Float => x & 0xFFFF_FFFF,
@@ -671,7 +671,7 @@ pub(super) fn type_word(m: &Module, ty: Ty) -> u64 {
 }
 
 /// The value of constant `c`.
-pub(super) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
+pub(in crate::emit::bitcode) fn constant(m: &Module, c: u32, seed: u64) -> u64 {
     let (ty, k) = &m.consts[c as usize];
     match k {
         Const::Int(x) => match m.types[ty.0 as usize] {

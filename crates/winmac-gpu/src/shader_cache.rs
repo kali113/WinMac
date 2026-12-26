@@ -429,6 +429,15 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
+    // And what compute programs touch (`WINMAC_METAL_NAMED_WAITS`, `WINMAC_WAIT_CENSUS`); off, nothing.
+    let key = if options.reach {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"reach v1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And the four-dword loads (`WINMAC_SHADER_OPT=64`); off, nothing.
     let key = if options.wide_loads {
         let mut h = blake3::Hasher::new();
@@ -921,6 +930,10 @@ pub(crate) fn exact_options(thread_counts: bool) -> winmac_shader::emit::Options
 }
 
 pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
+    #[cfg(windows)]
+    let reach_on = || crate::metal::on() && crate::metal::waits::on();
+    #[cfg(not(windows))]
+    let reach_on = || false;
     // Writes through views mark their pages: copy-backs compare only those
     // (`crate::shadow::copy_back_marks`).
     // Under Wine (D3DMetal), 64-bit image atomics run under locks: its own
@@ -946,6 +959,7 @@ pub(crate) fn runtime_options() -> winmac_shader::emit::Options {
         early_depth: crate::mac_switches::early_depth(under_wine()),
         atomic_lock_helpers: lock_writers[0],
         atomic_lock_keys: lock_writers[1],
+        reach: reach_on(),
         lds_order: false,
         halves_exchange: crate::mac_switches::exchange(),
         uav_size_level0: crate::mac_switches::uav_size_level0(),
@@ -1555,6 +1569,7 @@ fn encode_host(s: &HostShader) -> Vec<u8> {
         heap_writes,
         view_marks,
         host_reads,
+        reach,
     } = s;
     let mut out = MAGIC.to_vec();
     let word = |out: &mut Vec<u8>, v: u32| out.extend(v.to_le_bytes());
@@ -1618,6 +1633,10 @@ fn encode_host(s: &HostShader) -> Vec<u8> {
         for &w in program {
             word(&mut out, w);
         }
+    }
+    // mac: what it touches, where that was asked for ([`translation_build`] keys on it).
+    if let Some(reach) = reach {
+        reach.encode().into_iter().for_each(|w| word(&mut out, w));
     }
     out
 }
@@ -1691,7 +1710,15 @@ fn decode(bytes: &[u8]) -> Option<Result<HostShader, String>> {
         let len = r.word()? as usize;
         host_reads.push((0..len.min(4096)).map(|_| r.word()).collect::<Option<Vec<u32>>>()?);
     }
-    r.0.is_empty().then_some(Ok(HostShader {
+    let mut reach = Vec::with_capacity(r.0.len() / 4);
+    while !r.0.is_empty() {
+        reach.push(r.word()?);
+    }
+    let reach = match &reach[..] {
+        [] => None,
+        words => Some(std::sync::Arc::new(winmac_shader::reach::Reach::decode(words)?)),
+    };
+    Some(Ok(HostShader {
         stage,
         dxil,
         user_data,
@@ -1708,6 +1735,7 @@ fn decode(bytes: &[u8]) -> Option<Result<HostShader, String>> {
         heap_writes: memory & 16 != 0,
         view_marks: memory & 32 != 0,
         host_reads: std::sync::Arc::new(host_reads),
+        reach,
     }))
 }
 
@@ -2145,7 +2173,29 @@ mod tests {
             view_marks: true,
             // mac (prep115): slot 3 + user dword 2, and user dword 9 >> 5.
             host_reads: std::sync::Arc::new(vec![vec![0, 3, 1, 2, 2], vec![1, 9, 0, 5, 9]]),
+            reach: None,
         }
+    }
+
+    /// What a program touches comes back with it; asked for, translations have entries of their own, and not asked
+    /// for, an entry is what it was.
+    #[test]
+    fn a_program_s_reach_comes_back_from_the_cache() {
+        use winmac_shader::reach::{Access, Kind, Node, Place, Reach};
+        let reach = Reach {
+            nodes: vec![Node::User(2), Node::Const(5)],
+            accesses: vec![Access { write: true, kind: Kind::Texture, place: Place::Heap(1), span: None }],
+            threads: [8, 8, 1],
+            complete: true,
+        };
+        let told = HostShader { reach: Some(std::sync::Arc::new(reach)), ..shader() };
+        let (with, without) = (encode_host(&told), encode_host(&shader()));
+        assert_eq!(decode(&with), Some(Ok(told)));
+        assert_eq!(decode(&without), Some(Ok(shader())));
+        assert!(with.starts_with(&without));
+        assert_eq!(decode(&with[..with.len() - 4]), None, "cut short");
+        let off = winmac_shader::emit::Options::default();
+        assert_ne!(translation_build(off), translation_build(winmac_shader::emit::Options { reach: true, ..off }));
     }
 
     #[test]
