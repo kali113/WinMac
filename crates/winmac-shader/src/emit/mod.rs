@@ -916,6 +916,11 @@ pub struct Options {
     /// tables that loops read, 2 any table and smaller programs. The same
     /// results. The shader cache keys on it. Mac.
     pub lazy_mat_sink: u8,
+    /// Hand-overs between the halves of a console wave that follow each other
+    /// wait for the group once (`bitcode::opt::meet_together`;
+    /// `WINMAC_MEET_TOGETHER=1`), with [`Options::shader_clean`]'s pass for
+    /// them: the same results. The shader cache keys on it. Mac.
+    pub meet_together: bool,
     /// Reads of neighbouring dwords of a read-only buffer are one read
     /// (`bitcode::opt::join_reads`; `WINMAC_JOIN_READS`): 0 off, 1 within a
     /// block, 2 also across a branch that comes together again. The same
@@ -1659,6 +1664,7 @@ fn emit_pruned(
     let _clean = shader::CleanScope::new(options.shader_clean);
     let _light_descalar = shader::LightDescalarScope::new(options.light_descalar);
     let _lazy_mat_sink = shader::LazyMatScope::new(options.lazy_mat_sink);
+    let _meet_together = shader::MeetTogetherScope::new(options.meet_together);
     let _join_reads = shader::JoinReadsScope::new(options.join_reads);
     let _remat_ro = shader::RematRoScope::new(options.remat_ro);
     let _remat_cheap = shader::RematCheapScope::new(options.remat_cheap);

@@ -83,6 +83,9 @@ impl Module {
             }
         }
         self.meet_once();
+        if self.meet_together {
+            self.meet_together();
+        }
     }
 
     /// Gives a lane its own value where it reads the first lane's of one that every lane which reads it holds alike
@@ -395,7 +398,7 @@ impl Module {
     }
 
     /// Whether the group meets at instruction `i`: a barrier that syncs its threads and fences group-shared memory.
-    fn waits(&self, i: u32) -> bool {
+    pub(super) fn waits(&self, i: u32) -> bool {
         let Op::Call(f, args) = &self.insts[i as usize].op else {
             return false;
         };

@@ -60,6 +60,7 @@ mod light_descalar;
 mod meet;
 #[cfg(test)]
 mod meet_tests;
+mod meet_together;
 mod need;
 mod remat_ro;
 mod remat_cheap;
