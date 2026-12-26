@@ -1,0 +1,52 @@
+# The two kernels of the character graph on a Metal device. On a branch of its own, never part of a pull request.
+name: Character graph
+
+on:
+  push:
+    branches: [ci/character-graph]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: character-graph
+  cancel-in-progress: true
+
+jobs:
+  kernels:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [xcode-27, macos-15]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    name: kernels on ${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Made-up characters
+        run: |
+          cp -R probe/fixtures fixtures
+          ls fixtures
+      - name: The test script
+        if: ${{ !cancelled() }}
+        run: CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" sh tools/macos/tests/character-graph.sh
+      - name: Two dispatches against one a step
+        if: ${{ !cancelled() }}
+        run: |
+          clang++ -std=c++17 -fobjc-arc -O1 -Itools/metal/bridge -framework Foundation -framework Metal probe/graph-measure.mm -o measure
+          ./measure fixtures || test ! -f fixtures/0/steps.bin
+  bridge:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: brew install --quiet mingw-w64
+      - name: Metal bridge, x86_64
+        run: sh tools/macos/metal-bridge.sh target/metal "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
+      - name: Metal bridge, arm64 library
+        if: ${{ !cancelled() }}
+        run: WINMAC_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 "$(brew --prefix)/bin/x86_64-w64-mingw32-gcc"
