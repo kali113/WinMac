@@ -61,7 +61,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::Instant;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::time::Duration;
 
 #[cfg(all(test, windows, winmac_dxc_metal))]

@@ -143,6 +143,8 @@ mod tests {
 
     /// Atomic usage asked for a texture of 8 or 16 bits a texel that is not
     /// kept wide is left out only with the switch on.
+    // `texture` is built for the title's side only.
+    #[cfg(windows)]
     #[test]
     fn usage_asked_for_a_small_texture_changes_only_with_the_switch() {
         const R8_SINT: u32 = 64;

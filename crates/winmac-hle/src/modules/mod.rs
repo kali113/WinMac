@@ -34,6 +34,7 @@ pub mod net;
 pub mod frame_waits;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod math_direct;
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub mod clock_direct;
 pub mod sleep_direct;
 pub mod task_yields;

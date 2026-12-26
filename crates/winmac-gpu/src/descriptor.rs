@@ -1739,7 +1739,7 @@ fn views_current_into(records: &[[u32; 3]], out: &mut Vec<bool>) {
 /// mac (`crate::list::metal`, barriers by reach): the title memory (`[start, end)`, up to two ranges, `(0, 0)`
 /// for none) the view a descriptor slot's words (tag, index, generation) name is of. A slot that holds no view
 /// names none. `None`: it cannot be told (a record no longer current, a resource with no bound).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub(crate) fn view_ranges([tag, i, generation]: [u32; 3]) -> Option<([(u64, u64); 2], bool)> {
     const NONE: (u64, u64) = (0, 0);
     if tag != VIEW_TAG || (i == 0 && generation == 0) {
