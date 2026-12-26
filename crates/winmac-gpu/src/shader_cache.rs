@@ -429,7 +429,7 @@ pub(crate) fn translation_build(options: winmac_shader::emit::Options) -> &'stat
     } else {
         key
     };
-    // And what compute programs touch (`WINMAC_WAIT_CENSUS`); off, nothing.
+    // And what compute programs touch (`WINMAC_METAL_NAMED_WAITS`, `WINMAC_WAIT_CENSUS`); off, nothing.
     let key = if options.reach {
         let mut h = blake3::Hasher::new();
         h.update(&key);
