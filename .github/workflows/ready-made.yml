@@ -46,6 +46,23 @@ jobs:
           retention-days: 14
       - name: Does it start
         run: tools/macos/tester/smoke.sh out/WinMac-test-engine.tar.xz
+      - name: What differs from the Wine of Sahib's release
+        run: |
+          mkdir -p "$RUNNER_TEMP/a" "$RUNNER_TEMP/b"
+          curl -fsSL --retry 3 https://github.com/sahib453/WinMac/releases/download/v0.1.18/WinMac-engine-v0.1.18.tar.xz | tar -xJf - -C "$RUNNER_TEMP/a"
+          tar -xJf out/WinMac-test-engine.tar.xz -C "$RUNNER_TEMP/b"
+          diff -rq "$RUNNER_TEMP/a/target/wine-cx" "$RUNNER_TEMP/b/target/wine-cx" || true
+          (cd "$RUNNER_TEMP/b" && find target -type f -not -path '*/share/*' -not -path '*/lib/wine/*' | sort && cat target/engine/engine.json target/engine/SOURCES.txt)
+      - name: The ZIP
+        run: tools/macos/tester/package.sh out zip
+      - name: What is in it
+        run: cat zip/*.sha256; unzip -l zip/WinMac-Test.zip | awk '{print $4}' | cut -d/ -f1-3 | sort | uniq -c | sort -k2 | head -80
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WinMac-Test
+          path: zip
+          retention-days: 30
+          compression-level: 0
       - id: good
         run: echo yes=1 >> "$GITHUB_OUTPUT"
   mac2:
