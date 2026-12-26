@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 /// The 64 KiB page physical pages come in.
-const PAGE: usize = 64 << 10;
+pub(crate) const PAGE: usize = 64 << 10;
 
 /// Whether the count is on (`WINMAC_PHYSICAL_RUNS=1`).
 pub(crate) fn on() -> bool {
@@ -37,6 +37,21 @@ pub(crate) fn on() -> bool {
 /// index of their first page in it.
 static VIEWS: Mutex<BTreeMap<usize, (usize, usize, usize)>> = Mutex::new(BTreeMap::new());
 
+/// Whether [`VIEWS`] is kept: for this count, or for what memory compute jobs share (`crate::metal::waits`).
+fn kept() -> bool {
+    #[cfg(windows)]
+    if crate::metal::waits::on() {
+        return true;
+    }
+    on()
+}
+
+/// Runs `f` with the views of physical pages there are, while [`kept`].
+#[cfg(windows)]
+pub(crate) fn with_views<R>(f: impl FnOnce(&BTreeMap<usize, (usize, usize, usize)>) -> R) -> R {
+    f(&VIEWS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// `xmem` mapped `len` bytes of `section` from page `index` at `at`.
 pub fn mapped(at: usize, len: usize, section: usize, index: usize) {
     #[cfg(windows)]
@@ -46,7 +61,7 @@ pub fn mapped(at: usize, len: usize, section: usize, index: usize) {
     if counting() {
         VIEWS_NOW.fetch_add(1, Relaxed);
     }
-    if on() {
+    if kept() {
         VIEWS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -74,7 +89,7 @@ pub fn mapped_metal(
     }
     #[cfg(windows)]
     crate::native_metal::view_mapped(at, len, section, index * PAGE);
-    if on() {
+    if kept() {
         VIEWS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -89,7 +104,7 @@ pub fn unmapped(at: usize) {
     }
     #[cfg(windows)]
     crate::native_metal::view_unmapped(at);
-    if on() {
+    if kept() {
         VIEWS.lock().unwrap_or_else(|e| e.into_inner()).remove(&at);
     }
 }

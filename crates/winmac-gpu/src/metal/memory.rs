@@ -282,6 +282,28 @@ pub(crate) struct Place {
     pub(crate) wrap_id: u64,
 }
 
+/// The wraps, to tell which memory is a slice of a buffer that others may be slices of too (`super::waits`).
+/// Nothing is made resident or used by looking.
+pub(crate) struct Slices<'a>(&'a BTreeMap<usize, Wrap>);
+
+/// Runs `f` with the wraps there are.
+pub(crate) fn with_slices<R>(f: impl FnOnce(&Slices<'_>) -> R) -> R {
+    f(&Slices(&WRAPS.read().unwrap_or_else(|e| e.into_inner())))
+}
+
+impl Slices<'_> {
+    /// The buffer `at` is a slice of, its offset there and the slice's bytes from it on; else the address up to
+    /// which there is no such slice.
+    pub(crate) fn shared(&self, at: usize) -> Result<(Handle, usize, usize), usize> {
+        if let Some((&start, w)) = self.0.range(..=at).next_back()
+            && at - start < w.len
+        {
+            return if w.owned { Err(start + w.len) } else { Ok((w.handle, w.base_offset + (at - start), w.len - (at - start))) };
+        }
+        Err(self.0.range(at..).next().map_or(usize::MAX, |(s, _)| *s))
+    }
+}
+
 fn find(map: &BTreeMap<usize, Wrap>, va: usize) -> Option<Place> {
     let (&start, w) = map.range(..=va).next_back()?;
     let offset = va - start;

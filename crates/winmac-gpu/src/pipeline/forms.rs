@@ -158,6 +158,7 @@ mod tests {
             heap_writes: false,
             view_marks: false,
             host_reads: Default::default(),
+            reach: None,
         }
     }
 

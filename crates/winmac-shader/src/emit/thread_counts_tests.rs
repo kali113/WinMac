@@ -196,6 +196,7 @@ mod gpu {
             heap_writes: l.heap_writes,
             view_marks: l.view_marks,
             host_reads: Default::default(),
+            reach: None,
         };
         let views = [
             View::Texture(1, 1, &[[0.0; 4]]),
