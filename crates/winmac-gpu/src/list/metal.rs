@@ -2226,6 +2226,11 @@ fn attachment(r: &RtvRecord, depth: bool) -> Option<(Attachment, Arc<MetalTextur
     } else {
         t.format
     };
+    // mac (`WINMAC_METAL_SMALL_ATOMICS`): the format a target kept wide has.
+    let view_format = match t.small_format() {
+        Some(small) => crate::metal::wide_small::view_format(small, view_format)?,
+        None => view_format,
+    };
     let texture = if view_format == t.format {
         t.handle
     } else {
@@ -3853,6 +3858,8 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
     with_state(this, |r| {
         r.end_pass();
         if let Some((a, t, size, slice_count, view_format)) = attachment(&record, false) {
+            // mac (`WINMAC_METAL_SMALL_ATOMICS`): what the title's 8 or 16 bits hold.
+            let colour = t.small_format().map_or(colour, |small| crate::metal::wide_small::clear_colour(small, colour));
             let full_clear = rects.is_empty()
                 || (rects.len() == 1
                     && rects[0].left <= 0
@@ -4411,6 +4418,56 @@ impl Recording {
     ) -> bool {
         self.flush_clears_for(src.resource);
         self.flush_clears_for(dst.resource);
+        // mac (`WINMAC_METAL_SMALL_ATOMICS`): a texture kept as R32Uint is copied to and from texels of the title's size
+        // through its twin of the title's format. Two kept wide for one format are copied as they are.
+        if !crate::metal::wide_small::on() {
+            return self.copy_region_sides(dst, at, src, source_box, bracket, false);
+        }
+        let wide = |l: &super::CopyLocation| {
+            let (t, level, slice, _) = (l.kind == 0).then(|| texture_at(l.resource, l.footprint.offset as u32)).flatten()?;
+            t.small_format().is_some().then_some((t, level, slice))
+        };
+        let sides = [wide(src), wide(dst)];
+        let as_they_are = matches!(&sides, [Some((a, ..)), Some((b, ..))] if a.small_format() == b.small_format());
+        if as_they_are || sides.iter().all(Option::is_none) {
+            return self.copy_region_sides(dst, at, src, source_box, bracket, false);
+        }
+        self.end_pass();
+        self.current.stream.barrier();
+        for (t, level, slice) in sides.iter().flatten() {
+            // The destination's too: the copy may leave some of its texels as they are.
+            if !t.record_small_sync(true, *level, *slice, &mut self.current.stream) {
+                return false;
+            }
+            self.current.keep.push(t.clone());
+        }
+        let copied = self.copy_region_sides(dst, at, src, source_box, true, true);
+        if copied && let Some((t, level, slice)) = &sides[1] {
+            self.current.stream.barrier();
+            t.record_small_sync(false, *level, *slice, &mut self.current.stream);
+            t.gpu_wrote();
+        }
+        self.current.stream.barrier();
+        copied
+    }
+
+    /// [`copy_region_inner`](Self::copy_region_inner); `small`: with the
+    /// twins of the title's format in place of the textures kept as R32Uint
+    /// (`MetalTexture::small_twin`).
+    fn copy_region_sides(
+        &mut self,
+        dst: &super::CopyLocation,
+        at: [u32; 3],
+        src: &super::CopyLocation,
+        source_box: Option<[u32; 6]>,
+        bracket: bool,
+        small: bool,
+    ) -> bool {
+        let texture_at = |resource: This, index: u32| {
+            let (t, level, slice, format) = texture_at(resource, index)?;
+            let t = if small { t.small_twin().cloned().unwrap_or(t) } else { t };
+            Some((t, level, slice, format))
+        };
         const FOOTPRINT: u32 = 1;
         let plain = |t: &MetalTexture| !format::has_depth(t.format) && !format::has_stencil(t.format);
         match (src.kind == FOOTPRINT, dst.kind == FOOTPRINT) {
@@ -4988,6 +5045,9 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
         };
         let clear_vals = if !float && int_kind.is_none() {
             uav_uint_clear_words(view_format, vals)
+        } else if let Some(small) = dst_tex.small_format() {
+            // mac (`WINMAC_METAL_SMALL_ATOMICS`): what the title's 8 or 16 bits hold.
+            crate::metal::wide_small::clear_words(small, vals)
         } else {
             vals
         };
@@ -5481,6 +5541,86 @@ mod tests {
         }
         for &buffer in &rows {
             crate::metal::memory::unwrap(buffer_bytes(buffer).unwrap().0 as usize, 0);
+        }
+    }
+
+    /// `WINMAC_METAL_SMALL_ATOMICS=1`: textures kept as R32Uint are cleared to
+    /// what the title's bits hold and copied to and from textures and buffers
+    /// of the title's texel size, whole and in part, with the same bytes as
+    /// ones that are not kept wide.
+    #[test]
+    fn small_textures_kept_wide_are_cleared_and_copied_as_the_titles() {
+        use crate::metal::wide_small;
+        let name = "small_textures_kept_wide_are_cleared_and_copied_as_the_titles";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (WINMAC_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        const H: u32 = 32;
+        const ROW: usize = 256;
+        for (dxgi, bytes) in [(62u32, 1usize), (57, 2)] {
+            let w = (ROW / bytes) as u32;
+            let footprint = PlacedFootprint { offset: 0, format: dxgi, width: w, height: H, depth: 1, row_pitch: ROW as u32 };
+            let run = |on: bool| -> [Vec<u8>; 3] {
+                wide_small::FORCED.set(Some(on));
+                let rows = [(); 4].map(|_| test_buffer(1 << 16));
+                for &buffer in &rows {
+                    let (at, len) = buffer_bytes(buffer).expect("buffer memory");
+                    crate::metal::memory::wrap(at as usize, len as usize);
+                }
+                // SAFETY: the first buffer's rows; the GPU is idle.
+                let texels = unsafe { std::slice::from_raw_parts_mut(buffer_bytes(rows[0]).unwrap().0, ROW * H as usize) };
+                for (i, t) in texels.iter_mut().enumerate() {
+                    *t = (i * 7 % 251) as u8;
+                }
+                // Two that programs write, and one they do not, which is never kept wide.
+                let [a, b] = [(); 2].map(|_| crate::resource::test_texture_for(w.into(), H, dxgi, 0, 1 | 4));
+                let plain = crate::resource::test_texture_for(w.into(), H, dxgi, 0, 1);
+                let kept = |t| crate::metal::texture::texture(t).expect("a texture").small_format().is_some();
+                assert_eq!([a, b, plain].map(kept), [on, on, false], "{name}: {dxgi}");
+
+                let mut r = Recording::default();
+                for (t, value) in [(a, 0x1_0007u32), (b, 9), (plain, 11)] {
+                    let t = crate::metal::texture::texture(t).unwrap();
+                    let small = t.small_format().unwrap_or(t.format);
+                    let v = t.view((small, crate::metal::texture::kind::TWO, 0, 1, 0, 1, 0)).expect("a view");
+                    let words = wide_small::clear_words(small, [value, 0, 0, 0]);
+                    r.current.stream.clear_uav(2, v.handle, 0, u64::from(w) | (u64::from(H) << 32), 1, words);
+                }
+                r.current.stream.barrier();
+                let (whole, placed) = (CopyLocation::whole, |i: usize| CopyLocation::placed(rows[i], footprint));
+                // Buffer to part of a; a to part of b; b to part of the plain one, and that back to part of a.
+                assert!(r.copy_region(&whole(a), [16, 4, 0], &placed(0), Some([8, 2, 0, 72, 22, 1])), "{name}: from a buffer");
+                assert!(r.copy_region(&whole(b), [32, 8, 0], &whole(a), Some([0, 0, 0, 64, 16, 1])), "{name}: wide to wide");
+                assert!(r.copy_region(&whole(plain), [4, 1, 0], &whole(b), Some([24, 6, 0, 100, 28, 1])), "{name}: to a plain one");
+                assert!(r.copy_region(&whole(a), [48, 20, 0], &whole(plain), Some([0, 0, 0, 40, 10, 1])), "{name}: from a plain one");
+                for (i, t) in [(1, a), (2, b), (3, plain)] {
+                    assert!(r.copy_region(&placed(i), [0; 3], &whole(t), None), "{name}: to a buffer");
+                }
+                r.close();
+                for segment in &r.done {
+                    let serial = m.submit_words(segment.stream.words()).expect("the stream decodes");
+                    assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "{name}: the GPU did not finish");
+                }
+                assert_eq!(m.errors(), 0, "{name}: a command buffer ended in an error");
+                wide_small::FORCED.set(None);
+                // SAFETY: the buffers' rows; the GPU is done.
+                let got = [1, 2, 3].map(|i| unsafe { std::slice::from_raw_parts(buffer_bytes(rows[i]).unwrap().0, ROW * H as usize) }.to_vec());
+                for &buffer in &rows {
+                    crate::metal::memory::unwrap(buffer_bytes(buffer).unwrap().0 as usize, 0);
+                }
+                got
+            };
+            let (as_before, wide) = (run(false), run(true));
+            for (i, (a, b)) in as_before.iter().zip(&wide).enumerate() {
+                let wrong = a.iter().zip(b).filter(|(a, b)| a != b).count();
+                assert_eq!(wrong, 0, "{name}: format {dxgi}, texture {i}: bytes that differ");
+            }
+            // The clear and the first copy, against what was asked for.
+            let at = |v: &[u8], x: usize, y: usize| v[y * ROW + x * bytes..][..bytes].to_vec();
+            assert_eq!(at(&wide[0], 0, 0), 7u16.to_le_bytes()[..bytes], "{name}: {dxgi}: the clear");
+            let source: Vec<u8> = (0..bytes).map(|k| ((2 * ROW + 8 * bytes + k) * 7 % 251) as u8).collect();
+            assert_eq!(at(&wide[0], 16, 4), source, "{name}: {dxgi}: the first texel copied");
         }
     }
 
