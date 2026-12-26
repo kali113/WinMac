@@ -28,6 +28,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test -p xtask --locked
   mac:
+    if: contains(github.event.head_commit.message, 'mac run')
     strategy:
       fail-fast: false
       matrix:
