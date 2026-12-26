@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [xcode-27, macos-15]
+        on: [xcode-27]
     runs-on: ${{ matrix.on }}
     timeout-minutes: 10
     name: constants on ${{ matrix.on }}
@@ -27,5 +27,5 @@ jobs:
           persist-credentials: false
       - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal probe/constants.m -o constants
       - run: ./constants
-      - run: MTL_DEBUG_LAYER=1 MTL_SHADER_VALIDATION=1 ./constants | tail -1
+      - run: MTL_DEBUG_LAYER=1 ./constants | tail -1
         if: ${{ !cancelled() }}

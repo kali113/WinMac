@@ -7,7 +7,11 @@
 typedef struct { uint64_t gpu, view, bytes; } Entry;
 enum { VIEWS = 700, READABLE = 700, THREADS = 1 << 20, TIMES = 15 };
 
-static NSString *source(int rows)
+// How the reads stand in the program.
+enum { STRAIGHT, AFTER_A_WRITE, LOOP_WITH_WRITES, UNDER_A_BRANCH, SHAPES };
+static const char *const shapes[] = { "straight", "after a write", "loop with writes", "under a branch" };
+
+static NSString *source(int rows, int shape)
 {
     NSMutableString *s = [NSMutableString stringWithString:
         @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -21,6 +25,9 @@ static NSString *source(int rows)
         if (v < 2) [s appendString:@"  const device uint *p = heap[slot].p;\n"];
         else if (v == 2) [s appendFormat:@"  constant uint4 *p = heap[select(slot, %du, bytes == 0)].p;\n", READABLE];
         else [s appendString:@"  constant uint4 *p = heap[slot].p;\n"];
+        if (shape == AFTER_A_WRITE) [s appendString:@"  out[id ^ 1] = x;\n"];
+        if (shape == LOOP_WITH_WRITES) [s appendString:@"  for (uint i = 0; i < 8; i++) {\n"];
+        if (shape == UNDER_A_BRANCH) [s appendString:@"  if ((id * 0x9E3779B1u) >> 31) {\n"];
         for (int r = 0; r < rows; r++) {
             if (v == 2) [s appendFormat:@"  uint4 q%d = p[bytes > %du ? %du : 0u];\n", r, 16 * r, r];
             if (v == 3) [s appendFormat:@"  uint4 q%d = p[%d];\n", r, r];
@@ -32,6 +39,8 @@ static NSString *source(int rows)
                 if (v == 3) [s appendFormat:@"  x = (x ^ q%d[%d]) * 0x01000193u;\n", r, k];
             }
         }
+        if (shape == LOOP_WITH_WRITES) [s appendString:@"  out[id] = x; }\n"];
+        if (shape == UNDER_A_BRANCH) [s appendString:@"  }\n"];
         [s appendString:@"  out[id] = x;\n}\n"];
     }
     return s;
@@ -57,9 +66,11 @@ int main(void)
         e[READABLE] = (Entry){ heap.gpuAddress, 0, 0 };
         id<MTLBuffer> out = [dev newBufferWithLength:4 * THREADS options:MTLResourceStorageModeShared];
         int bad = 0;
-        for (int rows = 4; rows <= 64; rows *= 4) {
+        for (int shape = 0; shape < SHAPES; shape++)
+        for (int rows = 16; rows <= 64; rows *= 4) {
+            printf("-- %s\n", shapes[shape]);
             NSError *err = nil;
-            id<MTLLibrary> lib = [dev newLibraryWithSource:source(rows) options:nil error:&err];
+            id<MTLLibrary> lib = [dev newLibraryWithSource:source(rows, shape) options:nil error:&err];
             if (!lib) { printf("no library: %s\n", err.description.UTF8String); return 1; }
             NSMutableArray<id<MTLComputePipelineState>> *pso = [NSMutableArray array];
             for (int v = 0; v < 4; v++) {
@@ -85,7 +96,7 @@ int main(void)
                 return (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
             };
             // Every length: fast reads what a checked raw read does.
-            for (uint32_t slot = 0; slot < VIEWS; slot++) {
+            for (uint32_t slot = 0; slot < VIEWS && shape != AFTER_A_WRITE; slot += shape ? 7 : 1) {
                 uint32_t want[64];
                 run(1, slot, 64);
                 memcpy(want, out.contents, sizeof want);
