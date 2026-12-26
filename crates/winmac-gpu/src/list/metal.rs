@@ -33,7 +33,7 @@ use crate::draw::{IndexView, VertexView};
 use crate::hold::ValueWait;
 use crate::metal::stream::{Attachment, RenderStage};
 use crate::metal::texture::MetalTexture;
-use crate::metal::{Handle, Stream, format};
+use crate::metal::{Handle, Stream, format, pass_waits};
 use crate::metal_pass_samples::render_pass_samples;
 use crate::object::This;
 use crate::queue::Written;
@@ -3119,6 +3119,10 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         }
     }
     if !need_barrier && syncs.is_empty() {
+        if pass_waits::mode() != 0 {
+            // From one read to another: the vertex work may be the new reader of what compute work wrote.
+            with_state(this, |r| r.current.stream.barrier_scoped(pass_waits::VERTEX_ALL));
+        }
         return 0;
     }
     const WHY: [&str; 9] = [
@@ -3285,6 +3289,8 @@ const SCOPE_ACCEL: u64 = 4;
 const SCOPE_RENDER: u64 = 8;
 const SCOPE_ALL: u64 = SCOPE_DISPATCH | SCOPE_BLIT | SCOPE_ACCEL | SCOPE_RENDER;
 const SCOPE_VIS_DEVICE: u64 = 1 << 8;
+/// A barrier from one read to another ([`group_chains`]): no vertex work has to wait for it by itself.
+const SCOPE_CHAINED: u64 = 1 << 9;
 
 #[cfg(windows)]
 const _: () = {
@@ -3439,6 +3445,50 @@ fn enhanced_record_is_noop(sync_before: u32, sync_after: u32, access_before: u32
     access_is_pure_read(access_before) && access_is_pure_read(access_after)
 }
 
+/// `WINMAC_METAL_BARRIER_CHAINS=1|2` (off unless set; needs the Metal 4 queue): barriers add up as D3D12 has them.
+/// A barrier from one read to another orders nothing by itself and is left out, but the stages after it then also
+/// wait for what the stages before it waited for. A texture a dispatch writes is given to the pixels, then to
+/// compute work: with no pass between, nothing had the second dispatch wait for the first. With the switch the
+/// group is recorded as such ([`group_chains`]), and the bridge (`barrier-chains.h`) adds the wait where there is work
+/// to wait for. `2` also puts a full barrier between the lists of one submission, to find out whether a fault comes
+/// from work of two ExecuteCommandLists calls that overlaps.
+pub(crate) fn barrier_chains() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("WINMAC_METAL_BARRIER_CHAINS").as_deref() {
+        Ok("1") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
+/// The scopes of the read-to-read records of `groups` that give a resource to stages which did not read it before
+/// (those only), 0 when there is none: of the records with no pass before, and of those with one. Apart, so that they
+/// do not read as one barrier from passes to passes, which would end the overlap of passes.
+///
+/// # Safety
+/// As [`group_textures`], for groups it has read.
+unsafe fn group_chains(groups: &[BarrierGroup]) -> [u64; 2] {
+    let mut scopes = [0; 2];
+    for g in groups {
+        let len = if g.kind == GROUP_TEXTURE { TEXTURE_RECORD.0 } else { BUFFER_RECORD.0 };
+        for i in 0..g.count as usize {
+            // SAFETY: `g.count` records of `len` bytes that begin with their syncs and accesses.
+            let [sb, sa, ab, aa] = unsafe { g.records.add(i * len).cast::<[u32; 4]>().read_unaligned() };
+            if sb == BARRIER_SYNC_NONE || sa == BARRIER_SYNC_NONE || sa == BARRIER_SYNC_SPLIT {
+                continue;
+            }
+            if access_is_pure_read(ab) && access_is_pure_read(aa) {
+                let before = record_scope(sb, ab);
+                let new = record_scope(sa, aa) & !before;
+                if new != 0 {
+                    scopes[usize::from(before & SCOPE_RENDER != 0)] |= before | new << 4;
+                }
+            }
+        }
+    }
+    scopes
+}
+
 fn emit_blit_before(s: &mut Stream) {
     if barrier_groups_scoped() {
         s.barrier_scoped(SCOPE_ALL | (SCOPE_BLIT << 4) | SCOPE_VIS_DEVICE);
@@ -3545,6 +3595,23 @@ unsafe fn group_textures(groups: &[BarrierGroup]) -> Result<(Vec<This>, [u64; 2]
     Ok((textures, records, need_barrier, scope))
 }
 
+/// `WINMAC_MTL4_PASS_WAITS`: the flag that says which vertex work waits for `groups` ([`pass_waits::flag`]).
+///
+/// # Safety
+/// As [`group_textures`], for groups it has read.
+unsafe fn group_vertices(groups: &[BarrierGroup]) -> Option<u64> {
+    let records = groups.iter().flat_map(|g| {
+        let len = if g.kind == GROUP_TEXTURE { TEXTURE_RECORD.0 } else { BUFFER_RECORD.0 };
+        (0..g.count as usize).map(move |i| {
+            // SAFETY: `g.count` records of `len` bytes that begin with their syncs and accesses.
+            let [sb, sa, ab, aa] = unsafe { g.records.add(i * len).cast::<[u32; 4]>().read_unaligned() };
+            let ordered = record_scope(sb, ab) != 0 && record_scope(sa, aa) != 0;
+            (!ordered || enhanced_record_is_noop(sb, sa, ab, aa), sa, aa)
+        })
+    });
+    Some(pass_waits::flag(pass_waits::mode(), records))
+}
+
 /// The textures `groups` take out of unordered access, once each.
 ///
 /// # Safety
@@ -3610,7 +3677,8 @@ unsafe fn group_twins(groups: &[BarrierGroup]) -> Vec<(Arc<MetalTexture>, bool)>
 fn barrier_reach() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("WINMAC_METAL_BARRIER_REACH").is_ok_and(|v| v.trim() == "1") && barrier_groups_scoped();
+        let on = std::env::var("WINMAC_METAL_BARRIER_REACH").is_ok_and(|v| v.trim() == "1") && barrier_groups_scoped()
+            && barrier_chains() == 0; // one held or dropped would leave a gap in a chain
         if on {
             tracing::info!("WINMAC_METAL_BARRIER_REACH=1: a barrier group's barrier waits for a dispatch that reaches the memory it names");
         }
@@ -3802,18 +3870,34 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // SAFETY: as above.
     match unsafe { group_textures(groups) } {
         Err(why) => barrier_apply(this, Some(why), true, None, false, &[], twins, false, false),
-        Ok((textures, records, need_barrier, scope)) => {
+        Ok((textures, records, need_barrier, mut scope)) => {
+            // SAFETY: as above.
+            let vertices = if pass_waits::mode() != 0 && barrier_groups_scoped() { unsafe { group_vertices(groups) } } else { None };
             GROUP_COUNTS[1].fetch_add(1, Ordering::Relaxed);
             GROUP_COUNTS[2].fetch_add(records[0], Ordering::Relaxed);
             GROUP_COUNTS[3].fetch_add(records[1], Ordering::Relaxed);
             let twinned = !twins.is_empty();
+            if barrier_chains() != 0 && barrier_groups_scoped() {
+                // SAFETY: as above.
+                for chained in unsafe { group_chains(groups) } {
+                    if chained != 0 {
+                        with_state(this, |r| r.current.stream.barrier_scoped(chained | SCOPE_CHAINED));
+                    }
+                }
+            }
             if !need_barrier && !twinned && barrier_groups_filter() {
                 GROUP_COUNTS[4].fetch_add(1, Ordering::Relaxed);
+                if vertices.is_some_and(|v| v != pass_waits::FRAGMENT_ONLY) {
+                    with_state(this, |r| r.current.stream.barrier_scoped(pass_waits::VERTEX_ALL));
+                }
                 return;
             }
             if need_barrier {
                 AFTER_GROUP.with(|g| g.set(Some((records[0], records[1], scope))));
             }
+            // One held may be dropped as no dispatch needs it, so only those no vertex work waits for are.
+            let hold = barrier_reach() && vertices.is_none_or(|v| v == pass_waits::FRAGMENT_ONLY);
+            scope |= vertices.unwrap_or(0);
             // The copies out of the twins wait for the writes and are waited for: a barrier about every stage.
             let scoped = (barrier_groups_scoped() && !twinned).then_some(scope);
             // The open pass ends as it did (keeping it open across calls that name none of its targets was
@@ -3821,7 +3905,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             // is open while one waits (a clear ends it): whatever reads the target runs the clear first, a
             // pass that opens, a dispatch, a copy, the segment's end. A barrier reads nothing, so a clear of
             // a texture it names goes on waiting.
-            barrier_apply(this, None, true, scoped, need_barrier && !twinned && barrier_reach(), &textures, twins, true, true);
+            barrier_apply(this, None, true, scoped, need_barrier && !twinned && hold, &textures, twins, true, true);
         }
     }
 }
@@ -5388,6 +5472,40 @@ mod tests {
         assert_eq!(unsafe { group_written(&groups) }, [0x1000 as This, 0x5000 as This]);
     }
 
+    /// `WINMAC_METAL_BARRIER_CHAINS`: only a read that goes to other stages is chained, and never passes to passes.
+    #[test]
+    fn barrier_groups_chain_reads_to_other_stages() {
+        const PIXEL: u32 = 0x10;
+        const COMPUTE: u32 = 0x80;
+        const READ: u32 = 0x80;
+        let scope = |records: &[([u32; 2], [u32; 2])]| {
+            let bytes: Vec<u8> = records
+                .iter()
+                .flat_map(|&(sync, access)| {
+                    let mut r = access_record(0x1000, access[0], access[1]);
+                    r[0..4].copy_from_slice(&sync[0].to_le_bytes());
+                    r[4..8].copy_from_slice(&sync[1].to_le_bytes());
+                    r
+                })
+                .collect();
+            let group = BarrierGroup { kind: GROUP_TEXTURE, count: records.len() as u32, records: bytes.as_ptr() };
+            // SAFETY: the records above.
+            unsafe { group_chains(&[group]) }
+        };
+        let reads = [READ, READ];
+        assert_eq!(scope(&[([PIXEL, COMPUTE], reads)]), [0, SCOPE_RENDER | SCOPE_DISPATCH << 4]);
+        assert_eq!(scope(&[([COMPUTE, PIXEL], reads)]), [SCOPE_DISPATCH | SCOPE_RENDER << 4, 0]);
+        assert_eq!(scope(&[([PIXEL, PIXEL | COMPUTE], reads)]), [0, SCOPE_RENDER | SCOPE_DISPATCH << 4]);
+        for none in [[PIXEL, PIXEL], [COMPUTE, COMPUTE], [0, COMPUTE], [PIXEL, 0], [PIXEL, BARRIER_SYNC_SPLIT]] {
+            assert_eq!(scope(&[(none, reads)]), [0, 0], "{none:x?}");
+        }
+        assert_eq!(scope(&[([PIXEL, COMPUTE], [0x10, READ])]), [0, 0], "a write is a barrier of its own");
+        assert_eq!(
+            scope(&[([PIXEL, COMPUTE], reads), ([COMPUTE, PIXEL], reads)]),
+            [SCOPE_DISPATCH | SCOPE_RENDER << 4, SCOPE_RENDER | SCOPE_DISPATCH << 4]
+        );
+    }
+
     /// A depth texture written through its twin is copied from it by the group that takes it out of unordered
     /// access, once; a colour texture has no twin to copy from.
     #[test]
@@ -5415,6 +5533,29 @@ mod tests {
         assert!(copied > 0, "the depth texture is behind its twin");
         r.use_depth_twin(&twins[0].0, crate::metal::texture::DEPTH, false);
         assert_eq!(r.current.stream.words().len(), copied, "it is up to date");
+    }
+
+    /// `WINMAC_MTL4_PASS_WAITS`: what the vertex work of the next pass waits for, over texture and buffer records.
+    #[test]
+    fn barrier_groups_say_what_vertex_work_waits_for() {
+        let record = |sync: [u32; 2], access: [u32; 2]| {
+            let mut r = access_record(0x1000, access[0], access[1]);
+            r[0..4].copy_from_slice(&sync[0].to_le_bytes());
+            r[4..8].copy_from_slice(&sync[1].to_le_bytes());
+            r
+        };
+        let pixels = [record([0x80, 0x10], [0x10, 0x80]), record([0x40, 0x10], [0x8, 0x80])].concat();
+        let vertices = record([0x80, 0x8], [0x10, 0x80]);
+        let reread = record([0x10, 0x8], [0x80, 0x80]); // read by the pixels, then by the vertices
+        let group = |kind, count, r: &[u8]| BarrierGroup { kind, count, records: r.as_ptr() };
+        let empty = || BarrierGroup { kind: GROUP_BUFFER, count: 0, records: std::ptr::null() };
+        // SAFETY: the records above; a buffer record is shorter than the bytes given.
+        unsafe {
+            assert_eq!(group_vertices(&[group(GROUP_TEXTURE, 2, &pixels), empty()]), Some(pass_waits::FRAGMENT_ONLY));
+            let both = [group(GROUP_TEXTURE, 2, &pixels), group(GROUP_BUFFER, 1, &vertices)];
+            assert_eq!(group_vertices(&both), Some(0));
+            assert_eq!(group_vertices(&[group(GROUP_BUFFER, 1, &reread)]), Some(pass_waits::VERTEX_ALL));
+        }
     }
 
     /// Barrier groups as the title builds them: the textures named, once each; a buffer record names no

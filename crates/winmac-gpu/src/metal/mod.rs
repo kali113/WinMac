@@ -16,6 +16,8 @@ pub(crate) mod memory;
 pub(crate) mod mipcard;
 #[cfg(windows)]
 pub(crate) mod pages;
+// `WINMAC_MTL4_PASS_WAITS`: which barriers a pass's vertex work waits for.
+pub(crate) mod pass_waits;
 #[cfg(windows)]
 pub(crate) mod poolheap;
 #[cfg(windows)]
