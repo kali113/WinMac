@@ -304,14 +304,14 @@ struct TestsPage: View {
 
     var body: some View {
         HSplitView {
-            list.frame(minWidth: 260, idealWidth: 300, maxWidth: 380, maxHeight: .infinity)
+            list.frame(minWidth: 230, idealWidth: 260, maxWidth: 380, maxHeight: .infinity)
             PageBody {
                 if let message = model.message {
                     HStack { Text(message).wraps(); Spacer(); Button("OK") { model.message = nil } }
                         .padding(12).background(warning.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
                 }
                 if let test { page(test) } else { intro }
-            }.frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(minWidth: 420, idealWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
