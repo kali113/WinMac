@@ -24,10 +24,10 @@ mod ambient;
 #[cfg(windows)]
 mod ambient_estimate;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ambient_estimate_set;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ambient_set;
 #[cfg(windows)]
 mod alias;
@@ -223,7 +223,7 @@ mod wait_plan;
 #[cfg(any(windows, test))]
 mod ranges;
 // Plain std, so its tests run everywhere.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod ray_skip;
 // mac: `WINMAC_RAY_TILE_SORT`, off by default. Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
