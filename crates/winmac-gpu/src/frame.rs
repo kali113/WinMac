@@ -224,10 +224,10 @@ pub(crate) extern "system" fn wait(
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     let (tick, wait) = next_tick(kind, limit);
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        crate::pause::sleep_exact(limit);
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        crate::pause::sleep_exact(wait);
         S_OK
     };
     #[cfg(feature = "diagnostics")]

@@ -261,7 +261,7 @@ pub unsafe fn hold_detail(at: usize, launched: f32) {
                     tracing::info!("draw distance: the world detail scale set to {want} (the title had stored {found})");
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(16));
+            winmac_gpu::pause::sleep(std::time::Duration::from_millis(16));
         }
     });
     if let Err(e) = spawned {
