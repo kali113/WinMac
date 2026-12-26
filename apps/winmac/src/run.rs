@@ -865,6 +865,8 @@ pub fn run(
             false,
         );
     }
+    // `WINMAC_FULL_CAMERA_TURN=1`: motion vectors have the camera's whole turn.
+    crate::camera_turn::install(image.base(), image.info().size_of_image as usize);
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
     crate::hooks::title_settings(image.base());

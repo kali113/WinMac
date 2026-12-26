@@ -513,6 +513,7 @@ If memory is tight or textures turn to coloured noise:
 | `WINMAC_FOG_FIX` | `1` | The atmospheric fog's classifier leaves out the tiles its last group lists past the visible grid: rectangular patches of the previous frame's sky while panning past a bright sky. 1 program, under a shader cache key of its own; `0` translates it as it is |
 | `WINMAC_DEPTH_OF_FIELD` | `1` | `0` leaves depth of field out: the programs that work out a pixel's circle of confusion make it 0, so the whole picture stays in focus, backgrounds in cutscenes and when aiming included. 12 programs in the supported build |
 | `WINMAC_DARK_EDGES` | `1` | `0` leaves out the screen gradient behind the dark screen edges (at night the top of the picture is multiplied by 0.1 and the bottom by 0.3), in the composite and in the local-exposure grid's copy of it together. 7 programs |
+| `WINMAC_FULL_CAMERA_TURN` | off | `1`: in turns above about 330 degrees a second the title holds the last camera back before it derives motion vectors, which are then too short, and upscaled and generated frames leave a trail. This leaves that step out. Slower turns are the same. Supported build only. Not measured on any Apple family yet |
 | `WINMAC_VIGNETTE` | `1` | `0` leaves out the composite's vignette, the darker corners. 13 programs |
 | `WINMAC_HEAT_HAZE` | `1` | `0` takes the early composite's and the in-scattering programs' own no-heat-haze path: no shimmer, with the sky and haze kept. 6 programs |
 
