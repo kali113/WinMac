@@ -22,6 +22,7 @@ static NTSTATUS release_batch(void *p)
                 u64 h = handles[i];
                 if (!h) continue;
                 conc_drop(h);
+                (void)ps_take(h);
                 shadowRelease(h);
                 id object = (__bridge_transfer id)(void *)(uintptr_t)h;
                 int from_heap = [object conformsToProtocol:@protocol(MTLResource)] && [(id<MTLResource>)object heap] != nil;
