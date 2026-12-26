@@ -12,11 +12,29 @@ struct SettingsPage: View {
         let active = Set(s.settings.active.map(\.id))
         return tab.options.filter { option in
             // Options of a lighting mode that is not chosen would only confuse; the others stay, dimmed.
-            active.contains(option.id) || !(compute + hybrid).contains { $0.id == option.id }
+            // The one that All switches opened is shown too, with what it needs.
+            active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }
         }
     }
 
     var body: some View {
+        SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
+            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
+                    .help(inspector ? "Hide the explanation" : "Show the explanation")
+            }
+        }
+        .onAppear {
+            if let selection, let holding = SettingsTab.holding(selection) { tab = holding }
+            else { selection = shown.first?.id }
+        }
+        .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
+    }
+
+    private var page: some View {
         PageBody {
             if tab == .picture { FramePath(settings: s.settings) }
             // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
@@ -32,21 +50,6 @@ struct SettingsPage: View {
             }.card().clipShape(RoundedRectangle(cornerRadius: 12))
             extras
         }
-        .inspector(isPresented: $inspector) {
-            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
-                .inspectorColumnWidth(min: 250, ideal: 290, max: 380)
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
-                    .help(inspector ? "Hide the explanation" : "Show the explanation")
-            }
-        }
-        .onAppear {
-            if let selection, let holding = SettingsTab.holding(selection) { tab = holding }
-            else { selection = shown.first?.id }
-        }
-        .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
     }
 
     private var sections: some View {
@@ -102,32 +105,38 @@ struct OptionRow: View {
     }
 
     var body: some View {
-        let active = s.settings.active.contains { $0.id == option.id }
+        let reason = s.settings.inactiveReason(option.id)
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(option.name).fontWeight(.medium)
-                // With an explanation beside the list one line is enough. Controls has none, so it shows the whole hint.
-                if select == nil {
-                    let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
-                    if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
-                } else if let info = Catalogue.app[option.id] {
-                    Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-            Spacer(minLength: 12)
+            // Only the words choose the row. A gesture around the menu and the button could take their clicks.
+            if let select {
+                Button(action: select) { words(reason).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityHint("Explains this option")
+            } else { words(reason) }
             if s.settings.values[option.id] != nil {
                 Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            picker.frame(width: 230, alignment: .trailing).disabled(!active)
+            picker.frame(width: 230, alignment: .trailing).disabled(reason != nil)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 50)
+        .padding(.horizontal, 16).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { select?() }
-        .accessibilityAction(named: "Explain") { select?() }
         .help(option.id)
+    }
+
+    private func words(_ reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(option.name).fontWeight(.medium)
+            if let reason {
+                Text(reason).font(.callout).foregroundStyle(warning).wraps()
+            } else if select == nil {
+                // Controls has no explanation beside the list, so it shows the whole hint.
+                let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
+                if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
+            } else if let info = Catalogue.app[option.id] {
+                Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func set(_ value: String?) {

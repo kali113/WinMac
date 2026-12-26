@@ -35,13 +35,41 @@ struct SwitchesPage: View {
                    values: "any value", default: "unset", status: .experiment)
     }
 
+    /// The switch in the panel. It stays while its value changes, also when the change takes it out of the list.
+    private func chosen(_ items: [SwitchInfo]) -> SwitchInfo? {
+        guard let selection else { return items.first }
+        return Catalogue.app[selection] ?? Self.unknown(selection)
+    }
+
+    /// After another search or filter the panel follows the list.
+    private func follow() {
+        let items = list
+        if !items.contains(where: { $0.key == selection }) { selection = items.first?.key }
+    }
+
     var body: some View {
         let items = list
+        SidePanel(title: "Explanation", shown: $inspector) { page(items) } side: { detail(chosen(items)) }
+        .searchable(text: $search, prompt: "Name, or what it does")
+        .toolbar {
+            ToolbarItem {
+                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
+                    .help(inspector ? "Hide the explanation" : "Show the explanation")
+            }
+        }
+        .onAppear(perform: follow)
+        .onChange(of: search) { follow() }
+        .onChange(of: group) { follow() }
+        .onChange(of: onlyMine) { follow() }
+        .onChange(of: scripts) { follow() }
+    }
+
+    private func page(_ items: [SwitchInfo]) -> some View {
         let custom = search.trimmingCharacters(in: .whitespaces).uppercased()
         let addable = Settings.validCustomKey(custom) && Catalogue.app[custom] == nil && s.settings.extra[custom] == nil
             && !Self.managed.contains(custom)
         // Beside an open explanation a small window leaves no room for the extra columns.
-        GeometryReader { space in
+        return GeometryReader { space in
             let wide = space.size.width > 640
             VStack(spacing: 0) {
                 HStack(spacing: 14) {
@@ -68,24 +96,16 @@ struct SwitchesPage: View {
                 } else {
                     List(selection: $selection) {
                         if addable {
-                            Button("Add \(custom)") { s.settings.extra[custom] = ""; selection = custom; search = "" }
+                            Button("Add \(custom)") { s.settings.extra[custom] = ""; selection = custom; group = "All"; search = "" }
                         }
                         ForEach(items) { info in
-                            SwitchRow(s: s, info: info, managed: Self.managed.contains(info.key), wide: wide) { show(info.key) }.tag(info.key)
+                            SwitchRow(s: s, info: info, managed: Self.managed.contains(info.key), wide: wide, open: show) { edit in
+                                selection = info.key
+                                if edit { inspector = true }
+                            }.tag(info.key)
                         }
                     }.listStyle(.inset(alternatesRowBackgrounds: true))
                 }
-            }
-        }
-        .searchable(text: $search, prompt: "Name, or what it does")
-        .inspector(isPresented: $inspector) {
-            detail(items.first { $0.key == selection } ?? items.first)
-                .inspectorColumnWidth(min: 260, ideal: 300, max: 400)
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
-                    .help(inspector ? "Hide the explanation" : "Show the explanation")
             }
         }
     }
@@ -102,9 +122,13 @@ struct SwitchesPage: View {
                     Text(info.name).font(.title3.bold()).textSelection(.enabled)
                     Text(info.summary).wraps()
                     if Self.managed.contains(info.key) {
+                        if let reason = s.settings.inactiveReason(info.key), !PadOptions.keys.contains(info.key) {
+                            Text(reason).foregroundStyle(warning).wraps()
+                        }
                         Button("Open in " + (SettingsTab.holding(info.key) == nil ? "Controls" : "Settings")) { show(info.key) }
                     } else {
-                        value(info)
+                        // A field of its own for each switch: a shared one would carry typed text over to the next.
+                        VStack(alignment: .leading, spacing: 8) { value(info) }.id(info.key)
                     }
                     Divider()
                     if info.choices == nil { Fact("Values", info.values) }
@@ -115,15 +139,20 @@ struct SwitchesPage: View {
     }
 
     @ViewBuilder private func value(_ info: SwitchInfo) -> some View {
-        if s.settings.ignoredOverrides.contains(info.key) {
-            Text("Hardware rays decides this one, so your value is left out.").foregroundStyle(warning).wraps()
-        }
-        VStack(alignment: .leading, spacing: 8) {
+        let key = info.key
+        if let decider = s.settings.decider(key) {
+            Text("\(decider.name) decides this one, so a value set here is left out.").foregroundStyle(warning).wraps()
+            Button("Open \(decider.name)") { show(decider.id) }
+            if s.settings.extra[key] != nil { Button("Remove my value") { s.settings.extra[key] = nil } }
+        } else if info.choices != nil {
+            ChoicePicker(s: s, info: info)
+        } else {
             Toggle("Use my own value", isOn: Binding(
-                get: { s.settings.extra[info.key] != nil },
-                set: { s.settings.extra[info.key] = $0 ? info.choices?.first { $0 != info.defaultValue(family: MacHardware.familyNumber) } ?? "" : nil }))
-            if let current = s.settings.extra[info.key] {
-                TextField("Value", text: Binding(get: { current }, set: { s.settings.extra[info.key] = $0 }))
+                get: { s.settings.extra[key] != nil }, set: { s.settings.extra[key] = $0 ? s.settings.extra[key] ?? "" : nil }))
+            if let current = s.settings.extra[key] {
+                // A field that is just going away may still send its text: that must not bring the value back.
+                TextField("Value", text: Binding(
+                    get: { s.settings.extra[key] ?? "" }, set: { if s.settings.extra[key] != nil { s.settings.extra[key] = $0 } }))
                     .textFieldStyle(.roundedBorder).accessibilityLabel("Value of \(info.name)")
                 if current.isEmpty {
                     Text("An empty value is sent as it is. Some switches use that to turn something off.")
@@ -134,12 +163,31 @@ struct SwitchesPage: View {
     }
 }
 
+/// The menu of a switch with fixed choices, the same in the list and in the panel.
+private struct ChoicePicker: View {
+    @ObservedObject var s: Session
+    let info: SwitchInfo
+    var changed: () -> Void = {}
+
+    var body: some View {
+        Picker(info.name, selection: Binding(
+            get: { s.settings.extra[info.key] }, set: { s.settings.extra[info.key] = $0; changed() })) {
+            Text(info.label(info.defaultValue(family: MacHardware.familyNumber)) + " (default)").tag(nil as String?)
+            ForEach(info.choices ?? [], id: \.self) { Text(info.label($0)).tag(Optional($0)) }
+            if let own = s.settings.extra[info.key], info.choices?.contains(own) != true { Text(info.label(own)).tag(Optional(own)) }
+        }.labelsHidden()
+    }
+}
+
 private struct SwitchRow: View {
     @ObservedObject var s: Session
     let info: SwitchInfo
     let managed: Bool
     let wide: Bool
-    let show: () -> Void
+    /// Opens Settings or Controls at an option.
+    let open: (String) -> Void
+    /// Selects this switch, and with true opens the panel to type its value.
+    let select: (Bool) -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -166,22 +214,27 @@ private struct SwitchRow: View {
     private var standard: String { info.label(info.defaultValue(family: MacHardware.familyNumber)) }
 
     @ViewBuilder private var control: some View {
-        if managed {
-            Button(action: show) {
-                HStack(spacing: 4) {
-                    Text(s.settings.values[info.key].map(info.label) ?? standard).lineLimit(1)
-                    Image(systemName: "chevron.right").font(.caption)
-                }
-            }.buttonStyle(.borderless).help("Open where this option lives")
-        } else if let choices = info.choices {
-            Picker(info.name, selection: Binding(get: { s.settings.extra[info.key] }, set: { s.settings.extra[info.key] = $0 })) {
-                Text("\(standard) (default)").tag(nil as String?)
-                ForEach(choices, id: \.self) { Text(info.label($0)).tag(Optional($0)) }
-                if let own = s.settings.extra[info.key], !choices.contains(own) { Text(info.label(own)).tag(Optional(own)) }
-            }.labelsHidden().disabled(s.settings.ignoredOverrides.contains(info.key))
+        if let decider = managed ? nil : s.settings.decider(info.key) {
+            link(decider.name, help: "\(decider.name) decides this one") { open(decider.id) }
+        } else if managed {
+            link(s.settings.values[info.key].map(info.label) ?? standard, help: "Open where this option lives") { open(info.key) }
+        } else if info.choices != nil {
+            ChoicePicker(s: s, info: info) { select(false) }
         } else {
-            Text(s.settings.extra[info.key].map(info.label) ?? standard).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(s.settings.extra[info.key] == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(mint))
+            let own = s.settings.extra[info.key]
+            Button { select(true) } label: {
+                Text(own.map(info.label) ?? standard).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(own == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(mint))
+            }.help("Type a value in the panel")
         }
+    }
+
+    private func link(_ text: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(text).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption)
+            }
+        }.buttonStyle(.borderless).help(help)
     }
 }

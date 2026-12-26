@@ -10,6 +10,8 @@ struct CatalogueTests {
         tabs(c)
         goals(c)
         facts(c)
+        switchesReachTheGame(c)
+        optionsReachTheGame()
         print("Catalogue: \(c.switches.count) switches, \(c.chips.chips.count) chips, settings tabs and goals passed")
     }
 
@@ -56,6 +58,92 @@ struct CatalogueTests {
         precondition(shown.count == Set(shown).count, "an option is on two tabs")
         precondition(Set(shown) == Set(allOptions.map(\.id)), "missing: \(Set(allOptions.map(\.id)).symmetricDifference(shown))")
         precondition(SettingsTab.holding("WINMAC_DRAW_SCALE") == .world && SettingsTab.holding("WINMAC_KEYMAP") == nil)
+    }
+
+    /// Settings from a menu or a field, saved, read back at the next start, and turned into the game's environment.
+    static func launch(_ s: Settings) throws -> [String: String] {
+        try LaunchProfile().restore(JSONEncoder().encode(s)).environment
+    }
+
+    /// Every value that All switches offers arrives as it was chosen, or the page names the option that decides it.
+    static func switchesReachTheGame(_ c: Catalogue) {
+        let elsewhere = PadOptions.keys.union(allOptions.map(\.id))
+            .union(["WINMAC_GAME_DIR", "WINMAC_TITLE_PROFILE", "WINMAC_GPU", "WINMAC_GAME_EXE"])
+        let arm64 = Settings.arm64Supported
+        defer { Settings.arm64Supported = arm64 }
+        Settings.arm64Supported = true
+        let around: [[String: String]] = [
+            [:], ["RAYS": "0"], ["RAYS": "1"], ["RAYS": "compute"], ["RAYS": "hybrid"], ["WINMAC_KEYMAP": "xbox"],
+            [upscaler.id: "temporal"], [upscaler.id: "fsr4-full"], [wineRuntime.id: "arm64-fex"], [wineRuntime.id: "arm64-crossarch"]
+        ]
+        for info in c.switches where !elsewhere.contains(info.key) {
+            for values in around {
+                for value in info.choices ?? ["", "0", "1.5,2"] {
+                    var s = Settings()
+                    s.values = values
+                    s.extra[info.key] = value
+                    let sent = try! launch(s)[info.key]
+                    if let decider = s.decider(info.key) {
+                        precondition(allOptions.contains { $0.id == decider.id }, info.key)
+                    } else if Settings.onWhenSet.contains(info.key) && value == "0" {
+                        precondition(sent == nil, "\(info.key): Off would turn it on")
+                    } else {
+                        precondition(sent == value, "\(info.key)=\(value) with \(values) became \(sent ?? "nothing")")
+                    }
+                    s.extra[info.key] = nil
+                    let without = s
+                    s.extra[info.key] = value
+                    s.extra[info.key] = nil
+                    precondition(s.environment == without.environment, "\(info.key) stays after the default is chosen again")
+                }
+            }
+        }
+        var own = Settings()
+        own.extra["WINMAC_NOT_IN_THE_LIST"] = "7"
+        precondition(try! launch(own)["WINMAC_NOT_IN_THE_LIST"] == "7")
+        // The decided switches are named, and free again once the option that decides them changes.
+        own.values = ["RAYS": "1"]
+        precondition(own.decider("WINMAC_AMBIENT")?.id == "RAYS" && own.decider("WINMAC_FSR4")?.id == upscaler.id)
+        own.values = [upscaler.id: "temporal"]
+        precondition(own.decider("WINMAC_AMBIENT") == nil && own.decider("WINMAC_FSR4") == nil && own.decider("WINMAC_ARM64_TRANSLATOR") == nil)
+    }
+
+    /// Every choice of Settings and Controls arrives, or the row says why the option is not used.
+    static func optionsReachTheGame() {
+        let before = (Settings.arm64Supported, Settings.frameGeneration)
+        defer { (Settings.arm64Supported, Settings.frameGeneration) = before }
+        let around: [[String: String]] = [
+            [:], ["RAYS": "0"], ["RAYS": "1"], ["RAYS": "compute"], ["RAYS": "hybrid"], ["WINMAC_KEYMAP": "xbox"],
+            [upscaler.id: "temporal"], [upscaler.id: "spatial"], ["WINMAC_METALFX_FG": "0"]
+        ]
+        for new in [true, false] {
+            (Settings.arm64Supported, Settings.frameGeneration) = (new, new)
+            for option in allOptions {
+                for values in around where values[option.id] == nil {
+                    for (value, _) in option.choices {
+                        var s = Settings()
+                        s.values = values
+                        s.extra["WINMAC_SHADERS_DIR"] = "/shaders"
+                        s.values[option.id] = value
+                        let env = try! launch(s)
+                        let reason = s.inactiveReason(option.id)
+                        precondition((reason == nil) == s.active.contains { $0.id == option.id }, option.id)
+                        precondition(reason?.contains("other settings") != true, "\(option.id): no reason of its own")
+                        if reason != nil { continue }
+                        switch option.id {
+                        case upscaler.id where value.hasPrefix("fsr4-"):
+                            precondition(env["WINMAC_FSR4_MODE"] == String(value.dropFirst(5)) && env[upscaler.id] == "temporal")
+                        case wineRuntime.id:
+                            precondition(env["WINMAC_ARM64_TRANSLATOR"] == String(value.dropFirst(6)) && env["WINMAC_WINE_ARM64"] == "1")
+                        case _ where Settings.onWhenSet.contains(option.id) && value == "0":
+                            precondition(env[option.id] == nil, "\(option.id): Off would turn it on")
+                        default:
+                            precondition(env[option.id] == value, "\(option.id)=\(value) with \(values) became \(env[option.id] ?? "nothing")")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     static func facts(_ c: Catalogue) {
