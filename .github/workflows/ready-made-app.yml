@@ -38,9 +38,6 @@ jobs:
           touch target/wine-cx/bin/wine target/metal/x86_64-windows/winmac_metal.dll
           open "WinMac Test.app"; sleep 10
           screencapture -x shots/2-tests.png || true
-          # The texts of the window as the system's own accessibility sees them.
-          perl -e 'alarm 60; exec @ARGV' osascript -e 'tell application "System Events" to tell process "WinMac" to get value of every static text of entire contents of window 1' || true
-          perl -e 'alarm 60; exec @ARGV' osascript -e 'tell application "System Events" to tell process "WinMac" to get {role, description, value} of every UI element of entire contents of window 1' | cut -c1-6000 || true
           defaults read com.kali113.winmac.test | head -20 || true
           ls -la ~/Library/Application\ Support/ | grep -i winmac || true
       # The pictures can't be opened everywhere, so the log says which words are on them, and where.
