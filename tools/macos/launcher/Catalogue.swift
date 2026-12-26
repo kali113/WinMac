@@ -72,6 +72,21 @@ struct SwitchInfo: Codable, Identifiable, Equatable {
         return ["unset", "auto", "unknown"].contains(usual) ? "" : usual
     }
 
+    /// What is odd about a typed value, or nil. Only where the catalogue asks for one plain number, or for one of a range;
+    /// the value is sent either way.
+    func doubt(_ value: String) -> String? {
+        let text = value.trimmingCharacters(in: .whitespaces)
+        if text.isEmpty { return nil }
+        let number = Double(text)
+        if values.range(of: #"^[0-9.]+ to [0-9.]+( MB| milliseconds| seconds)?$"#, options: .regularExpression) != nil {
+            let words = values.split(separator: " ")
+            if let number, let low = Double(words[0]), let high = Double(words[2]), low...high ~= number { return nil }
+            return "WinMac expects a number from \(words[0]) to \(words[2]) here and may leave another one out."
+        }
+        let plain = values == "number" || values == "positive number" || values.hasPrefix("number of ")
+        return plain && number == nil ? "WinMac expects a \(values) here and may leave this out." : nil
+    }
+
     func matches(_ text: String) -> Bool {
         let words = text.split(separator: " ")
         let all = "\(key) \(name) \(summary) \(group)"
