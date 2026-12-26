@@ -6115,6 +6115,7 @@ static inline void bind_compute_args(id<MTLComputeCommandEncoder> encoder, const
     }
 }
 
+#include "pass-merge.h"
 #include "twin-join.h"
 #include "mtl4-cmd-state.h"
 #include "mtl4-fx.h"
@@ -7322,15 +7323,7 @@ static NTSTATUS submit(void *p)
                     atomic_fetch_add(&bp_passes, 1);
                     if (adj) {
                         if (!adj_bar) atomic_fetch_add(&bp_pairs, 1);
-                        int same = 1, clear = 0;
-                        for (int q = 0; q < 8; q++) {
-                            if (o[5 * q] != prev_begin[5 * q] || o[5 * q + 1] != prev_begin[5 * q + 1]) same = 0;
-                            if (o[5 * q] && (o[5 * q + 2] & 0xff) % 3 == 1) clear = 1;
-                        }
-                        if (o[40] != prev_begin[40] || o[41] != prev_begin[41] || o[44] != prev_begin[44] || o[45] != prev_begin[45]) same = 0;
-                        if (o[48] != prev_begin[48] || o[49] != prev_begin[49] || o[50] != prev_begin[50] || o[51] != prev_begin[51]) same = 0;
-                        if (o[40] && (o[42] & 0xff) % 3 == 1) clear = 1;
-                        if (o[44] && (o[46] & 0xff) % 3 == 1) clear = 1;
+                        int same = pass_same_targets(o, prev_begin), clear = pass_clears(o);
                         if (same && !adj_bar) { atomic_fetch_add(&bp_same, 1); if (!clear) atomic_fetch_add(&bp_merge, 1); }
                         if (same && adj_bar) { atomic_fetch_add(&bp_bar_same, 1); if (!clear) atomic_fetch_add(&bp_bar_merge, 1); }
                     }
