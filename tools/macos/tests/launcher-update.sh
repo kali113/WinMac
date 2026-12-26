@@ -37,7 +37,8 @@ if command -v x86_64-w64-mingw32-gcc >/dev/null; then
     # An installed FSR 4 bridge is built again too (where its runtime folder is on this Mac).
     if [[ -d "$HOME/Library/Application Support/fsr4-native-macos/src" ]]; then
         mkdir -p "$stage/tools/macos/fsr4" "$live/target/metal-fsr4/x86_64-windows"
-        cp tools/macos/fsr4/build.sh "$stage/tools/macos/fsr4/"
+        cp tools/macos/fsr4/{build.sh,simd_kernels.py} "$stage/tools/macos/fsr4/"
+        cp -R tools/metal/fsr4 "$stage/tools/metal/"
         echo old > "$live/target/metal-fsr4/x86_64-windows/winmac_metal.dll"
     fi
 fi

@@ -1,9 +1,10 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import SwiftUI
 
 struct SettingsPage: View {
     @ObservedObject var s: Session
     let open: (Page) -> Void
-    /// The option to show, set when All switches sends the player here.
+    /// The option whose explanation shows. The launcher keeps it while another page is open.
     @Binding var selection: String?
     @State private var tab = SettingsTab.picture
     @AppStorage("settingsInspector") private var inspector = true
@@ -18,6 +19,7 @@ struct SettingsPage: View {
 
     var body: some View {
         PageBody {
+            F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
             if tab == .picture { FramePath(settings: s.settings) }
             // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
             ViewThatFits(in: .horizontal) {
@@ -120,7 +122,7 @@ struct OptionRow: View {
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            picker.frame(width: 230, alignment: .trailing).disabled(!active)
+            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing).disabled(!active)
         }
         .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
@@ -131,18 +133,25 @@ struct OptionRow: View {
     }
 
     private func set(_ value: String?) {
-        s.settings.values[option.id] = value
-        if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) { s.settings.values["WINMAC_OUTPUT"] = nil }
+        s.settings.choose(option.id, value)
         select?()
     }
+}
 
-    private var picker: some View {
+/// The menu of an option, the same in Settings, Controls and All switches.
+struct OptionPicker: View {
+    @ObservedObject var s: Session
+    let option: Option
+    var changed: () -> Void = {}
+
+    var body: some View {
         let isUpscaler = option.id == upscaler.id
         let fsr = !isUpscaler || s.fsrInstalled
         let grid = !isUpscaler || s.fsrReducedGrid
-        return Picker(option.name, selection: Binding(get: { s.settings.values[option.id] }, set: { set($0) })) {
+        return Picker(option.name, selection: Binding(
+            get: { s.settings.values[option.id] }, set: { s.settings.choose(option.id, $0); changed() })) {
             Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
-                 : option.id == "WINMAC_PROMPTS" ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
+                 : PadOptions.byKey[option.id] != nil ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
             ForEach(isUpscaler ? s.settings.upscalerChoices : option.choices, id: \.0) { value, label in
                 Text(option.id == wineRuntime.id
                      ? s.settings.runtimeLabel(value, label, arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch)
@@ -163,6 +172,39 @@ struct OptionRow: View {
         guard !["unset", "unknown"].contains(value) else { return "Default" }
         let label = option.choices.first { $0.0 == value || (Double($0.0) != nil && Double($0.0) == Double(value)) }?.1 ?? info.label(value)
         return "\(label) (default)"
+    }
+}
+
+/// Says which choices saved in the game beat the settings of the app, and takes them back.
+struct F10Note: View {
+    @ObservedObject var s: Session
+    let wins: [F10Win]
+
+    var body: some View {
+        if !wins.isEmpty {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warning).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(wins.count == 1 ? "1 choice you made in the game with F10 is used instead"
+                         : "\(wins.count) choices you made in the game with F10 are used instead").fontWeight(.semibold).wraps()
+                    ForEach(wins) { win in
+                        Text("\(win.name): \(win.chosen), not \(win.asked)").font(.callout).foregroundStyle(.secondary).wraps()
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(wins.count == 1 ? "Clear it" : "Clear them") { s.clearF10(wins) }.disabled(s.running)
+                    .help(s.running ? "Quit the game first." : "The game then uses the settings of WinMac. Your other F10 choices stay.")
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        } else if !s.f10Cleared.isEmpty {
+            HStack {
+                Text("Cleared. The game uses the settings of WinMac from the next start.").wraps()
+                Spacer(minLength: 8)
+                Button("Undo") { s.undoF10() }.disabled(s.running)
+                Button("OK") { s.forgetF10() }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 }
 
