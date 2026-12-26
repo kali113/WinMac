@@ -887,6 +887,9 @@ pub fn run(
     crate::camera_turn::install(image.base(), image.info().size_of_image as usize);
     crate::hooks::first_person(image.base());
     crate::hooks::aim_vignette(image.base());
+    // `WINMAC_EFFECTS_AT_SOURCE=1`: effects the player leaves out are left out by the title itself.
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { crate::effects_at_source::install(image.base()) };
     crate::hooks::title_settings(image.base());
     // `WINMAC_PROBE_SPACING_FIX=1`: the light probes' finest spacing ends with the finest quality.
     crate::probe_spacing::install(image.base(), image.info().size_of_image as usize);
