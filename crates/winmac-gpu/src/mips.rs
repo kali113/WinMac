@@ -1616,15 +1616,19 @@ impl Store {
         }
         let frame = crate::frame::current();
         #[cfg(not(windows))]
-        let (target, over) = (0, 0);
+        let (target, room, over) = (0, 0, 0);
         #[cfg(windows)]
-        let (target, over) = (
-            crate::metal::governor::figures().map_or(0, |f| f.target()),
-            crate::metal::governor::over(),
-        );
+        let (target, room, over) = {
+            let figs = crate::metal::governor::figures();
+            (
+                figs.map_or(0, |f| f.target()),
+                figs.map_or(0, |f| f.room()),
+                crate::metal::governor::over(),
+            )
+        };
         if over > 0 || self.looked != Some(frame) {
             self.looked = Some(frame);
-            self.limit = kept_limit_under_pressure(target, kept_cap(), over);
+            self.limit = kept_limit_for_headroom(target, kept_cap(), over, room, self.kept_bytes, kept_headroom_max());
         }
         self.trim_to_limit(frame);
     }
@@ -1663,6 +1667,68 @@ fn kept_limit_under_pressure(target: u64, cap: Option<u64>, over: u64) -> u64 {
     kept_limit(target, cap).saturating_sub(over)
 }
 
+/// Default ceiling cap for `WINMAC_KEPT_MIPS_HEADROOM=1` (2 GiB).
+const HEADROOM_DEFAULT_MAX: u64 = 2048 << 20;
+/// Minimum headroom preserved under the governor target so frame resets and
+/// streaming spikes retain room without triggering governor eviction (1.5 GiB).
+const HEADROOM_RESERVE: u64 = 1536 << 20;
+
+/// With `WINMAC_KEPT_MIPS_HEADROOM`, expands the kept-mip ceiling smoothly up
+/// to `headroom_max` when the governor reports ample spare memory below target,
+/// while preserving [`HEADROOM_RESERVE`] and shrinking via
+/// [`kept_limit_under_pressure`] whenever `over > 0`. Uses `room + kept_bytes`
+/// (headroom excluding kept mips themselves) so the ceiling does not oscillate
+/// as the cache fills.
+fn kept_limit_for_headroom(
+    target: u64,
+    cap: Option<u64>,
+    over: u64,
+    room: u64,
+    kept_bytes: u64,
+    headroom_max: Option<u64>,
+) -> u64 {
+    let base = kept_limit(target, cap);
+    if base == 0 || over > 0 || target == 0 {
+        return base.saturating_sub(over);
+    }
+    let Some(max_bytes) = headroom_max else {
+        return base;
+    };
+    let avail = room.saturating_add(kept_bytes);
+    let dynamic = avail.saturating_sub(HEADROOM_RESERVE).min(max_bytes);
+    base.max(dynamic)
+}
+
+/// `WINMAC_KEPT_MIPS_HEADROOM`: off unless set (`1` allows up to 2048 MiB, or
+/// a MiB cap `>= 128`). Expands kept mip levels when the Metal governor reports
+/// headroom past [`HEADROOM_RESERVE`].
+fn kept_headroom_max() -> Option<u64> {
+    static MAX: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        let max = parse_kept_headroom(std::env::var("WINMAC_KEPT_MIPS_HEADROOM").ok().as_deref());
+        if let Some(bytes) = max {
+            tracing::info!(
+                mb = bytes >> 20,
+                reserve_mb = HEADROOM_RESERVE >> 20,
+                "kept mip levels: headroom-scaled ceiling up to this limit (WINMAC_KEPT_MIPS_HEADROOM)"
+            );
+        }
+        max
+    })
+}
+
+fn parse_kept_headroom(value: Option<&str>) -> Option<u64> {
+    let raw = value?.trim();
+    if raw.is_empty() || raw == "0" {
+        return None;
+    }
+    if raw == "1" {
+        return Some(HEADROOM_DEFAULT_MAX);
+    }
+    let mb: u64 = raw.parse().ok()?;
+    (mb >= 128).then(|| mb.min(1 << 20) << 20)
+}
+
 /// `WINMAC_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.
 fn kept_cap() -> Option<u64> {
     static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
@@ -1682,7 +1748,10 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::{kept_limit, kept_limit_under_pressure, parse_kept_cap};
+    use super::{
+        HEADROOM_DEFAULT_MAX, kept_limit, kept_limit_for_headroom, kept_limit_under_pressure, parse_kept_cap,
+        parse_kept_headroom,
+    };
 
     #[test]
     fn the_mip_ceiling_scales_with_the_target_and_honours_explicit_limits() {
@@ -1721,6 +1790,44 @@ mod kept_cap_tests {
         assert_eq!(parse_kept_cap(Some("0")), Some(0));
         // Never overflows.
         assert_eq!(parse_kept_cap(Some("18446744073709551615")), Some(1 << 40));
+    }
+
+    #[test]
+    fn headroom_scaling_expands_safely_and_does_not_oscillate() {
+        const MIB: u64 = 1 << 20;
+        let target = 15_340 * MIB; // ~14.98 GiB on an 18 GB Mac
+        let cap = Some(320 * MIB);
+        let max = Some(HEADROOM_DEFAULT_MAX);
+
+        // Off (None): identical to fixed limit.
+        assert_eq!(kept_limit_for_headroom(target, cap, 0, 3500 * MIB, 500 * MIB, None), 320 * MIB);
+
+        // Explicit 0 disables the cache even when headroom scaling is on.
+        assert_eq!(kept_limit_for_headroom(target, Some(0), 0, 4000 * MIB, 0, max), 0);
+
+        // Plenty of headroom (other_used ~11.8 GiB => avail 3200 MiB): leaves 1536 MiB reserve => 1664 MiB.
+        let lim_empty = kept_limit_for_headroom(target, cap, 0, 3200 * MIB, 0, max);
+        let lim_full = kept_limit_for_headroom(target, cap, 0, 1536 * MIB, 1664 * MIB, max);
+        assert_eq!(lim_empty, 1664 * MIB);
+        assert_eq!(lim_full, 1664 * MIB, "invariant as kept_bytes fills up");
+
+        // Very large headroom clamps at headroom_max (2048 MiB).
+        assert_eq!(kept_limit_for_headroom(target, cap, 0, 5000 * MIB, 0, max), 2048 * MIB);
+
+        // Tight 16 GB headroom (< 1536 MiB available) stays at base floor and shrinks under pressure.
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 0, 300 * MIB, 200 * MIB, max), 320 * MIB);
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 100 * MIB, 0, 320 * MIB, max), 220 * MIB);
+        assert_eq!(kept_limit_for_headroom(11_366 * MIB, cap, 500 * MIB, 0, 320 * MIB, max), 0);
+    }
+
+    #[test]
+    fn headroom_switch_parses_off_default_and_explicit_mb() {
+        assert_eq!(parse_kept_headroom(None), None);
+        assert_eq!(parse_kept_headroom(Some("")), None);
+        assert_eq!(parse_kept_headroom(Some("0")), None);
+        assert_eq!(parse_kept_headroom(Some("64")), None);
+        assert_eq!(parse_kept_headroom(Some("1")), Some(HEADROOM_DEFAULT_MAX));
+        assert_eq!(parse_kept_headroom(Some(" 1536 ")), Some(1536 << 20));
     }
 }
 fn trim_on_submission(store: &RwLock<Option<Mips>>, misses: &AtomicU64) {

@@ -21,7 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 42;
+pub(crate) const ABI: u64 = 43;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +60,7 @@ pub(crate) enum Call {
     HostMemory = 29,
     HdrDisplay = 30,
     MemoryWritable = 31,
+    ReleaseBatch = 32,
 }
 
 /// Entry 26 (`archive_stats`): binary archive and Metal 4 / Metal 3 compiler summary.
@@ -382,6 +383,12 @@ pub(crate) struct WrapArgs {
 #[repr(C)]
 pub(crate) struct ReleaseArgs {
     pub(crate) handle: u64,
+}
+
+#[repr(C)]
+pub(crate) struct ReleaseBatchArgs {
+    pub(crate) handles: u64,
+    pub(crate) count: u64,
 }
 
 /// Set in `InitArgs::flags`: keep binary archives read-only.

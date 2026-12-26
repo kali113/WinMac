@@ -49,7 +49,7 @@ use std::time::Duration;
 #[cfg(all(test, windows, winmac_dxc_metal))]
 use bridge::RegionArgs;
 use bridge::{
-    Bridge, Call, HostMemoryArgs, InitArgs, PipelineArgs, ReleaseArgs, VmDetachArgs, VmRemapArgs,
+    Bridge, Call, HostMemoryArgs, InitArgs, PipelineArgs, ReleaseArgs, ReleaseBatchArgs, VmDetachArgs, VmRemapArgs,
 };
 #[cfg(windows)]
 use bridge::{
@@ -549,6 +549,23 @@ impl Metal {
         let mut a = ReleaseArgs { handle };
         // SAFETY: the entry's struct; the handle is no longer used.
         unsafe { self.bridge.call(Call::Release, &mut a) };
+    }
+
+    /// Releases a slice of handles in a single bridge unix call
+    /// (`WINMAC_METAL_RELEASE_BATCH=1`).
+    pub(crate) fn release_batch(&self, handles: &[Handle]) {
+        match handles {
+            [] => {}
+            &[one] => self.release(one),
+            many => {
+                let mut a = ReleaseBatchArgs {
+                    handles: many.as_ptr() as u64,
+                    count: many.len() as u64,
+                };
+                // SAFETY: the entry's struct; `many` outlives the call and the handles are no longer used.
+                unsafe { self.bridge.call(Call::ReleaseBatch, &mut a) };
+            }
+        }
     }
 
     /// Aliases `[src, src + size)` onto `[target, target + size)` in this task
