@@ -27,7 +27,10 @@ jobs:
           persist-credentials: false
       - name: Made-up characters
         run: |
-          cp -R probe/fixtures fixtures
+          mkdir -p fixtures
+          rustup toolchain install
+          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph
+          CHARACTER_GRAPH_FIXTURES="$PWD/fixtures" cargo test --locked -p winmac-gpu --lib character_graph::tests::write_fixtures -- --ignored
           ls fixtures
       - name: The test script
         if: ${{ !cancelled() }}
@@ -36,7 +39,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           clang++ -std=c++17 -fobjc-arc -O1 -Itools/metal/bridge -framework Foundation -framework Metal probe/graph-measure.mm -o measure
-          ./measure fixtures || test ! -f fixtures/0/steps.bin
+          ./measure fixtures
   bridge:
     runs-on: xcode-27
     timeout-minutes: 30

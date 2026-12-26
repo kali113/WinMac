@@ -18,7 +18,7 @@ static NSString *const STEPS = @R"MSL(
 using namespace metal;
 #pragma METAL fp contract(off)
 struct S { device half *scratch; device const uchar *weights; device half *result; device const half *small; uint a[8]; };
-static half quad(half4 v, half4 m) { half l = v.y * m.y, h = v.w * m.w; return fma(v.x, m.x, l) + fma(v.z, m.z, h); }
+static half four(half4 v, half4 m) { half l = v.y * m.y, h = v.w * m.w; return fma(v.x, m.x, l) + fma(v.z, m.z, h); }
 kernel void step0(constant S &s [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (i < s.a[2]) { half v = s.small[i]; v = v == 0 ? half(0) : fmax(v, half(0)); s.scratch[s.a[0] + i] = fmin(v, half(1)); } }
 kernel void step1(constant S &s [[buffer(0)]], uint i [[thread_position_in_grid]]) { if (i < s.a[2]) s.scratch[i] = 0; }
 kernel void step2(constant S &s [[buffer(0)]], uint i [[thread_position_in_grid]]) {
@@ -36,7 +36,7 @@ kernel void step4(constant S &s [[buffer(0)]], uint i [[thread_position_in_grid]
         if (q >= quads) continue;
         half4 x = 0, m = 0;
         for (uint k = 0; k < 4 && q * 4 + k < in; ++k) { x[k] = v[q * 4 + k]; m[k] = s.a[5] ? w[i * in + q * 4 + k] : w[(q * 4 + k) * out + i]; }
-        t[q] = quad(x, m);
+        t[q] = four(x, m);
     }
     if (s.a[5]) for (uint n = 32; n; n /= 2) for (uint q = 0; q < n; ++q) t[q] = t[2 * q] + t[2 * q + 1];
     else for (uint n = 32; n; n /= 2) for (uint q = 0; q < n; ++q) t[q] = t[q] + t[q + n];
@@ -65,7 +65,7 @@ static Times once(id<MTLCommandQueue> queue, const std::vector<Character *> &all
         for (Character *c : all) memset(c->result.contents, 0xa3, c->result.length);
         id<MTLCommandBuffer> commands = [queue commandBufferWithUnretainedReferences];
         const auto start = std::chrono::steady_clock::now();
-        __block id<MTLComputeCommandEncoder> e = nil;
+        id<MTLComputeCommandEncoder> e = nil;
         auto open = [&] {
             e = [commands computeCommandEncoderWithDispatchType:way == SERIAL ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent];
             for (Character *c : all) for (id<MTLBuffer> b : { c->plan, c->weights, c->input, c->trunk, c->result, c->small, c->scratch })
@@ -136,7 +136,7 @@ int main(int, char **argv)
             if (n < 2) printf("character %d: %u steps in %u levels, %u outputs\n", n, steps, c.steps[c.steps.size() - 9] + 1, outputs);
             all.push_back(c);
         }
-        if (all.empty() || all[0].steps.empty()) { printf("no characters\n"); return 1; }
+        if (all.empty()) { printf("no characters\n"); return 1; }
         id<MTLCommandQueue> queue = [device newCommandQueue];
         int bad = 0;
         for (int jobs : { 1, 2 }) {

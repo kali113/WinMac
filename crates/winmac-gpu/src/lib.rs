@@ -90,6 +90,9 @@ mod window_title_tests {
 mod census_fast;
 #[cfg(any(windows, test))]
 mod census_maps;
+// Plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
+mod character_graph;
 #[cfg(windows)]
 mod composite;
 #[cfg(windows)]
