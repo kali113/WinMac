@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import Foundation
 import Metal
 
@@ -56,7 +57,11 @@ let display = [
     Option("METAL_PRESENT_FILTER", "Scaling filter", "nearest:Nearest|linear:Linear|metalfx:MetalFX"),
     Option("METAL_RETINA", "Retina resolution", "1:On|0:Off", "Try Off if the window stays black."),
     Option("HDR", "HDR (HDR10)", "1:On|0:Off",
-           "Off by default. On a screen with HDR (EDR) headroom, such as a MacBook Pro's XDR display, the game renders HDR10 and highlights go brighter than white. Stays SDR on other screens. Not yet tested with frame generation; if the picture freezes at the start, turn it off."),
+           "Highlights go brighter than white on a screen with HDR, such as a MacBook Pro's XDR display. Other screens stay in SDR. On M5 Macs generated frames show much less tearing with it. You can also turn it off and on in the game: F10, HDR page. If the picture freezes at the start, turn it off."),
+    Option("HDR_SCENE_WHITE", "HDR brightness", "150:150 nits|200:200 nits|250:250 nits|300:300 nits|350:350 nits|400:400 nits|450:450 nits|500:500 nits",
+           "How bright plain white is in the HDR picture. Raise it if HDR looks too dark. The default is the game's own Paper White. Works with HDR on, macOS 26 or later."),
+    Option("HDR_SHADOWS", "HDR dark areas", "0:As they are|0.5:A little brighter|1:Brighter|1.5:Clearly brighter|2:Much brighter|3:Very bright|4:Brightest",
+           "Makes dark streets, rooms and nights easier to see. Lamps, signs and the sky stay as they are. The highest steps look flat. Works with HDR on, macOS 26 or later."),
     Option("PREWARM", "Shader cache", "1:Rescan before launch|full:All pipelines before launch|only:Prepare only|0:Off",
            "Prepare shaders, Metal IR, and standalone compute pipelines before play. All pipelines before launch prebuilds every graphics and compute pipeline from the shader pack before starting the game."),
     Option("METAL_FPS_OVERLAY", "Frame rate and pipeline progress"),
@@ -524,6 +529,36 @@ struct Settings: Codable {
         return options
     }
 
+    /// Switches that the game takes as on whenever they are there, 0 included. Off means leaving them out.
+    static let onWhenSet: Set<String> = ["WINMAC_METAL_CPU_TIMES", "WINMAC_METAL_NO_CACHE", "WINMAC_METAL_ZERO_SCAN"]
+
+    /// Why an option of `allOptions` is not used now, or nil while it is. Said beside its dimmed menu.
+    func inactiveReason(_ id: String) -> String? {
+        guard !active.contains(where: { $0.id == id }) else { return nil }
+        func name(_ key: String) -> String { allOptions.first { $0.id == key }?.name ?? key }
+        if id == wineRuntime.id { return "Needs macOS 27 or later." }
+        if id.hasPrefix("WINMAC_METALFX_FG") {
+            if !Self.frameGeneration { return "Needs macOS 26 or later." }
+            if fsrMode == nil && values[upscaler.id] ?? "temporal" != "temporal" {
+                return "Needs FSR 4 or MetalFX temporal. Change \(upscaler.name) first."
+            }
+            return "Turn on \(name("WINMAC_METALFX_FG")) first."
+        }
+        if xboxLayout && ["WINMAC_PROMPTS", "WINMAC_ONE_PAD"].contains(id) { return "The Xbox control layout decides this one." }
+        if compute.contains(where: { $0.id == id }) { return "Set \(name("RAYS")) to Compute rays first." }
+        if hybrid.contains(where: { $0.id == id }) { return "Set \(name("RAYS")) to Hybrid first." }
+        return "Not used with your other settings."
+    }
+
+    /// The option that decides a switch in place of a value set by hand under All switches, or nil when that value
+    /// reaches the game. `environment` below leaves out or replaces exactly these.
+    func decider(_ key: String) -> Option? {
+        if ignoredOverrides.contains(key) { return allOptions.first { $0.id == "RAYS" } }
+        if fsrMode != nil && ["WINMAC_FSR4", "WINMAC_FSR4_MODE"].contains(key) { return upscaler }
+        if arm64Translator != nil && ["WINMAC_WINE_ARM64", "WINMAC_ARM64_TRANSLATOR"].contains(key) { return wineRuntime }
+        return nil
+    }
+
     var environment: [String: String] {
         let keys = Set(active.map(\.id))
         var result = values.filter { key, value in
@@ -536,6 +571,7 @@ struct Settings: Codable {
         for (key, value) in extra where key == "WINEMSYNC" || Self.validCustomKey(key) {
             if !PadOptions.keys.contains(key) { result[key] = value }
         }
+        for key in Self.onWhenSet where result[key] == "0" { result.removeValue(forKey: key) }
         if let translator = arm64Translator {
             result["WINMAC_WINE_ARM64"] = "1"
             result["WINMAC_ARM64_TRANSLATOR"] = translator
@@ -710,7 +746,8 @@ struct Settings: Codable {
               fm.fileExists(atPath: runtime.appendingPathComponent("build/fsr412_native_1080").path) else { return false }
         let built = min(dll, so)
         for source in ["tools/macos/metal-bridge.sh", "tools/macos/fsr4/build.sh",
-                       "tools/metal/fg-projection/projected.h"] {
+                       "tools/macos/fsr4/simd_kernels.py", "tools/metal/fsr4/simd_kernels.metal",
+                       "tools/metal/fsr4/simd_epilogue.h", "tools/metal/fg-projection/projected.h"] {
             if let changed = modified(root.appendingPathComponent(source)), changed > built { return false }
         }
         for folder in ["bridge", "frame-replay"] {

@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import SwiftUI
 
 @main
@@ -10,6 +11,7 @@ struct WinMacApp: App {
                 .onAppear { if !session.profile.isolated { updater.check() } }
                 .frame(minWidth: 1000, minHeight: 640)
                 .tint(mint)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in session.readF10() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in session.cleanUp() }
         }
         .defaultSize(width: 1280, height: 820)
@@ -106,8 +108,6 @@ struct Launcher: View {
             Section("This Mac") { ForEach(Page.tools, id: \.self) { item($0) } }
             Section("WinMac") {
                 link("Community", "person.2", "https://fluxer.gg/z1ZmC3sG")
-                link("Buy Me a Coffee", "cup.and.saucer", "https://buymeacoffee.com/sahib453")
-                link("GitHub Sponsors", "heart", "https://github.com/sponsors/sahib453")
             }
         }
         .listStyle(.sidebar)
@@ -149,6 +149,7 @@ struct Launcher: View {
         case .controls:
             PageBody {
                 if s.profile.isolated { Label("Separate profile", systemImage: "person.crop.circle").foregroundStyle(mint) }
+                F10Note(s: s, wins: s.f10Wins().filter { ConfigMapping.personal.contains($0.id) })
                 Controls(settings: s.settings)
                 Panel(spacing: 0) {
                     let shown = inputOptions.filter { opt in s.settings.active.contains { $0.id == opt.id } }

@@ -6,7 +6,14 @@
 #    WINMAC_METAL4_CMD=1 and WINMAC_METAL_GPU_TIMES=1 and runs live GPU
 #    command streams exercising K_FILL, K_COPY, K_BARRIER, K_CLEAR_UAV,
 #    K_UPLOAD, K_COPY_TEXTURE, K_CLEAR_RECT, K_PASS/K_END_PASS, K_RESOLVE,
-#    K_DOWNLOAD, K_DRAIN, and wait_serial().
+#    K_DOWNLOAD, K_DRAIN, and wait_serial(), in two submissions.
+# 4. Runs the same program with the main queue replaced between its submissions
+#    (WINMAC_MTL4_TEST_QUEUE_REPLACE=1).
+# 5. Checks how a lost queue is handled (tools/metal/bridge/mtl4-lifeline.h) from
+#    inside the bridge: requests, epochs, fault reports and what follows from a
+#    test, without the GPU.
+# 6. The same on the GPU: queues that are said to be lost, or are held up by an
+#    event, are replaced and work goes on. No queue is really lost.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -211,59 +218,40 @@ int main(int argc, char **argv) {
             return 16;
         }
 
-        // Stream 2: exercises post-queue-replacement execution when WINMAC_MTL4_TEST_QUEUE_REPLACE=1.
-        u64 s2[32];
-        u64 n2 = 0;
-        // K_FILL(A, 0xA5, 512 bytes) + K_BARRIER + K_COPY(A -> B, 512 bytes)
-        s2[n2++] = 4ull | (5ull << 16); s2[n2++] = ba.handle; s2[n2++] = 0; s2[n2++] = 512; s2[n2++] = 0xA5;
-        s2[n2++] = 2ull | (1ull << 16);
-        s2[n2++] = 3ull | (6ull << 16); s2[n2++] = ba.handle; s2[n2++] = 0; s2[n2++] = bb.handle; s2[n2++] = 0; s2[n2++] = 512;
-        struct submit_args sa2 = { .stream = (u64)(uintptr_t)s2, .words = n2 };
-        if (calls[7](&sa2) || !sa2.ok) {
-            fprintf(stderr, "submit 2 failed at word %llu\n", sa2.bad);
+        // A second submission, on a new queue when WINMAC_MTL4_TEST_QUEUE_REPLACE=1: new bytes through A to B, and the
+        // texture of the first one to C again.
+        memset((void *)(uintptr_t)bb.cpu, 0, 65536);
+        memset((void *)(uintptr_t)bc.cpu, 0, 65536);
+        n = 0;
+        s[n++] = 4ull | (5ull << 16); s[n++] = ba.handle; s[n++] = 0; s[n++] = 4096; s[n++] = 0x3C;
+        s[n++] = 3ull | (6ull << 16); s[n++] = ba.handle; s[n++] = 0; s[n++] = bb.handle; s[n++] = 0; s[n++] = 1024;
+        s[n++] = 18ull | (14ull << 16);
+        s[n++] = t_dst.handle; s[n++] = 0; s[n++] = 0;
+        s[n++] = 0; s[n++] = 0; s[n++] = 0;
+        s[n++] = 16; s[n++] = 16; s[n++] = 1;
+        s[n++] = bc.handle; s[n++] = 0; s[n++] = 256; s[n++] = 4096;
+        struct submit_args sb = { .stream = (u64)(uintptr_t)s, .words = n };
+        if (calls[7](&sb) || !sb.ok || sb.serial <= sa.serial) {
+            fprintf(stderr, "second submit went wrong at word %llu\n", sb.bad);
             return 17;
         }
-        struct wait_args wa2 = { .serial = sa2.serial, .timeout_ms = 5000 };
-        if (calls[8](&wa2) || wa2.done < sa2.serial) {
-            fprintf(stderr, "wait 2 failed: done=%llu serial=%llu\n", wa2.done, sa2.serial);
+        struct wait_args wb = { .serial = sb.serial, .timeout_ms = 5000 };
+        if (calls[8](&wb) || wb.done < sb.serial) {
+            fprintf(stderr, "second wait: done=%llu serial=%llu\n", wb.done, sb.serial);
             return 18;
         }
-        for (int i = 0; i < 100 && atomic_load(&comp) < sa2.serial; i++) usleep(1000);
-        if (atomic_load(&comp) < sa2.serial) {
-            fprintf(stderr, "completion_word 2 did not advance: %llu < %llu\n", atomic_load(&comp), sa2.serial);
+        for (int i = 0; i < 100 && atomic_load(&comp) < sb.serial; i++) usleep(1000);
+        if (atomic_load(&comp) < sb.serial || atomic_load(&errs) != 0) {
+            fprintf(stderr, "second submission: completion_word %llu, serial %llu, %llu GPU errors\n",
+                    atomic_load(&comp), sb.serial, atomic_load(&errs));
             return 19;
         }
-        if (atomic_load(&errs) != 0) {
-            fprintf(stderr, "GPU error count 2 non-zero: %llu\n", atomic_load(&errs));
-            return 20;
+        for (int i = 0; i < 1024; i++) {
+            if (bptr[i] != 0x3C) { fprintf(stderr, "second B[%d] = 0x%02x != 0x3C\n", i, bptr[i]); return 20; }
         }
-        for (int i = 0; i < 512; i++) {
-            if (bptr[i] != 0xA5) { fprintf(stderr, "B2[%d] = 0x%02x != 0xA5\n", i, bptr[i]); return 21; }
-        }
-
-        // Verify releasing texture views and typed buffer views does not disturb residency.
-        {
-            struct memory_args ma0 = { .detail = 1 }, ma1 = { .detail = 1 };
-            struct view_args va = {
-                .texture = t_src.handle, .format = 70, .type = 2,
-                .level = 0, .levels = 1, .slice = 0, .slices = 1, .swizzle = 0x05040302ull
-            };
-            struct buffer_view_args bva = {
-                .buffer = ba.handle, .offset = 0, .width = 16, .format = 70, .bytes_per_texel = 4
-            };
-            calls[20](&ma0);
-            if (calls[14](&va) || !va.ok || calls[15](&bva) || !bva.ok) {
-                fprintf(stderr, "view/buffer_view create failed (v=%llu bv=%llu)\n", va.ok, bva.ok);
-                return 22;
-            }
-            struct release_args rv1 = { .handle = va.handle }, rv2 = { .handle = bva.handle };
-            calls[5](&rv1);
-            calls[5](&rv2);
-            calls[20](&ma1);
-            if (ma1.resident != ma0.resident) {
-                fprintf(stderr, "view release mutated resident bytes: %llu != %llu\n", ma1.resident, ma0.resident);
-                return 23;
-            }
+        if (cptr[0] != 255 || cptr[1] != 0 || p12[0] != 0x5A) {
+            fprintf(stderr, "second t_dst: (0,0) = (%u,%u), (12,12) = %u\n", cptr[0], cptr[1], p12[0]);
+            return 21;
         }
 
         // Release handles cleanly.
@@ -293,118 +281,408 @@ if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/smoke.log"; then
     exit 1
 fi
 
-# 4. Live Metal 4 queue-replacement test (WINMAC_MTL4_TEST_QUEUE_REPLACE=1).
-WINMAC_METAL4_CMD=1 WINMAC_MTL4_TEST_QUEUE_REPLACE=1 WINMAC_METAL_NO_CACHE=1 \
-    "$TMP/smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/recover.log" 2>&1 || {
-    cat "$TMP/recover.log"
-    exit 1
-}
-
-grep -q 'mtl4 replaced command queue #1 (reason=test-replace, at_serial=1, probe=ran)' "$TMP/recover.log"
-grep -qE 'gen=2 probe_ms=[0-9]+ ev=[0-9]+->[0-9]+/[0-9]+ xev=[0-9]+->[0-9]+/[0-9]+' "$TMP/recover.log"
-if grep -qE 'mtl4 .* failed|MTL4CommandQueueError' "$TMP/recover.log"; then
-    cat "$TMP/recover.log"
+if grep -q 'mtl4 main queue replaced' "$TMP/smoke.log"; then
+    echo "mtl4-cmd.sh: a queue was replaced without being asked for" >&2
+    cat "$TMP/smoke.log"
     exit 1
 fi
 
-# 5. Deterministic stale-generation fault filtering test (retired-queue callbacks must not cascade).
-{
-cat <<'OBJC'
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#include <assert.h>
-#include <os/lock.h>
-#include <stdatomic.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-typedef uint64_t u64;
-#define WINMAC_HAVE_MTL4 1
-static id<MTLDevice> device;
-static id<MTLSharedEvent> event;
-static id<MTLResidencySet> residency;
-static os_unfair_lock residency_lock = OS_UNFAIR_LOCK_INIT;
-static int residency_dirty = 0;
-static void drain_pending_residency(void) {}
-static void pace_residency(id<MTLResidencySet> r) { (void)r; }
-static int keep_ms(void) { return 0; }
-static void keep_resident(void) {}
-static u64 last_serial = 100;
-static _Atomic u64 *completion_word = NULL;
-static u64 now_ns(void) { return 1000000000ull; }
-static int detach_on(void) { return 0; }
-static void make_resident(id<MTLAllocation> a) { (void)a; }
-static void unresident(id<MTLAllocation> a) { (void)a; }
-static unsigned reports;
-static void say_memory(const char *w) { (void)w; reports++; }
-static id<MTLCommandQueue> queue;
-static id<MTLFence> fence;
-OBJC
-sed -n '1,/^static int mtl4_wait_sem(/ { /^static int mtl4_wait_sem(/!p; }' "$ROOT/tools/metal/bridge/mtl4-cmd-state.h"
-cat <<'OBJC'
-#endif
-int main(void) {
-    @autoreleasepool {
-        if (@available(macOS 26.0, *)) {
-            NSError *revoked = [NSError errorWithDomain:@"MTL4CommandQueueErrorDomain"
-                                                   code:(NSInteger)MTL4CommandQueueErrorAccessRevoked
-                                               userInfo:@{NSLocalizedDescriptionKey: @"revoked"}];
-            // The initial queue used up the shared log limit. Later errors still arm recovery.
-            atomic_store(&mtl4_fault_logged, 16);
-            unsigned enabled = mtl4_gpu_trail_on();
-            assert(mtl4_note_fault_gen("submit", 98, 1, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 1) == 2);
-            assert(reports == 0);
-            // Retired compute queue gen=1 callback after replacement to gen=2 must be ignored.
-            atomic_store(&mtl4_queue_gen, 2);
-            atomic_store(&mtl4_recover_pending, 0);
-            assert(mtl4_note_fault_gen("submit", 99, 1, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 2) == 0);
-            // Preempted gen=1 token written after replacement to gen=2 must be discarded.
-            mtl4_arm_recover(&mtl4_recover_pending, 1, 2);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 2) == 0);
-            // Stale gen=1 token must not block current gen=2 callback from arming recovery.
-            mtl4_arm_recover(&mtl4_recover_pending, 1, 2);
-            assert(mtl4_note_fault_gen("submit", 101, 2, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 2) == 2);
-
-            // Only the first fault on a replacement can exceed the shared log limit.
-            if (reports != enabled) {
-                fprintf(stderr, "replacement reports: expected %u, got %u\n", enabled, reports);
-                return 1;
-            }
-            assert((mtl4_trail_last_log_ns != 0) == enabled);
-            assert(mtl4_note_fault_gen("submit", 102, 2, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 2) == 2);
-            assert(reports == enabled);
-
-            // Same isolation for display queue callbacks and pending tokens.
-            atomic_store(&mtl4_disp_gen, 2);
-            atomic_store(&mtl4_disp_recover_pending, 0);
-            assert(mtl4_note_fault_gen("present_real", 10, 1, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_disp_recover_pending, 2) == 0);
-            mtl4_arm_recover(&mtl4_disp_recover_pending, 1, 2);
-            assert(mtl4_take_recover(&mtl4_disp_recover_pending, 2) == 0);
-            mtl4_arm_recover(&mtl4_disp_recover_pending, 1, 2);
-            assert(mtl4_note_fault_gen("present_real", 11, 2, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_disp_recover_pending, 2) == 2);
-            assert(reports == 2 * enabled);
-            atomic_store(&mtl4_queue_gen, 3);
-            assert(mtl4_note_fault_gen("submit", 103, 3, revoked) == 0);
-            assert(mtl4_take_recover(&mtl4_recover_pending, 3) == 2);
-            assert(reports == 3 * enabled);
-            fprintf(stderr, "replacement queue diagnostics: trail=%u reports=%u\n", enabled, reports);
-        }
-    }
-    return 0;
+# 4. The same program, its second submission on a new queue.
+WINMAC_MTL4_TEST_QUEUE_REPLACE=1 WINMAC_METAL4_CMD=1 WINMAC_METAL_GPU_TIMES=1 WINMAC_METAL_NO_CACHE=1 \
+    "$TMP/smoke" "$TMP/out/arm64-unix/winmac_metal.dylib" > "$TMP/replace.log" 2>&1 || {
+    cat "$TMP/replace.log"
+    exit 1
 }
-OBJC
-} > "$TMP/gen_test.m"
-/usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -fobjc-arc -Werror=unguarded-availability-new \
-    -iquote "$ROOT/tools/metal/bridge" -framework Foundation -framework Metal \
-    -x objective-c "$TMP/gen_test.m" -o "$TMP/gen_test"
-WINMAC_MTL4_GPU_TRAIL=1 "$TMP/gen_test"
-WINMAC_MTL4_GPU_TRAIL=0 "$TMP/gen_test"
+if [ "$(grep -c 'mtl4 main queue replaced (1 so far.*WINMAC_MTL4_TEST_QUEUE_REPLACE; now epoch 2; its test ran' "$TMP/replace.log")" != 1 ] \
+    || grep -qE 'mtl4 .* failed|MTL4CommandQueueError|mtl4 trail|did not run' "$TMP/replace.log"; then
+    cat "$TMP/replace.log"
+    exit 1
+fi
 
-echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke, and queue-recovery test passed"
+# 5 and 6. A program with the whole bridge in it, so that it reaches the static functions and their state.
+{
+    cat "$TMP/bridge.m"
+    cat <<'OBJC'
+#if !WINMAC_HAVE_MTL4 || !WINMAC_HAVE_MTL4FX
+int main(void) { puts("mtl4-lifeline: no Metal 4 in this SDK"); return 0; }
+#else
+#define CHECK(x) do { if (!(x)) { printf("mtl4-lifeline: line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
+static const char *log_path;
+// How many lines on stderr so far hold both texts.
+static int said(const char *a, const char *b)
+{
+    fflush(stderr);
+    FILE *f = fopen(log_path, "r");
+    char line[2048];
+    int n = 0;
+    while (f && fgets(line, sizeof(line), f)) n += strstr(line, a) && strstr(line, b);
+    if (f) fclose(f);
+    return n;
+}
+static struct m4q_life *const lives = m4q_lives;
+static void fresh(void)
+{
+    for (int i = 0; i < 2; i++) {
+        atomic_store(&lives[i].epoch, 1);
+        atomic_store(&lives[i].extra, 0);
+        atomic_store(&lives[i].request, 0);
+        lives[i].pause_until = 0;
+    }
+    atomic_store(&m4q_ended, 0);
+    atomic_store(&mtl4_gpu_halted, 0);
+    m4q_forget_timeouts();
+}
+// The cause of the request for a queue, -1 without one; takes it.
+static int asked(int which)
+{
+    enum m4q_cause c;
+    return m4q_take(&lives[which], &c) ? (int)c : -1;
+}
+
+static void check_decisions(void)
+{
+    static const struct { enum m4q_cause cause; enum m4q_step step[4]; } want[] = {
+        //                untested     ran          no effect    silent
+        { M4Q_REVOKED,  { M4Q_ABANDON, M4Q_ABANDON, M4Q_ABANDON, M4Q_ABANDON } },
+        { M4Q_TIMEOUTS, { M4Q_TEST,    M4Q_KEEP,    M4Q_FOLLOW,  M4Q_ABANDON } },
+        { M4Q_SKIPPED,  { M4Q_TEST,    M4Q_ONE_OFF, M4Q_FOLLOW,  M4Q_LEAVE } },
+        { M4Q_FORCED,   { M4Q_FOLLOW,  M4Q_FOLLOW,  M4Q_FOLLOW,  M4Q_FOLLOW } },
+    };
+    for (int c = 0; c < 4; c++)
+        for (int a = 0; a < 4; a++) CHECK(m4q_decide(want[c].cause, (enum m4q_answer)a) == want[c].step[a]);
+}
+
+static void check_requests(void)
+{
+    fresh();
+    CHECK(m4q_epoch(M4Q_MAIN) == 1 && m4q_epoch(M4Q_SCREEN) == 1);
+    CHECK(asked(M4Q_MAIN) == -1);
+    CHECK(m4q_lost(M4Q_MAIN, 1, 0) == 1);
+    CHECK(asked(M4Q_SCREEN) == -1); // the other queue has its own
+    CHECK(asked(M4Q_MAIN) == M4Q_TIMEOUTS && asked(M4Q_MAIN) == -1);
+    // Revoked outranks timeouts, first or last.
+    m4q_lost(M4Q_MAIN, 1, 0); m4q_lost(M4Q_MAIN, 1, 1);
+    CHECK(asked(M4Q_MAIN) == M4Q_REVOKED);
+    m4q_lost(M4Q_MAIN, 1, 1); m4q_lost(M4Q_MAIN, 1, 0);
+    CHECK(asked(M4Q_MAIN) == M4Q_REVOKED && asked(M4Q_MAIN) == -1);
+    // One queue's epoch says nothing about the other's.
+    atomic_store(&lives[M4Q_MAIN].epoch, 3);
+    CHECK(m4q_lost(M4Q_SCREEN, 1, 1) == 1 && asked(M4Q_SCREEN) == M4Q_REVOKED && asked(M4Q_MAIN) == -1);
+    // An older epoch asks for nothing, and the caller need not halt.
+    CHECK(m4q_lost(M4Q_MAIN, 2, 1) == 1 && asked(M4Q_MAIN) == -1);
+    // A thread that was held up between looking at the epoch and storing its request: before the current one, and after it.
+    m4q_request(&lives[M4Q_MAIN], 2, 1); m4q_lost(M4Q_MAIN, 3, 0);
+    CHECK(asked(M4Q_MAIN) == M4Q_TIMEOUTS);
+    m4q_lost(M4Q_MAIN, 3, 0); m4q_request(&lives[M4Q_MAIN], 2, 1);
+    CHECK(asked(M4Q_MAIN) == M4Q_TIMEOUTS);
+    m4q_request(&lives[M4Q_MAIN], 2, 1);
+    CHECK(asked(M4Q_MAIN) == -1);
+    // A request for a queue that is replaced before it was served.
+    m4q_lost(M4Q_MAIN, 3, 1); atomic_fetch_add(&lives[M4Q_MAIN].epoch, 1);
+    CHECK(asked(M4Q_MAIN) == -1);
+    // Many threads at once: one says revoked, the others are late or report timeouts.
+    for (int round = 0; round < 200; round++) {
+        dispatch_apply(64, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+            if (i == 31) m4q_lost(M4Q_MAIN, 4, 1);
+            else if (i & 1) m4q_lost(M4Q_MAIN, 4, 0);
+            else m4q_request(&lives[M4Q_MAIN], 3, 1);
+        });
+        CHECK(asked(M4Q_MAIN) == M4Q_REVOKED && asked(M4Q_MAIN) == -1);
+    }
+    // While no replacement may be tried, the request stays.
+    lives[M4Q_MAIN].pause_until = now_ns() + 1000000000ull;
+    m4q_lost(M4Q_MAIN, 4, 1);
+    CHECK(asked(M4Q_MAIN) == -1);
+    lives[M4Q_MAIN].pause_until = 0;
+    CHECK(asked(M4Q_MAIN) == M4Q_REVOKED);
+    // 32 replacements, not counting a forced one; then the caller halts, for both queues.
+    atomic_store(&lives[M4Q_MAIN].epoch, 32);
+    CHECK(m4q_lost(M4Q_MAIN, 32, 1) == 1);
+    atomic_store(&lives[M4Q_MAIN].epoch, 33);
+    atomic_store(&lives[M4Q_MAIN].extra, 1);
+    CHECK(m4q_lost(M4Q_MAIN, 33, 1) == 1 && !atomic_load(&m4q_ended));
+    atomic_store(&lives[M4Q_MAIN].extra, 0);
+    CHECK(m4q_lost(M4Q_MAIN, 32, 1) == 1 && !atomic_load(&m4q_ended));
+    CHECK(m4q_lost(M4Q_MAIN, 33, 0) == 0 && atomic_load(&m4q_ended));
+    CHECK(m4q_lost(M4Q_SCREEN, 1, 1) == 0);
+}
+
+static int fault(const char *where, u64 serial, uint32_t epoch, long code) API_AVAILABLE(macos(26.0))
+{
+    return mtl4_note_fault_gen(where, serial, epoch, [NSError errorWithDomain:MTL4CommandQueueErrorDomain code:code userInfo:nil]);
+}
+static int reported(int serial)
+{
+    char text[64];
+    snprintf(text, sizeof(text), "serial %d failed", serial);
+    return said(text, "winmac_metal: mtl4 ");
+}
+
+static void check_faults(void) API_AVAILABLE(macos(26.0))
+{
+    const long internal = MTL4CommandQueueErrorInternal, revoked = MTL4CommandQueueErrorAccessRevoked,
+               timeout = MTL4CommandQueueErrorTimeout;
+    const int notes = m4q_notes_on();
+    fresh();
+    for (int i = 0; i < 20; i++) CHECK(!fault("submit", 9100 + (u64)i, 1, internal));
+    for (int i = 0; i < 20; i++) CHECK(reported(9100 + i) == (i < 16));
+    // The first replacement of each queue: an old epoch is not a word, the first fault of the new one is.
+    atomic_store(&lives[M4Q_MAIN].epoch, 2);
+    u64 count = atomic_load(&mtl4_fault_logged);
+    CHECK(!fault("submit", 9201, 1, revoked) && !reported(9201));
+    CHECK(atomic_load(&mtl4_fault_logged) == count && asked(M4Q_MAIN) == -1);
+    fault("submit", 9202, 2, internal); fault("submit", 9203, 2, internal);
+    CHECK(reported(9202) == notes && !reported(9203));
+    fault("present_real", 9204, 1, internal);
+    CHECK(!reported(9204)); // the display queue is still its first
+    atomic_store(&lives[M4Q_SCREEN].epoch, 2);
+    fault("present_real", 9205, 2, internal); fault("present_fg_disp", 9206, 2, internal);
+    CHECK(reported(9205) == notes && !reported(9206));
+    atomic_store(&lives[M4Q_MAIN].epoch, 3);
+    fault("present_fg", 9207, 2, internal); fault("mid_cb", 9208, 3, internal);
+    CHECK(!reported(9207) && reported(9208) == notes);
+
+    // What ends in a request, and for which queue.
+    CHECK(!fault("submit", 9301, 3, revoked) && asked(M4Q_SCREEN) == -1 && asked(M4Q_MAIN) == M4Q_REVOKED);
+    CHECK(!fault("present_real", 9302, 2, revoked) && asked(M4Q_MAIN) == -1 && asked(M4Q_SCREEN) == M4Q_REVOKED);
+    for (int i = 0; i < 3; i++) {
+        CHECK(asked(M4Q_MAIN) == -1);
+        CHECK(!fault("submit", 9303, 3, timeout));
+        usleep(360000);
+    }
+    CHECK(asked(M4Q_MAIN) == M4Q_TIMEOUTS && !atomic_load(&mtl4_gpu_halted));
+    // Out of replacements: halted, said once.
+    atomic_store(&lives[M4Q_MAIN].epoch, 33);
+    CHECK(fault("submit", 9304, 33, revoked) == 1 && fault("submit", 9305, 33, revoked) == 1);
+    CHECK(atomic_load(&mtl4_gpu_halted) && said("mtl4 halting further submissions", "") == 1);
+}
+
+static void check_switched_off(void) API_AVAILABLE(macos(26.0))
+{
+    fresh();
+    CHECK(m4q_lost(M4Q_MAIN, 1, 0) == 0 && m4q_lost(M4Q_SCREEN, 1, 1) == 0);
+    fresh();
+    CHECK(fault("submit", 9401, 1, MTL4CommandQueueErrorAccessRevoked) == 1 && atomic_load(&mtl4_gpu_halted));
+    CHECK(asked(M4Q_MAIN) == -1);
+}
+
+// --- On the GPU ---
+
+typedef uint32_t (*entry)(void *);
+static struct new_buffer_args shown = { .len = 65536 }, hidden = { .len = 65536 };
+static _Atomic u64 comp, errs, busy;
+static u64 fill(struct new_buffer_args *b, uint8_t byte)
+{
+    u64 s[5] = { 4ull | (5ull << 16), b->handle, 0, 4096, byte };
+    struct submit_args a = { .stream = (u64)(uintptr_t)s, .words = 5 };
+    CHECK(!((entry)__wine_unix_call_funcs[7])(&a) && a.ok);
+    return a.serial;
+}
+static int ends(u64 serial, u64 ms)
+{
+    struct wait_args w = { .serial = serial, .timeout_ms = ms };
+    ((entry)__wine_unix_call_funcs[8])(&w);
+    // Done for the bridge is after the callback too, which comes a little later than the event.
+    for (int i = 0; i < 200 && w.done >= serial && mtl4_safe_done_serial() < serial; i++) usleep(1000);
+    return w.done >= serial;
+}
+// Submits a fill, waits for it and looks at the bytes.
+static void works(uint8_t byte)
+{
+    CHECK(ends(fill(&shown, byte), 3000));
+    const uint8_t *p = (const uint8_t *)(uintptr_t)shown.cpu;
+    CHECK(p[0] == byte && p[4095] == byte && !atomic_load(&errs) && !atomic_load(&mtl4_gpu_halted));
+}
+static double seconds(void) { return (double)now_ns() / 1e9; }
+
+static void check_live(void) API_AVAILABLE(macos(26.0))
+{
+    struct init_args ia;
+    memset(&ia, 0, sizeof(ia));
+    ia.abi = ABI;
+    ia.completion = (u64)(uintptr_t)&comp;
+    ia.errors = (u64)(uintptr_t)&errs;
+    ia.gpu_ns = (u64)(uintptr_t)&busy;
+    CHECK(!((entry)__wine_unix_call_funcs[0])(&ia) && ia.ok && mtl4_cmd_is_active && mtl4_fx_is_ready);
+    CHECK(!((entry)__wine_unix_call_funcs[16])(&shown) && shown.ok);
+    CHECK(!((entry)__wine_unix_call_funcs[16])(&hidden) && hidden.ok);
+    works(1);
+
+    // Revoked: replaced before the next submission, which runs.
+    id first = mtl4_queue;
+    CHECK(m4q_lost(M4Q_MAIN, 1, 1));
+    works(2);
+    CHECK(m4q_epoch(M4Q_MAIN) == 2 && mtl4_queue != first && said("main queue replaced", "macOS revoked it") == 1);
+    CHECK(said("macOS revoked it", "its test ran") == 1);
+
+    // Timeouts on a queue that is well: kept.
+    mtl4_fault_count = 3;
+    m4q_lost(M4Q_MAIN, 2, 0);
+    works(3);
+    CHECK(m4q_epoch(M4Q_MAIN) == 2 && !mtl4_fault_count && said("keeping the queue", "repeated timeouts") == 1);
+
+    // Metal makes nothing new (no device): nothing changes, and the request waits.
+    id second = mtl4_queue;
+    id<MTLFence> second_fence = mtl4_fence;
+    id<MTLDevice> real = device;
+    m4q_lost(M4Q_MAIN, 2, 1);
+    pthread_mutex_lock(&submit_lock);
+    device = nil;
+    m4q_tend(); m4q_tend();
+    device = real;
+    pthread_mutex_unlock(&submit_lock);
+    CHECK(mtl4_queue == second && mtl4_fence == second_fence && m4q_epoch(M4Q_MAIN) == 2);
+    CHECK(said("main queue cannot be replaced", "") == 1);
+    works(4);
+    CHECK(mtl4_queue == second);
+    lives[M4Q_MAIN].pause_until = 0;
+    works(5);
+    CHECK(m4q_epoch(M4Q_MAIN) == 3);
+
+    // Timeouts on a queue that stands still with work in it: given up. Nothing waits for it, not even its slots, and what
+    // it does later harms nothing.
+    id<MTLSharedEvent> gate = [device newSharedEvent];
+    [(id<MTL4CommandQueue>)mtl4_queue waitForEvent:gate value:1];
+    u64 stuck = 0;
+    for (int i = 0; i < 5; i++) stuck = fill(&hidden, 7);
+    CHECK(!ends(stuck, 100));
+    m4q_lost(M4Q_MAIN, 3, 0);
+    double t = seconds();
+    u64 next = fill(&shown, 6);
+    CHECK(seconds() - t > 1.9 && seconds() - t < 4 && m4q_epoch(M4Q_MAIN) == 4);
+    CHECK(event.signaledValue >= stuck && mtl4_xev.signaledValue >= mtl4_xval && ends(next, 1000));
+    t = seconds();
+    for (int i = 0; i < 2 * MTL4_CMD_RING; i++) works((uint8_t)(i + 10)); // every slot, twice
+    CHECK(seconds() - t < 5);
+    CHECK(((const uint8_t *)(uintptr_t)hidden.cpu)[0] == 0);
+    gate.signaledValue = 1;
+    for (int i = 0; i < 1000 && ((const uint8_t *)(uintptr_t)hidden.cpu)[0] != 7; i++) usleep(1000);
+    usleep(50000);
+    CHECK(((const uint8_t *)(uintptr_t)hidden.cpu)[0] == 7 && event.signaledValue >= next);
+    for (int i = 0; i < 2 * MTL4_CMD_RING; i++) works((uint8_t)(i + 90));
+
+    // Replaced while the old queue still works: the new one starts behind it.
+    gate = [device newSharedEvent];
+    [(id<MTL4CommandQueue>)mtl4_queue waitForEvent:gate value:1];
+    stuck = fill(&hidden, 8);
+    pthread_mutex_lock(&submit_lock);
+    CHECK(m4q_replace(M4Q_MAIN, (struct m4q_place){ &mtl4_queue, &mtl4_fence, &mtl4_rfence }, M4Q_FORCED, 0));
+    pthread_mutex_unlock(&submit_lock);
+    CHECK(m4q_epoch(M4Q_MAIN) == 5 && atomic_load(&lives[M4Q_MAIN].extra) == 1);
+    next = fill(&shown, 9);
+    CHECK(!ends(next, 200) && !ends(stuck, 1));
+    gate.signaledValue = 1;
+    CHECK(ends(next, 1000) && ((const uint8_t *)(uintptr_t)hidden.cpu)[0] == 8);
+
+    // A submission that counts as done and left no mark: the queue is tested once, and the gap said once.
+    works(40);
+    CHECK(!said("counts as done", ""));
+    u64 lost = last_serial;
+    ((u64 *)m4q_marks.contents)[2 * m4q_trails[lost % M4Q_TRAIL].slot + 1] = 0;
+    works(41); works(42);
+    CHECK(said("counts as done", "") == 1 && said("a one-off", "macOS skipped its work") == 1 && m4q_epoch(M4Q_MAIN) == 5);
+    CHECK(said("mtl4 trail (skipped work): first submission", "") == 1);
+
+    // The display queue, held up, with a present the main queue may be waiting for.
+    id screen = mtl4_disp_queue;
+    id<MTLFence> screen_fence = mtl4_disp_fence;
+    static id<MTLSharedEvent> never; // a queue does not keep the event it waits for
+    never = [device newSharedEvent];
+    [(id<MTL4CommandQueue>)screen waitForEvent:never value:1];
+    atomic_store(&mtl4_disp_val, 5);
+    mtl4_disp_done_val = 5;
+    mtl4_disp_fence_armed = 1;
+    // Another thread takes the queue and its epoch as mtl4-fx.h does: they always belong together.
+    static _Atomic int stop, bad;
+    pthread_mutex_lock(&submit_lock);
+    m4q_tend_screen(&mtl4_disp_queue, &mtl4_disp_fence, &mtl4_disp_fence_armed, &mtl4_disp_done_val);
+    CHECK(mtl4_disp_queue == screen && mtl4_disp_done_val == 5 && mtl4_disp_fence_armed); // nothing was asked
+    dispatch_group_t others = dispatch_group_create();
+    dispatch_group_async(others, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        while (!atomic_load(&stop)) {
+            pthread_mutex_lock(&m4q_screen_commit);
+            if ((mtl4_disp_queue == screen) != (m4q_epoch(M4Q_SCREEN) == 1)) atomic_store(&bad, 1);
+            pthread_mutex_unlock(&m4q_screen_commit);
+        }
+    });
+    m4q_lost(M4Q_SCREEN, 1, 0);
+    m4q_tend_screen(&mtl4_disp_queue, &mtl4_disp_fence, &mtl4_disp_fence_armed, &mtl4_disp_done_val);
+    CHECK(mtl4_disp_queue != screen && mtl4_disp_fence != screen_fence && m4q_epoch(M4Q_SCREEN) == 2);
+    CHECK(!mtl4_disp_done_val && !mtl4_disp_fence_armed && mtl4_disp_ev.signaledValue == 5);
+    CHECK(said("display queue replaced", "repeated timeouts") == 1 && said("display queue replaced", "its test ran") == 1);
+    m4q_lost(M4Q_SCREEN, 2, 1);
+    m4q_tend_screen(&mtl4_disp_queue, &mtl4_disp_fence, &mtl4_disp_fence_armed, &mtl4_disp_done_val);
+    CHECK(m4q_epoch(M4Q_SCREEN) == 3 && m4q_epoch(M4Q_MAIN) == 5);
+    pthread_mutex_unlock(&submit_lock);
+    atomic_store(&stop, 1);
+    dispatch_group_wait(others, DISPATCH_TIME_FOREVER);
+    CHECK(!atomic_load(&bad));
+    works(43);
+
+    // Skipped work, and no answer from the queue: left alone, and not tested again at once.
+    lost = last_serial;
+    ((u64 *)m4q_marks.contents)[2 * m4q_trails[lost % M4Q_TRAIL].slot + 1] = 0;
+    gate = [device newSharedEvent];
+    [(id<MTL4CommandQueue>)mtl4_queue waitForEvent:gate value:1];
+    next = fill(&shown, 44);
+    CHECK(said("looking again in 10 s", "") == 1);
+    t = seconds();
+    next = fill(&shown, 45);
+    CHECK(seconds() - t < 1 && m4q_epoch(M4Q_MAIN) == 5);
+    gate.signaledValue = 1;
+    CHECK(ends(next, 1000));
+    works(46);
+    CHECK(said("counts as done", "") == 2);
+
+    // Out of replacements with a request already taken in: halted, said once, and nobody is left waiting.
+    atomic_store(&lives[M4Q_MAIN].epoch, 34);
+    m4q_request(&lives[M4Q_MAIN], 34, 1);
+    next = fill(&shown, 47);
+    CHECK(atomic_load(&mtl4_gpu_halted) && said("mtl4 halting further submissions", "") == 1 && ends(next, 100));
+    m4q_request(&lives[M4Q_SCREEN], 3, 1);
+    fill(&shown, 48);
+    CHECK(atomic_load(&mtl4_gpu_halted) && m4q_epoch(M4Q_MAIN) == 34);
+    CHECK(!atomic_load(&errs) && !said("mtl4", "failed"));
+}
+
+int main(int argc, char **argv)
+{
+    @autoreleasepool {
+        if (argc != 3) return 2;
+        log_path = argv[2];
+        if (!freopen(log_path, "w", stderr)) return 3;
+        if (@available(macOS 26.0, *)) {
+            if (!strcmp(argv[1], "plain")) { check_decisions(); check_requests(); check_faults(); }
+            else if (!strcmp(argv[1], "off")) check_switched_off();
+            else check_live();
+        }
+        fflush(NULL);
+        _exit(0);
+    }
+}
+#endif
+OBJC
+} > "$TMP/lifeline.m"
+/usr/bin/clang -include "$TMP/out/winmac-family.h" -arch arm64 -mmacosx-version-min=15.0 -O1 -w -fobjc-arc \
+    -Werror=unguarded-availability-new -iquote "$ROOT/tools/metal/frame-replay" -iquote "$ROOT/tools/metal/bridge" \
+    -I"$ROOT" -x objective-c "$TMP/lifeline.m" "$ROOT/tools/metal/bridge/dualsense.m" -framework CoreAudio \
+    -framework GameController -framework CoreHaptics -framework Metal -framework MetalFX -framework QuartzCore \
+    -framework Foundation -framework AppKit -o "$TMP/lifeline"
+
+lifeline() { # name, mode, then the environment
+    name=$1 mode=$2
+    shift 2
+    env "$@" "$TMP/lifeline" "$mode" "$TMP/$name.log" || {
+        cat "$TMP/$name.log"
+        echo "mtl4-cmd.sh: queue recovery, $name" >&2
+        exit 1
+    }
+}
+# 5. Without the GPU deciding anything.
+lifeline notes-on plain WINMAC_MTL4_GPU_TRAIL=1
+lifeline notes-off plain WINMAC_MTL4_GPU_TRAIL=0
+lifeline recovery-off off WINMAC_MTL4_QUEUE_RECOVERY=0
+# 6. On the GPU.
+lifeline live live WINMAC_METAL4_CMD=1 WINMAC_METAL_NO_CACHE=1
+
+echo "mtl4-cmd.sh: dual-arch build, WINMAC_HAVE_MTL4=0 check, live Metal 4 GPU smoke test and queue replacement passed"

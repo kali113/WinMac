@@ -1,9 +1,10 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import SwiftUI
 
 struct SettingsPage: View {
     @ObservedObject var s: Session
     let open: (Page) -> Void
-    /// The option to show, set when All switches sends the player here.
+    /// The option whose explanation shows. The launcher keeps it while another page is open.
     @Binding var selection: String?
     @State private var tab = SettingsTab.picture
     @AppStorage("settingsInspector") private var inspector = true
@@ -12,12 +13,31 @@ struct SettingsPage: View {
         let active = Set(s.settings.active.map(\.id))
         return tab.options.filter { option in
             // Options of a lighting mode that is not chosen would only confuse; the others stay, dimmed.
-            active.contains(option.id) || !(compute + hybrid).contains { $0.id == option.id }
+            // The one that All switches opened is shown too, with what it needs.
+            active.contains(option.id) || option.id == selection || !(compute + hybrid).contains { $0.id == option.id }
         }
     }
 
     var body: some View {
+        SidePanel(title: "Explanation", shown: $inspector, width: 290) { page } side: {
+            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
+        }
+        .toolbar {
+            ToolbarItem {
+                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
+                    .help(inspector ? "Hide the explanation" : "Show the explanation")
+            }
+        }
+        .onAppear {
+            if let selection, let holding = SettingsTab.holding(selection) { tab = holding }
+            else { selection = shown.first?.id }
+        }
+        .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
+    }
+
+    private var page: some View {
         PageBody {
+            F10Note(s: s, wins: s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) })
             if tab == .picture { FramePath(settings: s.settings) }
             // In a narrow window the five tabs do not fit beside the explanation: a menu takes their place.
             ViewThatFits(in: .horizontal) {
@@ -32,21 +52,6 @@ struct SettingsPage: View {
             }.card().clipShape(RoundedRectangle(cornerRadius: 12))
             extras
         }
-        .inspector(isPresented: $inspector) {
-            Explanation(s: s, option: shown.first { $0.id == selection } ?? shown.first)
-                .inspectorColumnWidth(min: 250, ideal: 290, max: 380)
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { inspector.toggle() } label: { Label("Explanation", systemImage: "sidebar.right") }
-                    .help(inspector ? "Hide the explanation" : "Show the explanation")
-            }
-        }
-        .onAppear {
-            if let selection, let holding = SettingsTab.holding(selection) { tab = holding }
-            else { selection = shown.first?.id }
-        }
-        .onChange(of: tab) { if !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id } }
     }
 
     private var sections: some View {
@@ -102,47 +107,60 @@ struct OptionRow: View {
     }
 
     var body: some View {
-        let active = s.settings.active.contains { $0.id == option.id }
+        let reason = s.settings.inactiveReason(option.id)
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(option.name).fontWeight(.medium)
-                // With an explanation beside the list one line is enough. Controls has none, so it shows the whole hint.
-                if select == nil {
-                    let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
-                    if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
-                } else if let info = Catalogue.app[option.id] {
-                    Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-            Spacer(minLength: 12)
+            // Only the words choose the row. A gesture around the menu and the button could take their clicks.
+            if let select {
+                Button(action: select) { words(reason).contentShape(Rectangle()) }.buttonStyle(.plain)
+                    .accessibilityHint("Explains this option")
+            } else { words(reason) }
             if s.settings.values[option.id] != nil {
                 Button { set(nil) } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless).help("Back to the default")
                     .accessibilityLabel("Set \(option.name) back to its default")
             }
-            picker.frame(width: 230, alignment: .trailing).disabled(!active)
+            OptionPicker(s: s, option: option) { select?() }.frame(width: 230, alignment: .trailing).disabled(reason != nil)
         }
-        .padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 50)
+        .padding(.horizontal, 16).frame(minHeight: 50)
         .background(selected ? mint.opacity(0.13) : .clear)
-        .contentShape(Rectangle())
-        .onTapGesture { select?() }
-        .accessibilityAction(named: "Explain") { select?() }
         .help(option.id)
     }
 
-    private func set(_ value: String?) {
-        s.settings.values[option.id] = value
-        if let size = s.settings.values["WINMAC_OUTPUT"], !s.settings.supportsOutput(size) { s.settings.values["WINMAC_OUTPUT"] = nil }
-        select?()
+    private func words(_ reason: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(option.name).fontWeight(.medium)
+            if let reason {
+                Text(reason).font(.callout).foregroundStyle(warning).wraps()
+            } else if select == nil {
+                // Controls has no explanation beside the list, so it shows the whole hint.
+                let text = hint.isEmpty ? Catalogue.app[option.id]?.summary ?? "" : hint
+                if !text.isEmpty { Text(text).font(.callout).foregroundStyle(.secondary).wraps() }
+            } else if let info = Catalogue.app[option.id] {
+                Text(info.gist).font(.callout).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }.padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var picker: some View {
+    private func set(_ value: String?) {
+        s.settings.choose(option.id, value)
+        select?()
+    }
+}
+
+/// The menu of an option, the same in Settings, Controls and All switches.
+struct OptionPicker: View {
+    @ObservedObject var s: Session
+    let option: Option
+    var changed: () -> Void = {}
+
+    var body: some View {
         let isUpscaler = option.id == upscaler.id
         let fsr = !isUpscaler || s.fsrInstalled
         let grid = !isUpscaler || s.fsrReducedGrid
-        return Picker(option.name, selection: Binding(get: { s.settings.values[option.id] }, set: { set($0) })) {
+        return Picker(option.name, selection: Binding(
+            get: { s.settings.values[option.id] }, set: { s.settings.choose(option.id, $0); changed() })) {
             Text(isUpscaler ? s.settings.upscalerDefault(fsrInstalled: fsr)
-                 : option.id == "WINMAC_PROMPTS" ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
+                 : PadOptions.byKey[option.id] != nil ? s.settings.padDefault(option) : defaultLabel).tag(nil as String?)
             ForEach(isUpscaler ? s.settings.upscalerChoices : option.choices, id: \.0) { value, label in
                 Text(option.id == wineRuntime.id
                      ? s.settings.runtimeLabel(value, label, arm64Installed: s.arm64Installed, crossArch: s.arm64CrossArch)
@@ -163,6 +181,39 @@ struct OptionRow: View {
         guard !["unset", "unknown"].contains(value) else { return "Default" }
         let label = option.choices.first { $0.0 == value || (Double($0.0) != nil && Double($0.0) == Double(value)) }?.1 ?? info.label(value)
         return "\(label) (default)"
+    }
+}
+
+/// Says which choices saved in the game beat the settings of the app, and takes them back.
+struct F10Note: View {
+    @ObservedObject var s: Session
+    let wins: [F10Win]
+
+    var body: some View {
+        if !wins.isEmpty {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(warning).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(wins.count == 1 ? "1 choice you made in the game with F10 is used instead"
+                         : "\(wins.count) choices you made in the game with F10 are used instead").fontWeight(.semibold).wraps()
+                    ForEach(wins) { win in
+                        Text("\(win.name): \(win.chosen), not \(win.asked)").font(.callout).foregroundStyle(.secondary).wraps()
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(wins.count == 1 ? "Clear it" : "Clear them") { s.clearF10(wins) }.disabled(s.running)
+                    .help(s.running ? "Quit the game first." : "The game then uses the settings of WinMac. Your other F10 choices stay.")
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(warning.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        } else if !s.f10Cleared.isEmpty {
+            HStack {
+                Text("Cleared. The game uses the settings of WinMac from the next start.").wraps()
+                Spacer(minLength: 8)
+                Button("Undo") { s.undoF10() }.disabled(s.running)
+                Button("OK") { s.forgetF10() }
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(mint.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+// WinMac by sahib453 and the WinMac contributors, https://github.com/sahib453/WinMac. GPL-3.0-or-later, credit required: see NOTICE.
 import Charts
 import SwiftUI
 
@@ -68,12 +69,11 @@ struct BenchmarksPage: View {
     private func run(_ id: String?) -> BenchmarkRun? { store.runs.first { $0.id == id } }
 
     var body: some View {
-        GeometryReader { space in
-            page(wide: space.size.width > 620)
-        }
-        .inspector(isPresented: $inspector) {
-            comparison.inspectorColumnWidth(min: 280, ideal: 320, max: 420)
-        }
+        SidePanel(title: "Comparison", shown: $inspector, width: 320) {
+            GeometryReader { space in
+                page(wide: space.size.width > 620)
+            }
+        } side: { comparison }
         .toolbar {
             ToolbarItem {
                 Button { Task { await store.load() } } label: { Label("Look for new scenes", systemImage: "arrow.clockwise") }

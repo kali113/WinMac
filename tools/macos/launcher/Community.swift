@@ -114,25 +114,24 @@ struct ConfigsPage: View {
 
     var body: some View {
         let shown = list
-        GeometryReader { space in
-            let wide = space.size.width > 760
-            VStack(spacing: 0) {
-                bar(wide: wide, count: shown.count)
-                Divider()
-                notices
-                if tab == "community" { community(shown, wide: space.size.width > 560) } else { mine }
+        SidePanel(title: "Details", shown: $inspector, width: 310) {
+            GeometryReader { space in
+                VStack(spacing: 0) {
+                    // The filters side by side need more room than the page has beside its details in a middling window.
+                    bar(wide: space.size.width > 1020, count: shown.count)
+                    Divider()
+                    notices
+                    if tab == "community" { community(shown, wide: space.size.width > 560) } else { mine }
+                }
+            }
+        } side: {
+            if tab == "community" {
+                detail(shown.first { $0.id == selection } ?? shown.first)
+            } else {
+                mineDetail(store.saved.first { $0.id == mineSelection } ?? store.saved.first)
             }
         }
         .searchable(text: $search, prompt: "Chip, setting or name")
-        .inspector(isPresented: $inspector) {
-            Group {
-                if tab == "community" {
-                    detail(shown.first { $0.id == selection } ?? shown.first)
-                } else {
-                    mineDetail(store.saved.first { $0.id == mineSelection } ?? store.saved.first)
-                }
-            }.inspectorColumnWidth(min: 270, ideal: 310, max: 420)
-        }
         .toolbar {
             ToolbarItem {
                 Button("Share my settings…") { sharing = SavedConfig(name: "", from: s.settings) }
@@ -240,6 +239,10 @@ struct ConfigsPage: View {
     }
 
     @ViewBuilder private var notices: some View {
+        let beaten = s.f10Wins().filter { !ConfigMapping.personal.contains($0.id) }
+        if !beaten.isEmpty || !s.f10Cleared.isEmpty {
+            F10Note(s: s, wins: beaten).padding(.horizontal, 20).padding(.vertical, 9)
+        }
         if let message = store.message {
             HStack {
                 Text(message).wraps()
@@ -359,10 +362,15 @@ struct ConfigsPage: View {
                         Fact("Added", (c.created?.formatted(date: .abbreviated, time: .omitted) ?? "") + (c.author.isEmpty ? "" : ", by \(c.author)"))
                     }
                     Divider()
-                    Changes(list: ConfigFacts.changes(applying: c.switches, to: s.settings, in: .app))
+                    Changes(list: ConfigFacts.changes(applying: c.switches, to: s.settings, in: .app),
+                            beaten: beaten(ConfigMapping.apply(c.switches, to: s.settings)))
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    private func beaten(_ settings: Settings) -> [F10Win] {
+        s.f10Wins(over: settings).filter { !ConfigMapping.personal.contains($0.id) }
     }
 
     private func use(_ name: String, _ switches: [String: String]) {
@@ -431,7 +439,8 @@ struct ConfigsPage: View {
                         } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More")
                     }
                     Divider()
-                    Changes(list: ConfigFacts.difference(from: s.settings, to: c.apply(to: s.settings), in: .app))
+                    Changes(list: ConfigFacts.difference(from: s.settings, to: c.apply(to: s.settings), in: .app),
+                            beaten: beaten(c.apply(to: s.settings)))
                 }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -469,7 +478,13 @@ struct ConfigsPage: View {
 /// The settings that would change, before the player decides.
 private struct Changes: View {
     let list: [SettingChange]
+    /// Choices saved in the game that would beat the config.
+    let beaten: [F10Win]
     var body: some View {
+        if !beaten.isEmpty {
+            Text("Your F10 choices stay for " + beaten.map(\.name).joined(separator: ", ") + ". You can clear them once you use these settings.")
+                .font(.callout).foregroundStyle(warning).wraps()
+        }
         Text(list.isEmpty ? "Nothing would change" : list.count == 1 ? "1 setting would change" : "\(list.count) settings would change").font(.headline)
         if list.isEmpty {
             Text("You already play with these settings.").foregroundStyle(.secondary)
